@@ -419,7 +419,18 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
             from integrations.payment_gateways.factory import get_payment_gateway
 
             gateway = get_payment_gateway("yookassa")
-            status_res = await gateway.check_payment_status(payment_external_id)
+            try:
+                status_res = await asyncio.wait_for(
+                    gateway.check_payment_status(payment_external_id),
+                    timeout=4.5,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "[%s] YooKassa status verification timed out (>4.5s) for %s, returning 503",
+                    request_id,
+                    payment_external_id,
+                )
+                return web.Response(status=503, text="Payment verification timed out")
             if status_res.is_temporary_error:
                 logger.warning(
                     "[%s] YooKassa status verification temporary error for %s, returning 503",
