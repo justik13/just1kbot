@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 import logging
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.constants import STANDARD_DOWNGRADE_COOLDOWN_DAYS, VPN_ACCESS_GRACE_HOURS
@@ -258,10 +259,20 @@ class FulfillmentService:
                 else:
                     vless_sub.expires_at = new_end
                     if "previous_device_limit" in meta:
-                        try:
-                            vless_sub.device_limit = int(meta["previous_device_limit"])
-                        except (ValueError, TypeError):
-                            pass
+                        has_newer_std = await session.scalar(
+                            select(Order.id).where(
+                                Order.user_id == order.user_id,
+                                Order.service_type == "standard",
+                                Order.status == "paid",
+                                Order.id != order.id,
+                                Order.created_at > order.created_at,
+                            ).limit(1)
+                        )
+                        if has_newer_std is None:
+                            try:
+                                vless_sub.device_limit = int(meta["previous_device_limit"])
+                            except (ValueError, TypeError):
+                                pass
             await SubscriptionService._sync_access_state(
                 session,
                 user,

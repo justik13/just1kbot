@@ -184,7 +184,13 @@ async def setup_bot(
     settings = get_settings()
 
     if bot is None:
-        bot = Bot(token=settings.BOT_TOKEN)
+        proxy_url = (getattr(settings, "TELEGRAM_PROXY_URL", None) or "").strip() or None
+        if proxy_url:
+            from aiogram.client.session.aiohttp import AiohttpSession
+
+            bot = Bot(token=settings.BOT_TOKEN, session=AiohttpSession(proxy=proxy_url))
+        else:
+            bot = Bot(token=settings.BOT_TOKEN)
 
     dp = Dispatcher()
 
@@ -428,7 +434,33 @@ async def main():
             logger.warning("Failed to configure bot commands/menu button: %s", tg_init_exc)
 
         logger.info("Запуск polling...")
-        polling_task = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
+
+        async def _run_polling_supervisor() -> None:
+            backoff = 2.0
+            while not shutdown_event.is_set():
+                try:
+                    await dp.start_polling(bot, handle_signals=False)
+                    if shutdown_event.is_set():
+                        break
+                    logger.warning("Telegram polling exited unexpectedly; restarting in %.1fs", backoff)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as poll_exc:
+                    if shutdown_event.is_set():
+                        break
+                    logger.error(
+                        "Telegram polling error (%s); HTTP server stays up, retrying in %.1fs",
+                        poll_exc,
+                        backoff,
+                        exc_info=True,
+                    )
+                try:
+                    await asyncio.wait_for(shutdown_event.wait(), timeout=backoff)
+                    break
+                except asyncio.TimeoutError:
+                    backoff = min(backoff * 2.0, 60.0)
+
+        polling_task = asyncio.create_task(_run_polling_supervisor())
         shutdown_task = asyncio.create_task(shutdown_event.wait())
 
         done, pending = await asyncio.wait(

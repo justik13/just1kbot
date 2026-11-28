@@ -2021,6 +2021,17 @@ class OrderService:
                     bool(order_meta.get("settlement_held")),
                     bool(order_meta.get("benefits_revoked")),
                 )
+            downgrade_cashback_entry = await session.scalar(
+                select(AccountLedgerEntry.id).where(
+                    AccountLedgerEntry.user_id == order.user_id,
+                    AccountLedgerEntry.entry_type == "admin_adjustment",
+                    AccountLedgerEntry.metadata_["source"].astext == "standard_downgrade_cashback",
+                    AccountLedgerEntry.created_at >= order.created_at,
+                ).limit(1)
+            )
+            if downgrade_cashback_entry is not None:
+                order_meta["requires_manual_review"] = True
+                order_meta["refund_downgrade_cashback_detected"] = True
             order.metadata_ = order_meta
         await session.flush()
         return order

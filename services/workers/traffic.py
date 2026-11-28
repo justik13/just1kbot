@@ -556,14 +556,22 @@ async def _traffic_sync_once(bot: Bot | None = None):
                             for u_id, d_uuid in wi_dev_rows:
                                 wi_dev_map.setdefault(u_id, []).append(str(d_uuid))
 
+                    wi_stats_norm = {
+                        str(k).lower(): v for k, v in wi_stats.items() if isinstance(k, str)
+                    }
+                    wi_matching_norm = {str(u).lower() for u in wi_matching_uuids}
                     for wi_sub_id, wi_sub_uuid, wi_sub_uid in candidate_wi_subs:
-                        tracked_uuids = [u for u in ({wi_sub_uuid, *wi_dev_map.get(wi_sub_uid, [])}) if u in wi_matching_uuids]
+                        tracked_uuids = [
+                            u
+                            for u in ({wi_sub_uuid, *wi_dev_map.get(wi_sub_uid, [])})
+                            if u and str(u).lower() in wi_matching_norm
+                        ]
                         if not tracked_uuids:
                             continue
 
                         per_uuid_stats: list[tuple[str, int, int]] = []
                         for t_uuid in tracked_uuids:
-                            stats = wi_stats.get(t_uuid)
+                            stats = wi_stats_norm.get(str(t_uuid).lower())
                             if not isinstance(stats, dict):
                                 continue
                             raw_up = stats.get("uplink", 0)

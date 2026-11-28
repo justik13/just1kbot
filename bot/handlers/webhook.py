@@ -410,6 +410,39 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
             exc,
         )
         return web.Response(status=400, text="Invalid webhook")
+    if (
+        event == "payment.succeeded"
+        and payment_external_id
+        and os.getenv("CI_TEST_MODE", "false").lower() not in {"1", "true", "yes", "on"}
+    ):
+        try:
+            from integrations.payment_gateways.factory import get_payment_gateway
+
+            gateway = get_payment_gateway("yookassa")
+            status_res = await gateway.check_payment_status(payment_external_id)
+            if status_res.is_temporary_error:
+                logger.warning(
+                    "[%s] YooKassa status verification temporary error for %s, returning 503",
+                    request_id,
+                    payment_external_id,
+                )
+                return web.Response(status=503, text="Payment verification temporarily unavailable")
+            if not status_res.is_paid:
+                logger.warning(
+                    "[%s] [SECURITY] YooKassa payment %s not confirmed paid by API (status=%s)",
+                    request_id,
+                    payment_external_id,
+                    status_res.status_str,
+                )
+                return web.Response(status=400, text="Payment verification failed")
+        except Exception as verify_exc:
+            logger.warning(
+                "[%s] YooKassa status verification error for %s: %s",
+                request_id,
+                payment_external_id,
+                verify_exc,
+            )
+            return web.Response(status=503, text="Payment verification unavailable")
     try:
         async with session_scope() as session:
             from config.enums import WebhookInboxStatus
