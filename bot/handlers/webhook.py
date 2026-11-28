@@ -427,7 +427,7 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
                     payment_external_id,
                 )
                 return web.Response(status=503, text="Payment verification temporarily unavailable")
-            if not status_res.is_paid:
+            if not (status_res.is_paid or status_res.is_refunded):
                 logger.warning(
                     "[%s] [SECURITY] YooKassa payment %s not confirmed paid by API (status=%s)",
                     request_id,
@@ -435,6 +435,23 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
                     status_res.status_str,
                 )
                 return web.Response(status=400, text="Payment verification failed")
+            if status_res.is_paid and status_res.amount_rub is not None:
+                from decimal import Decimal, InvalidOperation
+
+                raw_amt = (obj.get("amount") or {}).get("value")
+                try:
+                    payload_amt = Decimal(str(raw_amt)) if raw_amt is not None else None
+                except (InvalidOperation, ValueError, TypeError):
+                    payload_amt = None
+                if payload_amt is not None and payload_amt != status_res.amount_rub:
+                    logger.warning(
+                        "[%s] [SECURITY] YooKassa payment %s amount mismatch: webhook=%s api=%s",
+                        request_id,
+                        payment_external_id,
+                        payload_amt,
+                        status_res.amount_rub,
+                    )
+                    return web.Response(status=400, text="Payment amount verification failed")
         except Exception as verify_exc:
             logger.warning(
                 "[%s] YooKassa status verification error for %s: %s",
