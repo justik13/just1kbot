@@ -427,7 +427,19 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
                     payment_external_id,
                 )
                 return web.Response(status=503, text="Payment verification temporarily unavailable")
-            if not (status_res.is_paid or status_res.is_refunded):
+            if status_res.status_str in ("pending", "waiting_for_capture"):
+                logger.warning(
+                    "[%s] YooKassa payment %s still %s via API on payment.succeeded webhook, returning 503",
+                    request_id,
+                    payment_external_id,
+                    status_res.status_str,
+                )
+                return web.Response(status=503, text="Payment confirmation pending")
+            if not (
+                status_res.is_paid
+                or status_res.is_refunded
+                or getattr(status_res, "is_partial_refund", False)
+            ):
                 logger.warning(
                     "[%s] [SECURITY] YooKassa payment %s not confirmed paid by API (status=%s)",
                     request_id,

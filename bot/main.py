@@ -439,7 +439,7 @@ async def main():
             backoff = 2.0
             while not shutdown_event.is_set():
                 try:
-                    await dp.start_polling(bot, handle_signals=False)
+                    await dp.start_polling(bot, handle_signals=False, close_bot_session=False)
                     if shutdown_event.is_set():
                         break
                     logger.warning("Telegram polling exited unexpectedly; restarting in %.1fs", backoff)
