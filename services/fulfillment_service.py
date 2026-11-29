@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.constants import STANDARD_DOWNGRADE_COOLDOWN_DAYS, VPN_ACCESS_GRACE_HOURS
@@ -228,6 +228,31 @@ class FulfillmentService:
             flag_modified(order, "metadata_")
 
     @staticmethod
+    async def _has_newer_limit_changing_order(
+        session: AsyncSession,
+        order: Order,
+        *,
+        service_type: str,
+        limit_changing_wi_only: bool = False,
+    ) -> bool:
+        """Return True when a newer active order supersedes previous device limits."""
+        stmt = select(Order.id).where(
+            Order.user_id == order.user_id,
+            Order.service_type == service_type,
+            Order.status.in_(("paid", "partially_refunded")),
+            Order.id != order.id,
+            Order.created_at > order.created_at,
+        )
+        if limit_changing_wi_only:
+            stmt = stmt.where(
+                or_(
+                    Order.duration_days > 0,
+                    Order.metadata_["operation"].astext == "add_device_slot",
+                )
+            )
+        return (await session.scalar(stmt.limit(1))) is not None
+
+    @staticmethod
     async def revoke_order(session: AsyncSession, order: Order) -> None:
         """Revoke order benefits upon external refund."""
         user = await session.get(User, order.user_id, with_for_update=True)
@@ -244,7 +269,12 @@ class FulfillmentService:
             op = meta.get("operation")
             prev_limit_before_revoke = getattr(vless_sub, "device_limit", None)
             if op == "upgrade":
-                if "previous_device_limit" in meta:
+                if (
+                    "previous_device_limit" in meta
+                    and not await FulfillmentService._has_newer_limit_changing_order(
+                        session, order, service_type="standard"
+                    )
+                ):
                     try:
                         vless_sub.device_limit = int(meta["previous_device_limit"])
                     except (ValueError, TypeError):
@@ -258,21 +288,16 @@ class FulfillmentService:
                     vless_sub.expires_at = cutoff
                 else:
                     vless_sub.expires_at = new_end
-                    if "previous_device_limit" in meta:
-                        has_newer_std = await session.scalar(
-                            select(Order.id).where(
-                                Order.user_id == order.user_id,
-                                Order.service_type == "standard",
-                                Order.status == "paid",
-                                Order.id != order.id,
-                                Order.created_at > order.created_at,
-                            ).limit(1)
+                    if (
+                        "previous_device_limit" in meta
+                        and not await FulfillmentService._has_newer_limit_changing_order(
+                            session, order, service_type="standard"
                         )
-                        if has_newer_std is None:
-                            try:
-                                vless_sub.device_limit = int(meta["previous_device_limit"])
-                            except (ValueError, TypeError):
-                                pass
+                    ):
+                        try:
+                            vless_sub.device_limit = int(meta["previous_device_limit"])
+                        except (ValueError, TypeError):
+                            pass
             await SubscriptionService._sync_access_state(
                 session,
                 user,
@@ -407,16 +432,27 @@ class FulfillmentService:
                     else:
                         before_limit = int(sub.device_limit or 1)
                         sub.expires_at = new_expires
-                        if "previous_device_limit" in meta:
-                            try:
-                                sub.device_limit = max(1, int(meta["previous_device_limit"]))
-                            except (ValueError, TypeError):
-                                pass
-                        if "previous_base_traffic_bytes" in meta:
-                            try:
-                                sub.base_traffic_bytes = max(0, int(meta["previous_base_traffic_bytes"]))
-                            except (ValueError, TypeError):
-                                pass
+                        if (
+                            "previous_device_limit" in meta
+                            or "previous_base_traffic_bytes" in meta
+                        ) and not await FulfillmentService._has_newer_limit_changing_order(
+                            session,
+                            order,
+                            service_type="white_internet",
+                            limit_changing_wi_only=True,
+                        ):
+                            if "previous_device_limit" in meta:
+                                try:
+                                    sub.device_limit = max(1, int(meta["previous_device_limit"]))
+                                except (ValueError, TypeError):
+                                    pass
+                            if "previous_base_traffic_bytes" in meta:
+                                try:
+                                    sub.base_traffic_bytes = max(
+                                        0, int(meta["previous_base_traffic_bytes"])
+                                    )
+                                except (ValueError, TypeError):
+                                    pass
                         if (sub.device_limit or 1) < before_limit:
                             displaced_uuids = await collect_displaced_wi_device_uuids(
                                 session, user.id, int(sub.device_limit or 1)

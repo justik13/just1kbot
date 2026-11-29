@@ -227,7 +227,7 @@ async def grant_referral_bonus_for_topup(
             purchaser_welcome_bonus=Decimal(0),
         )
 
-    from database.repositories.account_ledger_repo import acquire_user_account_lock
+    from services.order_service import acquire_user_account_lock
 
     await acquire_user_account_lock(session, referrer_id)
     referrer = await session.scalar(

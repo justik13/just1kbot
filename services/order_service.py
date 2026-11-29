@@ -115,6 +115,7 @@ def extract_manual_review_alert(
         or order_meta.get("refund_payment_id_mismatch")
         or order_meta.get("cancel_payment_id_mismatch")
         or order_meta.get("late_payment_after_refund_on_canceled")
+        or order_meta.get("late_payment_after_api_refund")
         or order_meta.get("late_payment_attempt_rejected")
         or order_meta.get("underpaid")
     )
@@ -135,6 +136,11 @@ def extract_manual_review_alert(
         or (
             f"late_payment_after_refund_on_canceled: {order_meta.get('late_payment_after_refund_on_canceled')}"
             if order_meta.get("late_payment_after_refund_on_canceled")
+            else None
+        )
+        or (
+            f"late_payment_after_api_refund: {order_meta.get('late_payment_after_api_refund')}"
+            if order_meta.get("late_payment_after_api_refund")
             else None
         )
         or (
@@ -1618,6 +1624,8 @@ class OrderService:
     async def process_webhook_event(
         session: AsyncSession,
         payload: dict,
+        *,
+        verified_refunded: bool = False,
     ) -> Order | None:
         """Handle incoming webhook event (payment succeeded or refund succeeded)."""
         gateway = get_payment_gateway("yookassa")
@@ -1719,6 +1727,22 @@ class OrderService:
                 return order
 
         if result.is_paid:
+            if verified_refunded and order.status in ("pending", "canceled"):
+                logger.warning(
+                    "Ignoring late payment.succeeded for %s order %s: gateway API already reports refund (ext_id=%s)",
+                    order.status,
+                    order.id,
+                    result.external_id,
+                )
+                order_meta = dict(order.metadata_ or {})
+                order_meta["requires_manual_review"] = True
+                order_meta["late_payment_after_api_refund"] = (
+                    str(result.external_id) if result.external_id else True
+                )
+                order.metadata_ = order_meta
+                order._newly_paid = False
+                await session.flush()
+                return order
             paid_order = await OrderService.mark_order_paid(
                 session,
                 order.id,

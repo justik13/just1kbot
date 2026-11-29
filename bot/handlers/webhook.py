@@ -97,11 +97,16 @@ async def _process_yookassa_payload_in_session(
     event: str,
     request_id: str,
     is_existing_event: bool,
+    verified_refunded: bool = False,
 ):
     from config.enums import WebhookInboxStatus
     from services.order_service import OrderService, extract_manual_review_alert
 
-    order = await OrderService.process_webhook_event(session, payload)
+    order = await OrderService.process_webhook_event(
+        session,
+        payload,
+        verified_refunded=verified_refunded,
+    )
     order_meta = (order.metadata_ or {}) if order else {}
     if not order:
         if event in ("refund.succeeded", "payment.succeeded", "payment.canceled"):
@@ -162,6 +167,9 @@ async def _process_yookassa_payload_in_session(
             ) or order.amount_rub,
             "refund_received_on_canceled": bool(
                 order_meta.get("refund_received_on_canceled")
+            ),
+            "refund_downgrade_cashback_detected": bool(
+                order_meta.get("refund_downgrade_cashback_detected")
             ),
         }
     return order, inbox_status, notify_order_info, admin_alert_info, refund_alert_info
@@ -262,7 +270,13 @@ async def _dispatch_yookassa_notifications(
                 footer_line = "Требуется ручная проверка (доступ и баланс не изменялись)."
             else:
                 status_label = "Полный возврат"
-                footer_line = "Доступ и баланс обновлены автоматически."
+                if refund_alert_info.get("refund_downgrade_cashback_detected"):
+                    footer_line = (
+                        "Доступ и баланс обновлены автоматически, но обнаружен кешбэк за даунгрейд — "
+                        "требуется ручная проверка."
+                    )
+                else:
+                    footer_line = "Доступ и баланс обновлены автоматически."
             refund_text = (
                 "💸 <b>Возврат ЮKassa</b>\n"
                 f"Заказ: <code>{refund_alert_info['order_id']}</code>\n"
@@ -410,6 +424,7 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
             exc,
         )
         return web.Response(status=400, text="Invalid webhook")
+    payment_already_refunded = False
     if (
         event == "payment.succeeded"
         and payment_external_id
@@ -446,11 +461,11 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
                     status_res.status_str,
                 )
                 return web.Response(status=503, text="Payment confirmation pending")
-            if not (
-                status_res.is_paid
-                or status_res.is_refunded
+            payment_already_refunded = bool(
+                status_res.is_refunded
                 or getattr(status_res, "is_partial_refund", False)
-            ):
+            )
+            if not (status_res.is_paid or payment_already_refunded):
                 logger.warning(
                     "[%s] [SECURITY] YooKassa payment %s not confirmed paid by API (status=%s)",
                     request_id,
@@ -458,7 +473,7 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
                     status_res.status_str,
                 )
                 return web.Response(status=400, text="Payment verification failed")
-            if status_res.is_paid and status_res.amount_rub is not None:
+            if status_res.amount_rub is not None:
                 from decimal import Decimal, InvalidOperation
 
                 raw_amt = (obj.get("amount") or {}).get("value")
@@ -520,6 +535,7 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
                 event=event,
                 request_id=request_id,
                 is_existing_event=bool(existing_event),
+                verified_refunded=payment_already_refunded,
             )
 
             if existing_event:
