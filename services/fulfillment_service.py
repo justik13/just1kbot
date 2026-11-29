@@ -234,6 +234,7 @@ class FulfillmentService:
         *,
         service_type: str,
         limit_changing_wi_only: bool = False,
+        wi_include_add_slot: bool = True,
     ) -> bool:
         """Return True when a newer active order supersedes previous device limits."""
         stmt = select(Order.id).where(
@@ -244,12 +245,15 @@ class FulfillmentService:
             Order.created_at > order.created_at,
         )
         if limit_changing_wi_only:
-            stmt = stmt.where(
-                or_(
-                    Order.duration_days > 0,
-                    Order.metadata_["operation"].astext == "add_device_slot",
+            if wi_include_add_slot:
+                stmt = stmt.where(
+                    or_(
+                        Order.duration_days > 0,
+                        Order.metadata_["operation"].astext == "add_device_slot",
+                    )
                 )
-            )
+            else:
+                stmt = stmt.where(Order.duration_days > 0)
         return (await session.scalar(stmt.limit(1))) is not None
 
     @staticmethod
@@ -373,6 +377,7 @@ class FulfillmentService:
                         order,
                         service_type="white_internet",
                         limit_changing_wi_only=True,
+                        wi_include_add_slot=False,
                     ):
                         logger.info(
                             "Skipped WI add_device_slot rollback for order %s: newer limit-changing order exists",
