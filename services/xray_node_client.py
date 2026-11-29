@@ -132,7 +132,7 @@ class XrayNodeClient:
         }
 
     def _ssl_context(self) -> ssl.SSLContext:
-        """Create TLS context: allow self-signed node certs by default unless CA file pinned."""
+        """Create TLS context using trusted CAs unless allow_insecure_tls is enabled without ca_file."""
         ctx = ssl.create_default_context(cafile=self.ca_file)
         if self.allow_insecure_tls and not self.ca_file:
             ctx.check_hostname = False

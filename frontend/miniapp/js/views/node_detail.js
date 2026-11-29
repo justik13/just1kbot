@@ -67,9 +67,18 @@ function _renderTelemetryCard(node) {
     const lastApply = node.last_apply && typeof node.last_apply === "object" ? node.last_apply : null;
 
     const cpuPct = sys && sys.cpu_percent != null ? sys.cpu_percent : null;
-    const cpuLaExtra = sys && sys.load_1m != null && Number.isFinite(Number(sys.load_1m))
-        ? `LA ${Number(sys.load_1m).toFixed(2)}`
-        : "";
+    const cpuSteal =
+        sys && sys.cpu_steal_pct != null && Number.isFinite(Number(sys.cpu_steal_pct))
+            ? Number(sys.cpu_steal_pct)
+            : null;
+    const cpuExtraParts = [];
+    if (sys && sys.load_1m != null && Number.isFinite(Number(sys.load_1m))) {
+        cpuExtraParts.push(`LA ${Number(sys.load_1m).toFixed(2)}`);
+    }
+    if (cpuSteal != null && cpuSteal > 0) {
+        cpuExtraParts.push(`steal ${cpuSteal.toFixed(1).replace(/\.0$/, "")}%`);
+    }
+    const cpuLaExtra = cpuExtraParts.join(" · ");
     const ramPct = sys && sys.ram_percent != null ? sys.ram_percent : null;
     const diskPct =
         sys && sys.disk_percent != null
@@ -77,12 +86,22 @@ function _renderTelemetryCard(node) {
             : disk && disk.used_percent != null
                 ? disk.used_percent
                 : null;
-    const diskExtra =
+    const diskSizeText =
         disk && disk.used_gb != null && disk.total_gb != null
             ? `${disk.used_gb} / ${disk.total_gb} ГБ`
             : disk && disk.used_bytes != null && disk.total_bytes != null
                 ? `${(Number(disk.used_bytes) / 1024 ** 3).toFixed(1)} / ${(Number(disk.total_bytes) / 1024 ** 3).toFixed(1)} ГБ`
                 : "";
+    const diskInodes =
+        sys && sys.disk_inodes_pct != null && Number.isFinite(Number(sys.disk_inodes_pct))
+            ? Number(sys.disk_inodes_pct)
+            : null;
+    const diskExtraParts = [];
+    if (diskSizeText) diskExtraParts.push(diskSizeText);
+    if (diskInodes != null) {
+        diskExtraParts.push(`inodes ${diskInodes.toFixed(1).replace(/\.0$/, "")}%`);
+    }
+    const diskExtra = diskExtraParts.join(" · ");
 
     const trafficUsedGb = tl ? (Number(tl.monthly_bytes || tl.used_bytes || 0) / (1024 ** 3)).toFixed(2) : null;
     const trafficLimitGb = tl && tl.limit_bytes ? (Number(tl.limit_bytes) / (1024 ** 3)).toFixed(0) : null;
@@ -313,7 +332,7 @@ function _buildDiagnosticsText(node) {
         node.domain ? `Domain: ${node.domain}` : null,
         cdnLine,
         `Fails: total=${node.consecutive_fails || 0}, ingress=${node.consecutive_ingress_fails || 0} (problem=${Boolean(node.ingress_problem)}), cdn=${node.consecutive_cdn_fails || 0} (problem=${Boolean(node.cdn_problem)})`,
-        sys ? `Load: CPU=${sys.cpu_percent ?? "—"}%, RAM=${sys.ram_percent ?? "—"}%, Disk=${sys.disk_percent ?? node.disk_usage?.used_percent ?? "—"}%${sys.load_1m != null ? `, LA=${sys.load_1m}` : ""}` : null,
+        sys ? `Load: CPU=${sys.cpu_percent ?? "—"}%${sys.cpu_steal_pct != null ? ` (steal=${sys.cpu_steal_pct}%)` : ""}, RAM=${sys.ram_percent ?? "—"}%, Disk=${sys.disk_percent ?? node.disk_usage?.used_percent ?? "—"}%${sys.disk_inodes_pct != null ? ` (inodes=${sys.disk_inodes_pct}%)` : ""}${sys.load_1m != null ? `, LA=${sys.load_1m}` : ""}` : null,
         tl ? `Traffic: ${tl.pct ?? 0}% (exceeded=${Boolean(tl.exceeded)}, reset_day=${tl.reset_day ?? "—"})` : null,
         `Epochs: sync=${node.vless_synced_epoch ?? "—"} / core=${node.xray_instance_epoch ?? "—"}`,
         `Last check: ${node.last_successful_check || "—"}`,
