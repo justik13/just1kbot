@@ -475,8 +475,7 @@ class VlessSubscriptionService:
         async def _run() -> None:
             from database.connection import session_scope
             try:
-                async with session_scope() as sync_session:
-                    await cls.sync_user_to_nodes(sync_session, user_id, is_active=is_active)
+                await cls.sync_user_to_nodes(None, user_id, is_active=is_active)
 
                 # Retry deprovisioning for any pending revoked UUIDs (short read -> HTTP -> short pop)
                 async with session_scope() as read_session:
@@ -849,100 +848,162 @@ class VlessSubscriptionService:
 
     @staticmethod
     async def sync_user_to_nodes(
-        session: AsyncSession,
+        session: AsyncSession | None,
         user_id: int,
         is_active: bool | None = None,
     ) -> dict[int, bool]:
-        """Provision or disable user UUID on all configured exit nodes via Xray API."""
-        sub = await vless_subscription_repo.get_subscription_by_user_id(session, user_id)
-        if sub is None:
-            return {}
+        """Provision or disable user UUID on all configured exit nodes via Xray API.
 
-        from services.subscription import SubscriptionService
-        user = await session.get(User, user_id)
-
-        # Database state is the ultimate source of truth
-        desired_active = bool(
-            sub.is_active
-            and user is not None
-            and not getattr(user, "financial_hold", False)
-            and not getattr(user, "is_deleted", False)
-            and SubscriptionService.check_vpn_access(user, vless_sub=sub)
-        )
-        if is_active is False:
-            desired_active = False
-
-        if desired_active:
-            servers = await VlessSubscriptionService.get_configured_vless_servers(session)
-        else:
-            servers = await VlessSubscriptionService.get_revocation_target_servers(session)
-        targets = VlessSubscriptionService._extract_node_targets(servers)
-        if not targets:
-            return {}
-
-        sub_version = getattr(sub, "version", 1) or 1
-        std_limit = (
-            await SubscriptionService.get_effective_device_limit(session, user)
-            if user is not None
-            else max(1, int(getattr(sub, "device_limit", 2) or 2))
-        )
-        std_limit = max(1, int(std_limit or 2))
+        When ``session`` is ``None``, database reads and final version stamping run in
+        short-lived transactions so no DB connection or row lock is held during HTTP I/O.
+        """
+        from database.connection import session_scope
         from database.models import UserDevice
-        dev_rows = (
-            await session.execute(
-                select(UserDevice.device_uuid, UserDevice.std_priority)
-                .where(
-                    UserDevice.user_id == user_id,
-                    UserDevice.device_uuid.is_not(None),
-                )
-                .order_by(
-                    UserDevice.std_priority.desc(),
-                    UserDevice.first_seen_at.asc(),
-                    UserDevice.id.asc(),
-                )
+        from services.subscription import SubscriptionService
+
+        async def _load_sync_plan(
+            read_session: AsyncSession,
+        ) -> tuple[
+            int,
+            str,
+            bool,
+            bool,
+            int,
+            list[tuple[int, str, str]],
+            int,
+            list[tuple[str, str]],
+            list[str],
+        ] | None:
+            sub = await vless_subscription_repo.get_subscription_by_user_id(read_session, user_id)
+            if sub is None:
+                return None
+
+            user = await read_session.get(User, user_id)
+            desired_active = bool(
+                sub.is_active
+                and user is not None
+                and not getattr(user, "financial_hold", False)
+                and not getattr(user, "is_deleted", False)
+                and SubscriptionService.check_vpn_access(user, vless_sub=sub)
             )
-        ).all()
-        eligible_devices = [
-            str(u).strip()
-            for u, prio in dev_rows
-            if isinstance(u, str) and str(u).strip() and (prio or 0) >= 0
-        ]
-        disabled_devices = [
-            str(u).strip()
-            for u, prio in dev_rows
-            if isinstance(u, str) and str(u).strip() and (prio or 0) < 0
-        ]
-        all_devices = eligible_devices + disabled_devices
-        dev_uuids = eligible_devices[:std_limit] if desired_active else all_devices
-        all_sync_uuids = set(dev_uuids)
-        excess_uuids = (
-            [u for u in (eligible_devices[std_limit:] + disabled_devices) if u not in all_sync_uuids]
-            if desired_active
-            else []
-        )
+            if is_active is False:
+                desired_active = False
 
-        if desired_active:
-            exit_nodes = await VlessSubscriptionService.get_eligible_exit_nodes(session)
+            if desired_active:
+                servers = await VlessSubscriptionService.get_configured_vless_servers(read_session)
+            else:
+                servers = await VlessSubscriptionService.get_revocation_target_servers(read_session)
+            targets = VlessSubscriptionService._extract_node_targets(servers)
+            if not targets:
+                return None
+
+            sub_version = getattr(sub, "version", 1) or 1
+            std_limit = (
+                await SubscriptionService.get_effective_device_limit(read_session, user)
+                if user is not None
+                else max(1, int(getattr(sub, "device_limit", 2) or 2))
+            )
+            std_limit = max(1, int(std_limit or 2))
+            dev_rows = (
+                await read_session.execute(
+                    select(UserDevice.device_uuid, UserDevice.std_priority)
+                    .where(
+                        UserDevice.user_id == user_id,
+                        UserDevice.device_uuid.is_not(None),
+                    )
+                    .order_by(
+                        UserDevice.std_priority.desc(),
+                        UserDevice.first_seen_at.asc(),
+                        UserDevice.id.asc(),
+                    )
+                )
+            ).all()
+            eligible_devices = [
+                str(u).strip()
+                for u, prio in dev_rows
+                if isinstance(u, str) and str(u).strip() and (prio or 0) >= 0
+            ]
+            disabled_devices = [
+                str(u).strip()
+                for u, prio in dev_rows
+                if isinstance(u, str) and str(u).strip() and (prio or 0) < 0
+            ]
+            all_devices = eligible_devices + disabled_devices
+            dev_uuids = eligible_devices[:std_limit] if desired_active else all_devices
+            all_sync_uuids = set(dev_uuids)
+            excess_uuids = (
+                [u for u in (eligible_devices[std_limit:] + disabled_devices) if u not in all_sync_uuids]
+                if desired_active
+                else []
+            )
+
+            if desired_active:
+                exit_nodes = await VlessSubscriptionService.get_eligible_exit_nodes(read_session)
+            else:
+                exit_nodes = await VlessSubscriptionService.get_all_exit_nodes_for_revocation(read_session)
+            loc_codes: list[str] = []
+            for ex in exit_nodes:
+                ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
+                if desired_active and ex_extra.get("in_standard") is False:
+                    continue
+                lc = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
+                if lc and lc not in loc_codes:
+                    loc_codes.append(lc)
+
+            sync_items: list[tuple[str, str]] = []
+            for cl_uuid in all_sync_uuids:
+                sync_items.append((cl_uuid, f"{cl_uuid}:std"))
+                try:
+                    base_u = uuid.UUID(cl_uuid)
+                    for lc in loc_codes:
+                        sync_items.append((str(uuid.uuid5(base_u, lc)), f"{cl_uuid}:{lc}:std"))
+                except Exception:
+                    pass
+
+            excess_expanded_uuids: list[str] = []
+            if excess_uuids:
+                rev_exit_nodes = (
+                    exit_nodes
+                    if not desired_active
+                    else await VlessSubscriptionService.get_all_exit_nodes_for_revocation(read_session)
+                )
+                for ex_u in excess_uuids:
+                    excess_expanded_uuids.extend(
+                        VlessSubscriptionService._expand_revocation_uuids(ex_u, rev_exit_nodes)
+                    )
+
+            return (
+                sub.id,
+                str(sub.uuid or ""),
+                bool(sub.is_active),
+                desired_active,
+                sub_version,
+                targets,
+                len(servers),
+                sync_items,
+                excess_expanded_uuids,
+            )
+
+        if session is None:
+            async with session_scope() as read_session:
+                plan = await _load_sync_plan(read_session)
         else:
-            exit_nodes = await VlessSubscriptionService.get_all_exit_nodes_for_revocation(session)
-        loc_codes: list[str] = []
-        for ex in exit_nodes:
-            ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
-            if desired_active and ex_extra.get("in_standard") is False:
-                continue
-            lc = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
-            if lc and lc not in loc_codes:
-                loc_codes.append(lc)
+            plan = await _load_sync_plan(session)
 
-        sync_items: list[tuple[str, str]] = []
-        for cl_uuid in all_sync_uuids:
-            sync_items.append((cl_uuid, f"{cl_uuid}:std"))
-            try:
-                base_u = uuid.UUID(cl_uuid)
-                for lc in loc_codes:
-                    sync_items.append((str(uuid.uuid5(base_u, lc)), f"{cl_uuid}:{lc}:std"))
-            except Exception:
-                pass
+        if plan is None:
+            return {}
+
+        (
+            sub_id,
+            expected_uuid,
+            expected_is_active,
+            desired_active,
+            sub_version,
+            targets,
+            expected_server_count,
+            sync_items,
+            excess_expanded_uuids,
+        ) = plan
 
         async def _run_sync_pass(pass_version: int) -> tuple[dict[int, bool], bool, bool]:
             pass_results: dict[int, bool] = {t[0]: True for t in targets}
@@ -1017,7 +1078,7 @@ class VlessSubscriptionService:
                         desired_active,
                         version=pass_version,
                         user_id=user_id,
-                        sub_id=sub.id,
+                        sub_id=sub_id,
                         email=target_email,
                     )
                     for r_srv_id, ok in res_item.items():
@@ -1032,46 +1093,78 @@ class VlessSubscriptionService:
 
         results, all_items_ok, needs_version_bump = await _run_sync_pass(sub_version)
 
-        # If node reported version conflict, bump version in a short tx before network retry
+        # If node reported version conflict, bump version before retrying across targets.
+        state_superseded = False
         if needs_version_bump:
-            from database.connection import session_scope
+            async def _bump_version(tx_session: AsyncSession) -> tuple[int, bool]:
+                locked_sub = await vless_subscription_repo.bump_subscription_version(tx_session, sub_id)
+                if locked_sub is None:
+                    return sub_version, True
+                if (
+                    str(getattr(locked_sub, "uuid", "") or "") != expected_uuid
+                    or bool(getattr(locked_sub, "is_active", False)) != expected_is_active
+                ):
+                    return sub_version, True
+                return int(locked_sub.version or (sub_version + 1)), False
 
-            async with session_scope() as bump_session:
-                locked_sub = await vless_subscription_repo.bump_subscription_version(bump_session, sub.id)
-                if locked_sub is not None:
-                    sub_version = locked_sub.version
-                else:
-                    sub_version = sub_version + 1
-            results, all_items_ok, _ = await _run_sync_pass(sub_version)
+            if session is None:
+                async with session_scope() as bump_session:
+                    sub_version, state_superseded = await _bump_version(bump_session)
+            else:
+                sub_version, state_superseded = await _bump_version(session)
 
-        if excess_uuids:
-            rev_exit_nodes = await VlessSubscriptionService.get_all_exit_nodes_for_revocation(session)
-            for ex_u in excess_uuids:
-                for u in VlessSubscriptionService._expand_revocation_uuids(ex_u, rev_exit_nodes):
-                    deprov_res = await VlessSubscriptionService._execute_deprovision_on_nodes(
-                        targets, u, version=sub_version, services=("vless",)
-                    )
-                    for srv_id, ok in deprov_res.items():
-                        if not ok:
-                            results[srv_id] = False
-                    if not all(deprov_res.values()) or len(deprov_res) < len(targets):
-                        all_items_ok = False
+            if not state_superseded:
+                results, all_items_ok, _ = await _run_sync_pass(sub_version)
+            else:
+                all_items_ok = False
+
+        if not state_superseded and excess_expanded_uuids:
+            for u in excess_expanded_uuids:
+                deprov_res = await VlessSubscriptionService._execute_deprovision_on_nodes(
+                    targets, u, version=sub_version, services=("vless",)
+                )
+                for srv_id, ok in deprov_res.items():
+                    if not ok:
+                        results[srv_id] = False
+                if not all(deprov_res.values()) or len(deprov_res) < len(targets):
+                    all_items_ok = False
 
         if (
-            all_items_ok
+            not state_superseded
+            and all_items_ok
             and targets
-            and len(targets) == len(servers)
+            and len(targets) == expected_server_count
             and all(results.values())
             and len(results) == len(targets)
         ):
-            locked_sub = await vless_subscription_repo.lock_subscription_with_user(session, sub.id)
-            if locked_sub is not None:
+            async def _stamp_synced(write_session: AsyncSession) -> None:
+                locked_sub = await vless_subscription_repo.lock_subscription_with_user(write_session, sub_id)
+                if locked_sub is None:
+                    return
+                if (
+                    int(getattr(locked_sub, "version", 1) or 1) != sub_version
+                    or str(getattr(locked_sub, "uuid", "") or "") != expected_uuid
+                    or bool(getattr(locked_sub, "is_active", False)) != expected_is_active
+                ):
+                    logger.debug(
+                        "Skipped stale VLESS last_synced_version update for sub %s (expected v=%s, actual v=%s)",
+                        sub_id,
+                        sub_version,
+                        getattr(locked_sub, "version", None),
+                    )
+                    return
                 locked_sub.last_synced_at = now_utc()
                 locked_sub.last_synced_version = max(
                     getattr(locked_sub, "last_synced_version", 0) or 0,
                     sub_version,
                 )
-                await session.flush()
+                await write_session.flush()
+
+            if session is None:
+                async with session_scope() as write_session:
+                    await _stamp_synced(write_session)
+            else:
+                await _stamp_synced(session)
 
         return results
 

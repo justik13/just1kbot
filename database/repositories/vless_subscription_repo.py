@@ -87,18 +87,18 @@ async def lock_subscription_with_user(
                 )
             )
         ).first()
-    if row is None:
-        return None
-    if row.user_id is not None:
-        await session.execute(
-            select(User.id).where(User.id == row.user_id).with_for_update()
+        if row is None:
+            return None
+        if row.user_id is not None:
+            await session.execute(
+                select(User.id).where(User.id == row.user_id).with_for_update()
+            )
+        return await session.scalar(
+            select(VlessSubscription)
+            .where(VlessSubscription.id == subscription_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
-    return await session.scalar(
-        select(VlessSubscription)
-        .where(VlessSubscription.id == subscription_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
 
 
 async def reset_hwids(

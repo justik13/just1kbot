@@ -210,7 +210,7 @@ async def _sweep_vless_pending_revocations() -> None:
                         all_cleared = False
                 if not all_cleared:
                     async with session_scope() as session:
-                        sub_to_touch = await session.get(VlessSubscription, sub_id)
+                        sub_to_touch = await vless_subscription_repo.lock_subscription_with_user(session, sub_id)
                         if sub_to_touch:
                             sub_to_touch.updated_at = now_utc()
                             await session.flush()
@@ -218,7 +218,7 @@ async def _sweep_vless_pending_revocations() -> None:
         # 2. Converge out-of-sync subscriptions (e.g. node was offline during ban or grace deactivation)
         async with session_scope() as session:
             out_of_sync_stmt = (
-                select(VlessSubscription.user_id)
+                select(VlessSubscription.id, VlessSubscription.user_id)
                 .where(
                     or_(
                         VlessSubscription.last_synced_version.is_(None),
@@ -228,22 +228,21 @@ async def _sweep_vless_pending_revocations() -> None:
                 .order_by(VlessSubscription.updated_at.asc())
                 .limit(20)
             )
-            out_of_sync_users = list((await session.execute(out_of_sync_stmt)).scalars().all())
+            out_of_sync_rows = list((await session.execute(out_of_sync_stmt)).all())
 
-        for uid in out_of_sync_users:
+        for sub_id, uid in out_of_sync_rows:
+            sync_failed = False
             try:
-                async with session_scope() as session:
-                    res = await VlessSubscriptionService.sync_user_to_nodes(session, uid)
-                    if not (res and all(res.values())):
-                        sub = await vless_subscription_repo.get_subscription_by_user_id(session, uid)
-                        if sub:
-                            sub.updated_at = now_utc()
-                            await session.flush()
+                res = await VlessSubscriptionService.sync_user_to_nodes(None, uid)
+                sync_failed = not (res and all(res.values()))
             except Exception as e:
+                sync_failed = True
                 logger.warning("Out-of-sync VLESS reconciliation failed for user_id=%s: %s", uid, e)
+
+            if sync_failed:
                 try:
                     async with session_scope() as session:
-                        sub = await vless_subscription_repo.get_subscription_by_user_id(session, uid)
+                        sub = await vless_subscription_repo.lock_subscription_with_user(session, sub_id)
                         if sub:
                             sub.updated_at = now_utc()
                             await session.flush()
