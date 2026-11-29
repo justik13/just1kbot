@@ -215,10 +215,25 @@ async def grant_referral_bonus_for_topup(
             purchaser_welcome_bonus=Decimal(0),
         )
 
+    referrer_id = await session.scalar(
+        select(User.id).where(
+            User.telegram_id == purchaser.referred_by,
+            User.is_deleted.is_(False),
+        )
+    )
+    if referrer_id is None:
+        return ReferralBonusGrantResult(
+            referrer_bonus=Decimal(0),
+            purchaser_welcome_bonus=Decimal(0),
+        )
+
+    from services.order_service import acquire_user_account_lock
+
+    await acquire_user_account_lock(session, referrer_id)
     referrer = await session.scalar(
         select(User)
         .where(
-            User.telegram_id == purchaser.referred_by,
+            User.id == referrer_id,
             User.is_deleted.is_(False),
         )
         .with_for_update()

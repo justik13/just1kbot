@@ -306,6 +306,17 @@ async def cmd_start(message: Message) -> None:
         _LAST_START_MESSAGES[message.chat.id] = sent.message_id
 
 
+async def _get_mtproto_proxy_url() -> str | None:
+    try:
+        async with session_scope() as session:
+            raw_proxy = await get_system_setting(session, "mtproto_proxy_url", "")
+            if raw_proxy and str(raw_proxy).strip():
+                return str(raw_proxy).strip()
+    except Exception as exc:
+        logger.debug("Failed to load mtproto_proxy_url in fallback: %s", exc)
+    return None
+
+
 @router.message()
 async def cmd_fallback(message: Message) -> None:
     """Fallback handler for unhandled messages; points user to the Mini App control panel."""
@@ -315,7 +326,8 @@ async def cmd_fallback(message: Message) -> None:
     settings = get_settings()
     app_url = f"https://{settings.DOMAIN}/app"
     admin_url = f"https://{settings.DOMAIN}/app?mode=admin" if is_admin(message.from_user.id) else None
-    kb = build_start_inline_keyboard(app_url, admin_url=admin_url)
+    mtproto_url = await _get_mtproto_proxy_url()
+    kb = build_start_inline_keyboard(app_url, admin_url=admin_url, mtproto_url=mtproto_url)
     await safe_send_message(
         message.bot,
         message.chat.id,
@@ -341,7 +353,8 @@ async def cb_legacy_fallback(callback: CallbackQuery) -> None:
         if (callback.from_user and is_admin(callback.from_user.id))
         else None
     )
-    kb = build_start_inline_keyboard(app_url, admin_url=admin_url)
+    mtproto_url = await _get_mtproto_proxy_url()
+    kb = build_start_inline_keyboard(app_url, admin_url=admin_url, mtproto_url=mtproto_url)
     try:
         await callback.answer("Меню обновлено. Откройте кабинет.", show_alert=False)
     except Exception as exc:

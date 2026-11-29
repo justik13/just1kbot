@@ -91,12 +91,23 @@ class XrayNodeClient:
         timeout: float = 10.0,
         max_retries: int = 2,
         ca_file: str | None = None,
-        allow_insecure_tls: bool = True,
+        allow_insecure_tls: bool | None = None,
         use_safe_resolver: bool = True,
     ):
         self.timeout = timeout
         self.max_retries = max_retries
         self.ca_file = ca_file or os.getenv("XRAY_NODE_CA_FILE")
+        if allow_insecure_tls is None:
+            raw_insecure = os.getenv("XRAY_NODE_ALLOW_INSECURE_TLS")
+            if raw_insecure is not None:
+                allow_insecure_tls = raw_insecure.strip().lower() in {"1", "true", "yes", "on"}
+            else:
+                try:
+                    from config.settings import get_settings
+
+                    allow_insecure_tls = bool(getattr(get_settings(), "XRAY_NODE_ALLOW_INSECURE_TLS", False))
+                except Exception:
+                    allow_insecure_tls = False
         self.allow_insecure_tls = allow_insecure_tls
         self.use_safe_resolver = use_safe_resolver
         self._session: aiohttp.ClientSession | None = None
@@ -121,7 +132,7 @@ class XrayNodeClient:
         }
 
     def _ssl_context(self) -> ssl.SSLContext:
-        """Create TLS context: allow self-signed node certs by default unless CA file pinned."""
+        """Create TLS context using trusted CAs unless allow_insecure_tls is enabled without ca_file."""
         ctx = ssl.create_default_context(cafile=self.ca_file)
         if self.allow_insecure_tls and not self.ca_file:
             ctx.check_hostname = False

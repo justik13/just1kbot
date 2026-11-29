@@ -224,6 +224,22 @@ def _extract_python_user_strings(fpath: Path) -> list[tuple[int, str, bool]]:
     return results
 
 
+def _iter_nested_strings(val: object, prefix: str) -> list[tuple[str, str]]:
+    if isinstance(val, str):
+        return [(prefix, val)]
+    if isinstance(val, dict):
+        items: list[tuple[str, str]] = []
+        for k, v in val.items():
+            items.extend(_iter_nested_strings(v, f"{prefix}[{k!r}]"))
+        return items
+    if isinstance(val, (list, tuple)):
+        items = []
+        for idx, v in enumerate(val):
+            items.extend(_iter_nested_strings(v, f"{prefix}[{idx}]"))
+        return items
+    return []
+
+
 def _collect_user_texts() -> list[tuple[str, str]]:
     from bot.texts import backend
     from bot.texts.runtime import notifications
@@ -233,8 +249,7 @@ def _collect_user_texts() -> list[tuple[str, str]]:
         for name in dir(mod):
             if name.isupper() and not name.startswith("_") and not name.startswith("ADMIN_"):
                 val = getattr(mod, name)
-                if isinstance(val, str):
-                    results.append((f"{mod_name}.{name}", val))
+                results.extend(_iter_nested_strings(val, f"{mod_name}.{name}"))
     return results
 
 
@@ -316,19 +331,14 @@ def run_audit() -> list[str]:
             rel_path = fpath.relative_to(REPO_ROOT).as_posix()
             violations.extend(_check_text_compliance(rel_path, content))
 
-    # 5. Audit hardcoded user-facing strings, DMs, errors, and YooKassa descriptions in handlers & services
+    # 5. Audit hardcoded user-facing strings, DMs, errors, and YooKassa descriptions in bot & services
     python_targets: list[Path] = []
-    handlers_dir = REPO_ROOT / "bot" / "handlers"
-    if handlers_dir.exists():
-        python_targets.extend(sorted(handlers_dir.glob("*.py")))
+    bot_dir = REPO_ROOT / "bot"
+    if bot_dir.exists():
+        for py_file in sorted(bot_dir.rglob("*.py")):
+            if "texts" not in py_file.relative_to(bot_dir).parts:
+                python_targets.append(py_file)
     for rel in (
-        "bot/miniapp/auth.py",
-        "bot/miniapp/handlers_user.py",
-        "bot/miniapp/handlers_admin.py",
-        "bot/miniapp/admin_nodes_handlers.py",
-        "bot/miniapp/admin_ops_handlers.py",
-        "bot/miniapp/admin_user_adjust_handlers.py",
-        "bot/miniapp/admin_users_handlers.py",
         "services/broadcast_service.py",
         "services/guides_content.py",
         "services/order_service.py",
@@ -341,7 +351,7 @@ def run_audit() -> list[str]:
         "services/workers/credit_notifications.py",
     ):
         p = REPO_ROOT / rel
-        if p.exists():
+        if p.exists() and p not in python_targets:
             python_targets.append(p)
 
     for fpath in python_targets:

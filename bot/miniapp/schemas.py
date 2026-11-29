@@ -91,7 +91,7 @@ class IncyGlobalSettingsPayload(BaseModel):
         lowered = clean.lower()
         if not (lowered.startswith("https://t.me/proxy?") or lowered.startswith("tg://proxy?")):
             raise ValueError(
-                "Ссылка прокси должна начинаться с https://t.me/proxy? или tg://proxy?"
+                "Ссылка должна начинаться с https://t.me/proxy? или tg://proxy?"
             )
         return clean
 

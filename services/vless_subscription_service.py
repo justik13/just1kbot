@@ -227,7 +227,7 @@ class VlessSubscriptionService:
                 )
                 link = (
                     f"vless://{eff_uuid}@{domain}:{port}"
-                    f"?encryption=none&security=tls&sni={domain}&fp={fp}"
+                    f"?encryption=none&security=tls&sni={domain}&alpn=http/1.1&fp={fp}"
                     f"&type=tcp&flow=xtls-rprx-vision#{fragment}"
                 )
                 if link not in seen_links:

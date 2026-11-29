@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 import logging
 
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.constants import STANDARD_DOWNGRADE_COOLDOWN_DAYS, VPN_ACCESS_GRACE_HOURS
@@ -153,8 +154,8 @@ class FulfillmentService:
             created_sub = None
             if meta_op == "add_device_slot" or (
                 order.device_limit
-                and not (order.traffic_bytes or 0)
                 and (order.duration_days or 0) == 0
+                and meta_op != "topup"
             ):
                 ok, msg, _ = await WhiteInternetService.purchase_device_slot(
                     session,
@@ -227,6 +228,35 @@ class FulfillmentService:
             flag_modified(order, "metadata_")
 
     @staticmethod
+    async def _has_newer_limit_changing_order(
+        session: AsyncSession,
+        order: Order,
+        *,
+        service_type: str,
+        limit_changing_wi_only: bool = False,
+        wi_include_add_slot: bool = True,
+    ) -> bool:
+        """Return True when a newer active order supersedes previous device limits."""
+        stmt = select(Order.id).where(
+            Order.user_id == order.user_id,
+            Order.service_type == service_type,
+            Order.status.in_(("paid", "partially_refunded")),
+            Order.id != order.id,
+            Order.created_at > order.created_at,
+        )
+        if limit_changing_wi_only:
+            if wi_include_add_slot:
+                stmt = stmt.where(
+                    or_(
+                        Order.duration_days > 0,
+                        Order.metadata_["operation"].astext == "add_device_slot",
+                    )
+                )
+            else:
+                stmt = stmt.where(Order.duration_days > 0)
+        return (await session.scalar(stmt.limit(1))) is not None
+
+    @staticmethod
     async def revoke_order(session: AsyncSession, order: Order) -> None:
         """Revoke order benefits upon external refund."""
         user = await session.get(User, order.user_id, with_for_update=True)
@@ -243,7 +273,12 @@ class FulfillmentService:
             op = meta.get("operation")
             prev_limit_before_revoke = getattr(vless_sub, "device_limit", None)
             if op == "upgrade":
-                if "previous_device_limit" in meta:
+                if (
+                    "previous_device_limit" in meta
+                    and not await FulfillmentService._has_newer_limit_changing_order(
+                        session, order, service_type="standard"
+                    )
+                ):
                     try:
                         vless_sub.device_limit = int(meta["previous_device_limit"])
                     except (ValueError, TypeError):
@@ -257,7 +292,12 @@ class FulfillmentService:
                     vless_sub.expires_at = cutoff
                 else:
                     vless_sub.expires_at = new_end
-                    if "previous_device_limit" in meta:
+                    if (
+                        "previous_device_limit" in meta
+                        and not await FulfillmentService._has_newer_limit_changing_order(
+                            session, order, service_type="standard"
+                        )
+                    ):
                         try:
                             vless_sub.device_limit = int(meta["previous_device_limit"])
                         except (ValueError, TypeError):
@@ -325,20 +365,46 @@ class FulfillmentService:
                     WHITE_INTERNET_EXTRA_DEVICE_TRAFFIC_BYTES,
                 )
                 from database.repositories.white_internet_repo import (
+                    add_pending_revocation_uuids,
+                    collect_displaced_wi_device_uuids,
                     get_subscription_by_user_id,
                 )
 
                 sub = await get_subscription_by_user_id(session, user.id)
                 if sub:
+                    if await FulfillmentService._has_newer_limit_changing_order(
+                        session,
+                        order,
+                        service_type="white_internet",
+                        limit_changing_wi_only=True,
+                        wi_include_add_slot=False,
+                    ):
+                        logger.info(
+                            "Skipped WI add_device_slot rollback for order %s: newer limit-changing order exists",
+                            order.id,
+                        )
+                        return
+                    before_limit = int(sub.device_limit or 1)
                     sub.device_limit = max(
                         WHITE_INTERNET_DEFAULT_DEVICE_LIMIT,
-                        (sub.device_limit or 1) - 1,
+                        before_limit - 1,
                     )
+                    if sub.pending_device_limit is not None:
+                        sub.pending_device_limit = min(
+                            int(sub.pending_device_limit),
+                            int(sub.device_limit),
+                        )
                     revoked_bytes = order.traffic_bytes or WHITE_INTERNET_EXTRA_DEVICE_TRAFFIC_BYTES
                     sub.base_traffic_bytes = max(
                         0,
                         (sub.base_traffic_bytes or 0) - revoked_bytes,
                     )
+                    if int(sub.device_limit or 1) < before_limit:
+                        displaced_uuids = await collect_displaced_wi_device_uuids(
+                            session, user.id, int(sub.device_limit or 1)
+                        )
+                        if displaced_uuids:
+                            await add_pending_revocation_uuids(session, sub.id, displaced_uuids)
                     _sync_wi_revoke_quota_state(sub)
                     sub.desired_version = (sub.desired_version or 0) + 1
                     await session.flush()
@@ -396,16 +462,27 @@ class FulfillmentService:
                     else:
                         before_limit = int(sub.device_limit or 1)
                         sub.expires_at = new_expires
-                        if "previous_device_limit" in meta:
-                            try:
-                                sub.device_limit = max(1, int(meta["previous_device_limit"]))
-                            except (ValueError, TypeError):
-                                pass
-                        if "previous_base_traffic_bytes" in meta:
-                            try:
-                                sub.base_traffic_bytes = max(0, int(meta["previous_base_traffic_bytes"]))
-                            except (ValueError, TypeError):
-                                pass
+                        if (
+                            "previous_device_limit" in meta
+                            or "previous_base_traffic_bytes" in meta
+                        ) and not await FulfillmentService._has_newer_limit_changing_order(
+                            session,
+                            order,
+                            service_type="white_internet",
+                            limit_changing_wi_only=True,
+                        ):
+                            if "previous_device_limit" in meta:
+                                try:
+                                    sub.device_limit = max(1, int(meta["previous_device_limit"]))
+                                except (ValueError, TypeError):
+                                    pass
+                            if "previous_base_traffic_bytes" in meta:
+                                try:
+                                    sub.base_traffic_bytes = max(
+                                        0, int(meta["previous_base_traffic_bytes"])
+                                    )
+                                except (ValueError, TypeError):
+                                    pass
                         if (sub.device_limit or 1) < before_limit:
                             displaced_uuids = await collect_displaced_wi_device_uuids(
                                 session, user.id, int(sub.device_limit or 1)

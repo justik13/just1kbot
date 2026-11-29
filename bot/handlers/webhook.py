@@ -10,7 +10,7 @@ import time
 import uuid
 
 import redis.asyncio as aioredis
-from aiohttp import web
+from aiohttp import ClientError as AiohttpClientError, web
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
@@ -97,11 +97,18 @@ async def _process_yookassa_payload_in_session(
     event: str,
     request_id: str,
     is_existing_event: bool,
+    verified_refunded: bool = False,
+    verified_partial_refund: bool = False,
 ):
     from config.enums import WebhookInboxStatus
     from services.order_service import OrderService, extract_manual_review_alert
 
-    order = await OrderService.process_webhook_event(session, payload)
+    order = await OrderService.process_webhook_event(
+        session,
+        payload,
+        verified_refunded=verified_refunded,
+        verified_partial_refund=verified_partial_refund,
+    )
     order_meta = (order.metadata_ or {}) if order else {}
     if not order:
         if event in ("refund.succeeded", "payment.succeeded", "payment.canceled"):
@@ -162,6 +169,9 @@ async def _process_yookassa_payload_in_session(
             ) or order.amount_rub,
             "refund_received_on_canceled": bool(
                 order_meta.get("refund_received_on_canceled")
+            ),
+            "refund_downgrade_cashback_detected": bool(
+                order_meta.get("refund_downgrade_cashback_detected")
             ),
         }
     return order, inbox_status, notify_order_info, admin_alert_info, refund_alert_info
@@ -262,7 +272,13 @@ async def _dispatch_yookassa_notifications(
                 footer_line = "Требуется ручная проверка (доступ и баланс не изменялись)."
             else:
                 status_label = "Полный возврат"
-                footer_line = "Доступ и баланс обновлены автоматически."
+                if refund_alert_info.get("refund_downgrade_cashback_detected"):
+                    footer_line = (
+                        "Доступ и баланс обновлены автоматически, но обнаружен кешбэк за даунгрейд — "
+                        "требуется ручная проверка."
+                    )
+                else:
+                    footer_line = "Доступ и баланс обновлены автоматически."
             refund_text = (
                 "💸 <b>Возврат ЮKassa</b>\n"
                 f"Заказ: <code>{refund_alert_info['order_id']}</code>\n"
@@ -411,6 +427,118 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
         )
         return web.Response(status=400, text="Invalid webhook")
     try:
+        async with session_scope() as pre_session:
+            from config.enums import WebhookInboxStatus
+
+            existing_status = await pre_session.scalar(
+                select(WebhookInbox.status).where(
+                    WebhookInbox.provider == "yookassa",
+                    WebhookInbox.event_key == event_key,
+                )
+            )
+            if existing_status and existing_status not in (
+                WebhookInboxStatus.PENDING.value,
+                WebhookInboxStatus.RETRY.value,
+            ):
+                logger.info(
+                    "[%s] YooKassa webhook event %s already processed (status=%s), skipping",
+                    request_id,
+                    event_key,
+                    existing_status,
+                )
+                return web.Response(status=200, text="OK")
+    except Exception:
+        logger.exception("[%s] webhook inbox pre-check failed", request_id)
+        return web.Response(status=500, text="Database unavailable")
+
+    payment_already_refunded = False
+    payment_partially_refunded = False
+    if (
+        event == "payment.succeeded"
+        and payment_external_id
+        and os.getenv("CI_TEST_MODE", "false").lower() not in {"1", "true", "yes", "on"}
+    ):
+        try:
+            from integrations.payment_gateways.factory import get_payment_gateway
+
+            gateway = get_payment_gateway("yookassa")
+            try:
+                status_res = await asyncio.wait_for(
+                    gateway.check_payment_status(payment_external_id),
+                    timeout=4.5,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "[%s] YooKassa status verification timed out (>4.5s) for %s, returning 503",
+                    request_id,
+                    payment_external_id,
+                )
+                return web.Response(status=503, text="Payment verification timed out")
+            if status_res.is_temporary_error:
+                logger.warning(
+                    "[%s] YooKassa status verification temporary error for %s, returning 503",
+                    request_id,
+                    payment_external_id,
+                )
+                return web.Response(status=503, text="Payment verification temporarily unavailable")
+            if status_res.status_str in ("pending", "waiting_for_capture"):
+                logger.warning(
+                    "[%s] YooKassa payment %s still %s via API on payment.succeeded webhook, returning 503",
+                    request_id,
+                    payment_external_id,
+                    status_res.status_str,
+                )
+                return web.Response(status=503, text="Payment confirmation pending")
+            payment_already_refunded = bool(status_res.is_refunded)
+            payment_partially_refunded = bool(getattr(status_res, "is_partial_refund", False))
+            if not (status_res.is_paid or payment_already_refunded or payment_partially_refunded):
+                logger.warning(
+                    "[%s] [SECURITY] YooKassa payment %s not confirmed paid by API (status=%s)",
+                    request_id,
+                    payment_external_id,
+                    status_res.status_str,
+                )
+                return web.Response(status=400, text="Payment verification failed")
+            if status_res.amount_rub is not None:
+                from decimal import Decimal, InvalidOperation
+
+                amount_obj = obj.get("amount") or {}
+                raw_amt = amount_obj.get("value") if isinstance(amount_obj, dict) else None
+                raw_cur = amount_obj.get("currency") if isinstance(amount_obj, dict) else None
+                try:
+                    payload_amt = Decimal(str(raw_amt)) if raw_amt is not None else None
+                except (InvalidOperation, ValueError, TypeError):
+                    payload_amt = None
+                if (
+                    payload_amt is None
+                    or raw_cur != "RUB"
+                    or payload_amt != status_res.amount_rub
+                ):
+                    logger.warning(
+                        "[%s] [SECURITY] YooKassa payment %s amount/currency mismatch: webhook=%s %s api=%s RUB",
+                        request_id,
+                        payment_external_id,
+                        payload_amt,
+                        raw_cur,
+                        status_res.amount_rub,
+                    )
+                    return web.Response(status=400, text="Payment amount verification failed")
+        except (AiohttpClientError, OSError) as verify_exc:
+            logger.warning(
+                "[%s] YooKassa status verification error for %s: %s",
+                request_id,
+                payment_external_id,
+                verify_exc,
+            )
+            return web.Response(status=503, text="Payment verification unavailable")
+        except Exception:
+            logger.exception(
+                "[%s] Unexpected YooKassa status verification error for %s",
+                request_id,
+                payment_external_id,
+            )
+            return web.Response(status=500, text="Payment verification error")
+    try:
         async with session_scope() as session:
             from config.enums import WebhookInboxStatus
 
@@ -447,6 +575,8 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
                 event=event,
                 request_id=request_id,
                 is_existing_event=bool(existing_event),
+                verified_refunded=payment_already_refunded,
+                verified_partial_refund=payment_partially_refunded,
             )
 
             if existing_event:

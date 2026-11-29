@@ -115,6 +115,7 @@ def extract_manual_review_alert(
         or order_meta.get("refund_payment_id_mismatch")
         or order_meta.get("cancel_payment_id_mismatch")
         or order_meta.get("late_payment_after_refund_on_canceled")
+        or order_meta.get("late_payment_after_api_refund")
         or order_meta.get("late_payment_attempt_rejected")
         or order_meta.get("underpaid")
     )
@@ -135,6 +136,11 @@ def extract_manual_review_alert(
         or (
             f"late_payment_after_refund_on_canceled: {order_meta.get('late_payment_after_refund_on_canceled')}"
             if order_meta.get("late_payment_after_refund_on_canceled")
+            else None
+        )
+        or (
+            f"late_payment_after_api_refund: {order_meta.get('late_payment_after_api_refund')}"
+            if order_meta.get("late_payment_after_api_refund")
             else None
         )
         or (
@@ -1618,6 +1624,9 @@ class OrderService:
     async def process_webhook_event(
         session: AsyncSession,
         payload: dict,
+        *,
+        verified_refunded: bool = False,
+        verified_partial_refund: bool = False,
     ) -> Order | None:
         """Handle incoming webhook event (payment succeeded or refund succeeded)."""
         gateway = get_payment_gateway("yookassa")
@@ -1719,6 +1728,42 @@ class OrderService:
                 return order
 
         if result.is_paid:
+            if (verified_refunded or verified_partial_refund) and order.status in ("pending", "canceled"):
+                ext_marker = str(result.external_id) if result.external_id else True
+                order_meta = dict(order.metadata_ or {})
+                order_meta["late_payment_after_api_refund"] = ext_marker
+                order._newly_paid = False
+                if order.status == "pending" and verified_refunded and not verified_partial_refund:
+                    logger.warning(
+                        "Settling late payment.succeeded for pending order %s as refunded: gateway API already reports full refund (ext_id=%s)",
+                        order.id,
+                        result.external_id,
+                    )
+                    await OrderService.refund_reserved_mixed_debit(session, order)
+                    order.status = OrderStatus.REFUNDED
+                    order.refunded_at = now_utc()
+                    order_meta["refunded_during_pending"] = True
+                    order.metadata_ = order_meta
+                    await session.flush()
+                    return order
+
+                logger.warning(
+                    "Ignoring late payment.succeeded for %s order %s: gateway API already reports %s (ext_id=%s)",
+                    order.status,
+                    order.id,
+                    "partial refund" if verified_partial_refund else "refund",
+                    result.external_id,
+                )
+                order_meta["requires_manual_review"] = True
+                if verified_partial_refund:
+                    order_meta["is_partial_refund"] = True
+                    order_meta.setdefault(
+                        "payment_mismatch_reason",
+                        "Partial refund reported by gateway API on late payment.succeeded webhook",
+                    )
+                order.metadata_ = order_meta
+                await session.flush()
+                return order
             paid_order = await OrderService.mark_order_paid(
                 session,
                 order.id,
@@ -2021,6 +2066,17 @@ class OrderService:
                     bool(order_meta.get("settlement_held")),
                     bool(order_meta.get("benefits_revoked")),
                 )
+            downgrade_cashback_entry = await session.scalar(
+                select(AccountLedgerEntry.id).where(
+                    AccountLedgerEntry.user_id == order.user_id,
+                    AccountLedgerEntry.entry_type == "admin_adjustment",
+                    AccountLedgerEntry.metadata_["source"].astext == "standard_downgrade_cashback",
+                    AccountLedgerEntry.created_at >= order.created_at,
+                ).limit(1)
+            )
+            if downgrade_cashback_entry is not None:
+                order_meta["requires_manual_review"] = True
+                order_meta["refund_downgrade_cashback_detected"] = True
             order.metadata_ = order_meta
         await session.flush()
         return order

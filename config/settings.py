@@ -74,6 +74,7 @@ class Settings(BaseSettings):
     ALLOW_LOCAL_HTTP: bool = False
     ALLOW_LOCAL_HTTPS: bool = False
     TRUSTED_PROXIES: str = "127.0.0.1,::1,172.16.0.0/12"
+    XRAY_NODE_ALLOW_INSECURE_TLS: bool = False
 
     LOG_LEVEL: str = "INFO"
 
