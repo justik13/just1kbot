@@ -184,13 +184,7 @@ async def setup_bot(
     settings = get_settings()
 
     if bot is None:
-        proxy_url = (getattr(settings, "TELEGRAM_PROXY_URL", None) or "").strip() or None
-        if proxy_url:
-            from aiogram.client.session.aiohttp import AiohttpSession
-
-            bot = Bot(token=settings.BOT_TOKEN, session=AiohttpSession(proxy=proxy_url))
-        else:
-            bot = Bot(token=settings.BOT_TOKEN)
+        bot = Bot(token=settings.BOT_TOKEN)
 
     dp = Dispatcher()
 
