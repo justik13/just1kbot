@@ -578,10 +578,16 @@ async def serve_unified_subscription_feed(
         is_financial_hold = bool(getattr(user, "financial_hold", False))
         is_std_access = SubscriptionService.check_vpn_access(user, vless_sub=vless_sub)
         if vless_sub and vless_sub.is_active and (is_financial_hold or not is_std_access):
-            vless_sub.is_active = False
-            vless_sub.version = (getattr(vless_sub, "version", 1) or 1) + 1
-            session.add(vless_sub)
-            VlessSubscriptionService.ensure_synced_background(user.id, session=session)
+            locked_vless = await vless_subscription_repo.lock_subscription_with_user(
+                session, vless_sub.id
+            )
+            if locked_vless is not None:
+                vless_sub = locked_vless
+            if vless_sub.is_active:
+                vless_sub.is_active = False
+                vless_sub.version = (getattr(vless_sub, "version", 1) or 1) + 1
+                session.add(vless_sub)
+                VlessSubscriptionService.ensure_synced_background(user.id, session=session)
 
         std_active = bool(vless_sub and vless_sub.is_active and not is_financial_hold and is_std_access)
         std_end = getattr(vless_sub, "expires_at", None) if (std_active and vless_sub) else None
