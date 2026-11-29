@@ -466,14 +466,28 @@ async def _traffic_sync_once(bot: Bot | None = None):
             exhausted_wi_users: list[int] = []
 
             if vless_stats:
-                matching_uuids = [u for u in vless_stats.keys() if isinstance(u, str) and u.strip()]
+                norm_vless_stats: dict[str, dict[str, int]] = {}
+                for raw_u, raw_s in vless_stats.items():
+                    if not isinstance(raw_u, str) or not raw_u.strip() or not isinstance(raw_s, dict):
+                        continue
+                    norm_u = raw_u.strip().lower()
+                    try:
+                        u_val = max(0, int(raw_s.get("uplink", 0) or 0))
+                        d_val = max(0, int(raw_s.get("downlink", 0) or 0))
+                    except (ValueError, TypeError):
+                        continue
+                    bucket = norm_vless_stats.setdefault(norm_u, {"uplink": 0, "downlink": 0})
+                    bucket["uplink"] += u_val
+                    bucket["downlink"] += d_val
+
+                matching_uuids = list(norm_vless_stats.keys())
                 if matching_uuids:
                     # 1. Process VLESS Subscriptions (read candidates first, then per-sub atomic tx)
                     candidate_subs = []
                     async with session_scope() as session:
                         subs_stmt = (
                             select(VlessSubscription.id, VlessSubscription.uuid, VlessSubscription.user_id)
-                            .where(VlessSubscription.uuid.in_(matching_uuids))
+                            .where(func.lower(VlessSubscription.uuid).in_(matching_uuids))
                             .order_by(VlessSubscription.user_id, VlessSubscription.id)
                         )
                         candidate_subs = list((await session.execute(subs_stmt)).all())
@@ -482,13 +496,14 @@ async def _traffic_sync_once(bot: Bot | None = None):
                         dev_stmt = (
                             select(VlessSubscription.id, UserDevice.device_uuid, VlessSubscription.user_id)
                             .join(UserDevice, UserDevice.user_id == VlessSubscription.user_id)
-                            .where(UserDevice.device_uuid.in_(matching_uuids))
+                            .where(func.lower(UserDevice.device_uuid).in_(matching_uuids))
                             .order_by(VlessSubscription.user_id, VlessSubscription.id)
                         )
                         candidate_subs.extend((await session.execute(dev_stmt)).all())
 
                     for sub_id, sub_uuid, _sub_uid in candidate_subs:
-                        stats = vless_stats.get(sub_uuid)
+                        norm_sub_uuid = str(sub_uuid or "").strip().lower()
+                        stats = norm_vless_stats.get(norm_sub_uuid)
                         if not isinstance(stats, dict):
                             continue
                         raw_up = stats.get("uplink", 0)

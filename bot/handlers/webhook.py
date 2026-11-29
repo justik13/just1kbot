@@ -10,7 +10,7 @@ import time
 import uuid
 
 import redis.asyncio as aioredis
-from aiohttp import web
+from aiohttp import ClientError as AiohttpClientError, web
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
@@ -98,6 +98,7 @@ async def _process_yookassa_payload_in_session(
     request_id: str,
     is_existing_event: bool,
     verified_refunded: bool = False,
+    verified_partial_refund: bool = False,
 ):
     from config.enums import WebhookInboxStatus
     from services.order_service import OrderService, extract_manual_review_alert
@@ -106,6 +107,7 @@ async def _process_yookassa_payload_in_session(
         session,
         payload,
         verified_refunded=verified_refunded,
+        verified_partial_refund=verified_partial_refund,
     )
     order_meta = (order.metadata_ or {}) if order else {}
     if not order:
@@ -424,7 +426,33 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
             exc,
         )
         return web.Response(status=400, text="Invalid webhook")
+    try:
+        async with session_scope() as pre_session:
+            from config.enums import WebhookInboxStatus
+
+            existing_status = await pre_session.scalar(
+                select(WebhookInbox.status).where(
+                    WebhookInbox.provider == "yookassa",
+                    WebhookInbox.event_key == event_key,
+                )
+            )
+            if existing_status and existing_status not in (
+                WebhookInboxStatus.PENDING.value,
+                WebhookInboxStatus.RETRY.value,
+            ):
+                logger.info(
+                    "[%s] YooKassa webhook event %s already processed (status=%s), skipping",
+                    request_id,
+                    event_key,
+                    existing_status,
+                )
+                return web.Response(status=200, text="OK")
+    except Exception:
+        logger.exception("[%s] webhook inbox pre-check failed", request_id)
+        return web.Response(status=500, text="Database unavailable")
+
     payment_already_refunded = False
+    payment_partially_refunded = False
     if (
         event == "payment.succeeded"
         and payment_external_id
@@ -461,11 +489,9 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
                     status_res.status_str,
                 )
                 return web.Response(status=503, text="Payment confirmation pending")
-            payment_already_refunded = bool(
-                status_res.is_refunded
-                or getattr(status_res, "is_partial_refund", False)
-            )
-            if not (status_res.is_paid or payment_already_refunded):
+            payment_already_refunded = bool(status_res.is_refunded)
+            payment_partially_refunded = bool(getattr(status_res, "is_partial_refund", False))
+            if not (status_res.is_paid or payment_already_refunded or payment_partially_refunded):
                 logger.warning(
                     "[%s] [SECURITY] YooKassa payment %s not confirmed paid by API (status=%s)",
                     request_id,
@@ -476,21 +502,28 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
             if status_res.amount_rub is not None:
                 from decimal import Decimal, InvalidOperation
 
-                raw_amt = (obj.get("amount") or {}).get("value")
+                amount_obj = obj.get("amount") or {}
+                raw_amt = amount_obj.get("value") if isinstance(amount_obj, dict) else None
+                raw_cur = amount_obj.get("currency") if isinstance(amount_obj, dict) else None
                 try:
                     payload_amt = Decimal(str(raw_amt)) if raw_amt is not None else None
                 except (InvalidOperation, ValueError, TypeError):
                     payload_amt = None
-                if payload_amt is not None and payload_amt != status_res.amount_rub:
+                if (
+                    payload_amt is None
+                    or raw_cur != "RUB"
+                    or payload_amt != status_res.amount_rub
+                ):
                     logger.warning(
-                        "[%s] [SECURITY] YooKassa payment %s amount mismatch: webhook=%s api=%s",
+                        "[%s] [SECURITY] YooKassa payment %s amount/currency mismatch: webhook=%s %s api=%s RUB",
                         request_id,
                         payment_external_id,
                         payload_amt,
+                        raw_cur,
                         status_res.amount_rub,
                     )
                     return web.Response(status=400, text="Payment amount verification failed")
-        except Exception as verify_exc:
+        except (AiohttpClientError, OSError) as verify_exc:
             logger.warning(
                 "[%s] YooKassa status verification error for %s: %s",
                 request_id,
@@ -498,6 +531,13 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
                 verify_exc,
             )
             return web.Response(status=503, text="Payment verification unavailable")
+        except Exception:
+            logger.exception(
+                "[%s] Unexpected YooKassa status verification error for %s",
+                request_id,
+                payment_external_id,
+            )
+            return web.Response(status=500, text="Payment verification error")
     try:
         async with session_scope() as session:
             from config.enums import WebhookInboxStatus
@@ -536,6 +576,7 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
                 request_id=request_id,
                 is_existing_event=bool(existing_event),
                 verified_refunded=payment_already_refunded,
+                verified_partial_refund=payment_partially_refunded,
             )
 
             if existing_event:

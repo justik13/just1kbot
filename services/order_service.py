@@ -1626,6 +1626,7 @@ class OrderService:
         payload: dict,
         *,
         verified_refunded: bool = False,
+        verified_partial_refund: bool = False,
     ) -> Order | None:
         """Handle incoming webhook event (payment succeeded or refund succeeded)."""
         gateway = get_payment_gateway("yookassa")
@@ -1727,20 +1728,40 @@ class OrderService:
                 return order
 
         if result.is_paid:
-            if verified_refunded and order.status in ("pending", "canceled"):
+            if (verified_refunded or verified_partial_refund) and order.status in ("pending", "canceled"):
+                ext_marker = str(result.external_id) if result.external_id else True
+                order_meta = dict(order.metadata_ or {})
+                order_meta["late_payment_after_api_refund"] = ext_marker
+                order._newly_paid = False
+                if order.status == "pending" and verified_refunded and not verified_partial_refund:
+                    logger.warning(
+                        "Settling late payment.succeeded for pending order %s as refunded: gateway API already reports full refund (ext_id=%s)",
+                        order.id,
+                        result.external_id,
+                    )
+                    await OrderService.refund_reserved_mixed_debit(session, order)
+                    order.status = OrderStatus.REFUNDED
+                    order.refunded_at = now_utc()
+                    order_meta["refunded_during_pending"] = True
+                    order.metadata_ = order_meta
+                    await session.flush()
+                    return order
+
                 logger.warning(
-                    "Ignoring late payment.succeeded for %s order %s: gateway API already reports refund (ext_id=%s)",
+                    "Ignoring late payment.succeeded for %s order %s: gateway API already reports %s (ext_id=%s)",
                     order.status,
                     order.id,
+                    "partial refund" if verified_partial_refund else "refund",
                     result.external_id,
                 )
-                order_meta = dict(order.metadata_ or {})
                 order_meta["requires_manual_review"] = True
-                order_meta["late_payment_after_api_refund"] = (
-                    str(result.external_id) if result.external_id else True
-                )
+                if verified_partial_refund:
+                    order_meta["is_partial_refund"] = True
+                    order_meta.setdefault(
+                        "payment_mismatch_reason",
+                        "Partial refund reported by gateway API on late payment.succeeded webhook",
+                    )
                 order.metadata_ = order_meta
-                order._newly_paid = False
                 await session.flush()
                 return order
             paid_order = await OrderService.mark_order_paid(

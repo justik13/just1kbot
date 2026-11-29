@@ -154,8 +154,8 @@ class FulfillmentService:
             created_sub = None
             if meta_op == "add_device_slot" or (
                 order.device_limit
-                and not (order.traffic_bytes or 0)
                 and (order.duration_days or 0) == 0
+                and meta_op != "topup"
             ):
                 ok, msg, _ = await WhiteInternetService.purchase_device_slot(
                     session,
@@ -361,20 +361,45 @@ class FulfillmentService:
                     WHITE_INTERNET_EXTRA_DEVICE_TRAFFIC_BYTES,
                 )
                 from database.repositories.white_internet_repo import (
+                    add_pending_revocation_uuids,
+                    collect_displaced_wi_device_uuids,
                     get_subscription_by_user_id,
                 )
 
                 sub = await get_subscription_by_user_id(session, user.id)
                 if sub:
+                    if await FulfillmentService._has_newer_limit_changing_order(
+                        session,
+                        order,
+                        service_type="white_internet",
+                        limit_changing_wi_only=True,
+                    ):
+                        logger.info(
+                            "Skipped WI add_device_slot rollback for order %s: newer limit-changing order exists",
+                            order.id,
+                        )
+                        return
+                    before_limit = int(sub.device_limit or 1)
                     sub.device_limit = max(
                         WHITE_INTERNET_DEFAULT_DEVICE_LIMIT,
-                        (sub.device_limit or 1) - 1,
+                        before_limit - 1,
                     )
+                    if sub.pending_device_limit is not None:
+                        sub.pending_device_limit = min(
+                            int(sub.pending_device_limit),
+                            int(sub.device_limit),
+                        )
                     revoked_bytes = order.traffic_bytes or WHITE_INTERNET_EXTRA_DEVICE_TRAFFIC_BYTES
                     sub.base_traffic_bytes = max(
                         0,
                         (sub.base_traffic_bytes or 0) - revoked_bytes,
                     )
+                    if int(sub.device_limit or 1) < before_limit:
+                        displaced_uuids = await collect_displaced_wi_device_uuids(
+                            session, user.id, int(sub.device_limit or 1)
+                        )
+                        if displaced_uuids:
+                            await add_pending_revocation_uuids(session, sub.id, displaced_uuids)
                     _sync_wi_revoke_quota_state(sub)
                     sub.desired_version = (sub.desired_version or 0) + 1
                     await session.flush()
