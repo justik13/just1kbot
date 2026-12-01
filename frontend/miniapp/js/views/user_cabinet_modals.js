@@ -396,7 +396,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
         if (blockedReason) {
             const tooManyDevices = Boolean(quote && quote.blocked_by_devices);
             lines.push(`
-                <div class="notice-box notice-warn" style="margin-top:6px; flex-direction:column; align-items:flex-start; gap:8px;">
+                <div class="notice-box notice-warn" style="margin-top:8px; flex-direction:column; align-items:flex-start; gap:8px;">
                     <span>${escapeHtml(blockedReason)}</span>
                     ${tooManyDevices ? `<button id="stdRenewGoDevicesBtn" type="button" class="btn btn-sm">Управлять устройствами</button>` : ""}
                 </div>
@@ -456,7 +456,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
             if (sumEl && !sumEl.querySelector(".std-quote-warn")) {
                 const warn = document.createElement("div");
                 warn.className = "meta-text std-quote-warn";
-                warn.style.cssText = "color:var(--accent-amber); font-size:11px; margin-top:4px;";
+                warn.style.cssText = "color:var(--accent-amber); font-size:12px; margin-top:4px;";
                 warn.textContent = "Не удалось обновить расчёт с сервера — показана базовая оценка";
                 sumEl.appendChild(warn);
             }
@@ -491,7 +491,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
             ${std.pending_device_limit ? (() => {
                 const stdPendStr = safeFormatDate ? safeFormatDate(std.pending_from || std.expires_at) : "";
                 return `
-                    <div class="notice-box notice-info" style="font-size:11px; padding:6px 10px;">
+                    <div class="notice-box notice-info notice-compact">
                         <span>Запланировано снижение до ${Number(std.pending_device_limit)} устр.${stdPendStr ? ` с ${escapeHtml(stdPendStr)}` : ""}. При досрочном продлении на ${devices} устр. дата снижения перенесётся на новый конец срока.</span>
                     </div>
                 `;
@@ -731,7 +731,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
                     <div class="quote-line"><span>Текущий лимит</span><strong>${currentLimit} устр.${expStr ? ` до ${escapeHtml(expStr)}` : ""}</strong></div>
                     <div class="quote-line"><span>Со следующего периода</span><strong>${targetLimit} устр.${nextPrice30 != null ? ` (${nextPrice30} ₽ / 30 дн.)` : ""}</strong></div>
                 </div>
-                <div class="muted" style="font-size:11px; margin-top:6px;">До конца оплаченного срока останутся все ${currentLimit} устр. Новый лимит включится со следующего периода.</div>
+                <div class="muted" style="font-size:12px; margin-top:8px;">До конца оплаченного срока останутся все ${currentLimit} устр. Новый лимит включится со следующего периода.</div>
             `;
         }
 
@@ -923,7 +923,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
                 <span>${wiExpStr ? `до ${wiExpStr}` : ""}</span>
             </div>
             ${wi.pending_device_limit ? `
-                <div class="notice-box notice-info" style="font-size:11px; padding:6px 10px;">
+                <div class="notice-box notice-info notice-compact">
                     <span>${isActivePeriod
                         ? `Запланировано снижение до ${wi.pending_device_limit} устр.${wiPendStr ? ` с ${wiPendStr}` : ""}. При досрочном продлении на ${curLimit} устр. дата снижения перенесётся на новый конец срока.`
                         : `Запланировано снижение до ${wi.pending_device_limit} устр. Можно продлить на ${wi.pending_device_limit} устр. или выбрать другое число слотов ниже.`
@@ -940,7 +940,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
                 const sortedDevs = [...d.devices].sort((a, b) => (a.id || 0) - (b.id || 0));
                 const firstDevName = sortedDevs[0]?.device_name || sortedDevs[0]?.platform || "Устройство";
                 return `
-                <div id="modalWiPrimaryDevNotice" class="notice-box notice-info" style="font-size:11px; padding:6px 10px; margin-top:4px;" ${d.devices.length > devices ? "" : "hidden"}>
+                <div id="modalWiPrimaryDevNotice" class="notice-box notice-info notice-compact" style="margin-top:4px;" ${d.devices.length > devices ? "" : "hidden"}>
                     <span>Слот будет привязан к основному устройству (${escapeHtml(firstDevName)}). Выбрать другое можно в любой момент на вкладке подключения.</span>
                 </div>
                 `;
@@ -961,7 +961,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
                 }).join("")}
             </div>
             ${isActivePeriod && curLimit > 1 ? `
-                <div class="muted" style="font-size:11px;">Снизить число слотов со следующего периода можно в «Слоты и трафик».</div>
+                <div class="muted" style="font-size:12px;">Снизить число слотов со следующего периода можно в «Слоты и трафик».</div>
             ` : ""}
         </div>
         ${availBal > 0 ? `
@@ -1322,7 +1322,7 @@ export function openWiManageModal(d, onReload, helpers) {
 export function openSlotReplaceModal(slotTitle, targetDev, activeDevices, applyFn, onReplaced, chipClass = "chip-wi") {
     const wrap = document.createElement("div");
     wrap.className = "field";
-    wrap.style.gap = "10px";
+    wrap.style.gap = "12px";
 
     const targetLabel = targetDev.device_name || targetDev.platform || "Устройство";
     const close = openModal(`Замена слота · ${slotTitle}`, wrap);
@@ -1337,10 +1337,10 @@ export function openSlotReplaceModal(slotTitle, targetDev, activeDevices, applyF
                 const osText = [dev.platform, dev.os_version].filter(Boolean).join(" ");
                 const meta = [osText, dev.app_version].filter(Boolean).join(" · ");
                 return `
-                    <button type="button" class="item-row" data-replace-from="${escapeHtml(dev.hwid)}" style="text-align:left; cursor:pointer; align-items:center; flex-direction:row; justify-content:space-between; gap:10px; padding:10px 12px; border-color:rgba(255,255,255,0.25);">
+                    <button type="button" class="item-row" data-replace-from="${escapeHtml(dev.hwid)}" style="text-align:left; cursor:pointer; align-items:center; flex-direction:row; justify-content:space-between; gap:12px; padding:12px; border-color:rgba(255,255,255,0.25);">
                         <div style="min-width:0; flex:1;">
                             <div style="font-weight:600; font-size:13px; color:var(--text-primary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(label)}</div>
-                            ${meta ? `<div class="muted" style="font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(meta)}</div>` : ""}
+                            ${meta ? `<div class="muted" style="font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(meta)}</div>` : ""}
                         </div>
                         <span class="chip ${chipClass}" style="flex-shrink:0;">Перенести</span>
                     </button>

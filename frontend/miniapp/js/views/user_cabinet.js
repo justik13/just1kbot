@@ -445,12 +445,12 @@ function _buildGuideHtml() {
                         <button type="button" class="pill-btn pill-btn-with-icon ${_state.platform === key ? "active" : ""}" aria-pressed="${_state.platform === key ? "true" : "false"}" data-platform="${key}">${platformIcons[key] || ""}<span>${label}</span></button>
                     `).join("")}
                 </div>
-                <div class="field" style="gap:6px;">
+                <div class="field" style="gap:8px;">
                     ${clients.map((c) => `
                         <div class="client-row">
                             <div>
                                 <div style="font-weight:600; font-size:13px;">${escapeHtml(c.name)}</div>
-                                <div class="muted" style="font-size:11px;">${escapeHtml(c.sub)}</div>
+                                <div class="muted" style="font-size:12px;">${escapeHtml(c.sub)}</div>
                             </div>
                             <button type="button" class="btn btn-sm" data-download="${escapeHtml(c.url)}">Скачать</button>
                         </div>
@@ -718,7 +718,7 @@ function _renderConnectTab(body, d, reload, root) {
             <span>• Выберите другую локацию в списке приложения</span>
             <span>• Обновите подписку (потяните список серверов вниз)</span>
             ${d.support && d.support.support_url ? `
-                <button id="connectSupportBtn" type="button" class="btn btn-sm" style="margin-top:6px; width:100%;">${_ICONS.message} Написать в поддержку</button>
+                <button id="connectSupportBtn" type="button" class="btn btn-sm" style="margin-top:8px; width:100%;">${_ICONS.message} Написать в поддержку</button>
             ` : `<span>• Напишите в поддержку (раздел «Ещё»), если ничего не изменилось</span>`}
         </div>
     `;
@@ -770,7 +770,7 @@ function _renderConnectTab(body, d, reload, root) {
                     <span>Установить приложение / Подключить ещё устройство</span>
                     <span class="disclosure-pill"><span>Открыть</span>${_ICONS.chevronDown}</span>
                 </summary>
-                <div class="guide-body" style="display:flex; flex-direction:column; gap:14px;">
+                <div class="guide-body" style="display:flex; flex-direction:column; gap:12px;">
                     ${installStepsHtml}
                 </div>
             </details>
@@ -934,7 +934,7 @@ function _renderTariffsTab(body, d, reload) {
             <button id="topupBtn" type="button" class="btn btn-secondary btn-sm" ${payDisabled ? "disabled" : ""}>${_ICONS.plus} Пополнить</button>
         </section>
 
-        <section class="plan-card ${std.active && !isStdGrace ? "plan-active" : ""}" ${isStdGrace ? 'style="border-color: rgba(245, 158, 11, 0.4);"' : ""}>
+        <section class="plan-card ${std.active && !isStdGrace ? "plan-active" : ""} ${isStdGrace ? "plan-warn" : ""}">
             <div class="row">
                 <div>
                     <h2 class="card-title">Стандарт</h2>
@@ -950,7 +950,7 @@ function _renderTariffsTab(body, d, reload) {
             </div>
             ${std.active ? `
                 ${stdPendingLimit ? `
-                    <div class="notice-box notice-info" style="padding:6px 10px; font-size:12px;">
+                    <div class="notice-box notice-info notice-compact">
                         <span>Со следующего периода: <strong style="color:var(--text-primary);">${stdPendingLimit} устр.</strong></span>
                     </div>
                 ` : ""}
@@ -962,7 +962,7 @@ function _renderTariffsTab(body, d, reload) {
                     </span>
                 </label>
                 ${stdAutoRenewShortfall > 0 ? `
-                    <div class="notice-box notice-warn" style="padding:8px 10px; font-size:12px;">
+                    <div class="notice-box notice-warn notice-compact">
                         <span>Не хватает ${stdAutoRenewShortfall} ₽ для следующего продления</span>
                         <button type="button" class="btn btn-sm" data-quick-topup="${Math.max(minTopup, stdAutoRenewShortfall)}" ${payDisabled ? "disabled" : ""}>Пополнить ${Math.max(minTopup, stdAutoRenewShortfall)} ₽</button>
                     </div>
@@ -1024,7 +1024,7 @@ function _renderTariffsTab(body, d, reload) {
                     <div class="progress-track"><div class="progress-fill" style="transform:scaleX(${(wiPct / 100).toFixed(3)});"></div></div>
                 </div>
                 ${wiPendingLimit ? `
-                    <div class="notice-box notice-info" style="padding:6px 10px; font-size:12px;">
+                    <div class="notice-box notice-info notice-compact">
                         <span>Со следующего периода: <strong style="color:var(--text-primary);">${wiPendingLimit} устр.</strong></span>
                     </div>
                 ` : ""}
@@ -1036,7 +1036,7 @@ function _renderTariffsTab(body, d, reload) {
                     </span>
                 </label>
                 ${wiAutoRenewShortfall > 0 ? `
-                    <div class="notice-box notice-warn" style="padding:8px 10px; font-size:12px;">
+                    <div class="notice-box notice-warn notice-compact">
                         <span>Не хватает ${wiAutoRenewShortfall} ₽ для следующего продления</span>
                         <button type="button" class="btn btn-sm" data-quick-topup="${Math.max(minTopup, wiAutoRenewShortfall)}" ${payDisabled ? "disabled" : ""}>Пополнить ${Math.max(minTopup, wiAutoRenewShortfall)} ₽</button>
                     </div>

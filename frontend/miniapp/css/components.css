@@ -138,28 +138,10 @@
     gap: 8px;
 }
 
-.brand-mark {
-    width: 24px;
-    height: 24px;
-    border-radius: 6px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-}
-
-.brand-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--accent-white);
-}
-
 .brand-title {
     font-size: 16px;
     font-weight: 600;
+    letter-spacing: -0.01em;
 }
 
 .profile-pill {
@@ -194,15 +176,15 @@
 
 @media (max-width: 400px) {
     .topbar {
-        gap: 6px;
+        gap: 8px;
     }
 
     .topbar-right {
-        gap: 6px;
+        gap: 8px;
     }
 
     .brand {
-        gap: 6px;
+        gap: 4px;
     }
 
     .brand-title {
@@ -210,9 +192,9 @@
     }
 
     .mode-switch {
-        --sw-pad: 2px;
-        --sw-gap: 2px;
-        border-radius: 10px;
+        --sw-pad: 4px;
+        --sw-gap: 4px;
+        border-radius: var(--radius-control);
     }
 
     .mode-btn {
@@ -221,15 +203,26 @@
     }
 
     .profile-pill {
-        min-height: 38px;
-        padding: 4px 8px 4px 6px;
-        gap: 5px;
+        min-height: 40px;
+        padding: 4px 8px;
+        gap: 4px;
         font-size: 12px;
     }
 
     .profile-pill-chevron {
         width: 12px;
         height: 12px;
+    }
+}
+
+@media (max-width: 340px) {
+    .topbar,
+    .topbar-right {
+        gap: 4px;
+    }
+
+    .profile-pill .avatar-circle {
+        display: none;
     }
 }
 
@@ -246,7 +239,7 @@
 }
 
 :where(a, button, summary, input, textarea, select, [tabindex]):focus-visible {
-    outline: 2px solid rgba(255, 255, 255, 0.75);
+    outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
 }
 
@@ -319,7 +312,7 @@
 .card-center {
     text-align: center;
     align-items: center;
-    padding: 28px 18px;
+    padding: 24px 16px;
 }
 
 .card-title {
@@ -519,7 +512,7 @@
 .select:focus-visible,
 .textarea:focus-visible,
 .sub-url-box.clickable:focus-visible {
-    outline: 2px solid var(--accent-emerald);
+    outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
 }
 
@@ -531,8 +524,18 @@
     }
 
     .input,
-    .select {
+    .select,
+    .btn,
+    .btn-sm,
+    .btn-ghost-inline,
+    .profile-pill,
+    .tab-btn {
         min-height: 44px;
+    }
+
+    .stepper-btn {
+        width: 44px;
+        height: 44px;
     }
 }
 
@@ -604,18 +607,18 @@ label:not(.switch):has(> input[type="checkbox"]) > input[type="checkbox"] {
 .seg-btn:focus-visible,
 .stepper-btn:focus-visible,
 .mode-btn:focus-visible {
-    outline: 2px solid var(--accent-emerald);
+    outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
 }
 
 .guide-summary:focus-visible,
 .settings-row:focus-visible {
-    outline: 2px solid var(--accent-emerald);
+    outline: 2px solid var(--focus-ring);
     outline-offset: -2px;
 }
 
 .switch input:focus-visible + .switch-track {
-    outline: 2px solid var(--accent-emerald);
+    outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
 }
 
@@ -625,7 +628,7 @@ label:not(.switch):has(> input[type="checkbox"]) > input[type="checkbox"] {
 }
 
 .btn:disabled {
-    opacity: 0.45;
+    opacity: 0.56;
     cursor: not-allowed;
 }
 
@@ -688,7 +691,7 @@ label:not(.switch):has(> input[type="checkbox"]) > input[type="checkbox"] {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border-radius: 10px;
+    border-radius: var(--radius-control);
     flex-shrink: 0;
 }
 
@@ -891,7 +894,7 @@ label:not(.switch):has(> input[type="checkbox"]) > input[type="checkbox"] {
 .connect-flow-head {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
 }
 
 .connect-step-badge {
@@ -910,7 +913,7 @@ label:not(.switch):has(> input[type="checkbox"]) > input[type="checkbox"] {
 }
 
 .connect-step-title {
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 600;
     color: var(--text-primary);
     margin: 0;
@@ -941,11 +944,8 @@ label:not(.switch):has(> input[type="checkbox"]) > input[type="checkbox"] {
 }
 
 .guides-trigger-icon {
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
+    width: 24px;
+    height: 24px;
     color: var(--text-secondary);
     display: inline-flex;
     align-items: center;
@@ -1225,9 +1225,9 @@ dialog.modal-dialog::backdrop {
     font-family: inherit;
     font-size: 16px;
     line-height: 1;
-    padding: 2px 4px;
+    padding: 4px;
     cursor: pointer;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     flex-shrink: 0;
 }
 
@@ -1270,7 +1270,7 @@ dialog.modal-dialog::backdrop {
     gap: 4px;
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
-    border-radius: 16px;
+    border-radius: var(--radius-control);
     padding: 4px;
     overflow-x: auto;
     scrollbar-width: none;
@@ -1292,7 +1292,7 @@ dialog.modal-dialog::backdrop {
     border: none;
     background: transparent;
     color: var(--text-secondary);
-    border-radius: 12px;
+    border-radius: var(--radius-sm);
     padding: 8px 12px;
     font-size: 12px;
     font-weight: 500;
@@ -1634,14 +1634,14 @@ dialog.modal-dialog::backdrop {
 
 .guide-video-summary {
     gap: 12px;
-    padding: 12px 14px;
+    padding: 12px 16px;
     min-height: 60px;
 }
 
 .guide-video-play {
     width: 36px;
     height: 36px;
-    border-radius: 10px;
+    border-radius: var(--radius-control);
     background: var(--accent-white);
     color: #09090b;
     display: inline-flex;
@@ -1661,14 +1661,14 @@ dialog.modal-dialog::backdrop {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 4px;
     text-align: left;
 }
 
 .guide-video-title-row {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     flex-wrap: wrap;
 }
 
@@ -1682,8 +1682,8 @@ dialog.modal-dialog::backdrop {
 .guide-video-tag {
     font-size: 12px;
     font-weight: 500;
-    padding: 2px 6px;
-    border-radius: 6px;
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
     background: rgba(255, 255, 255, 0.08);
     border: 1px solid var(--border-subtle);
     color: var(--text-primary);
@@ -1713,7 +1713,7 @@ details[open] > summary .disclosure-pill svg {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    padding: 4px 10px;
+    padding: 4px 12px;
     border-radius: var(--radius-sm);
     background: rgba(255, 255, 255, 0.08);
     border: 1px solid var(--border-strong);
@@ -1821,6 +1821,10 @@ details[open] > summary .disclosure-pill svg {
     color: var(--text-primary);
 }
 
+.notice-box.notice-compact {
+    padding: 8px 12px;
+}
+
 .troubleshoot-box {
     background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
@@ -1871,6 +1875,9 @@ details[open] > summary .disclosure-pill svg {
 .quote-line strong {
     color: var(--text-primary);
     font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .icon-svg {
@@ -1892,6 +1899,10 @@ details[open] > summary .disclosure-pill svg {
 
 .plan-card.plan-active {
     border-color: var(--border-strong);
+}
+
+.plan-card.plan-warn {
+    border-color: rgba(251, 191, 36, 0.4);
 }
 
 .plan-card.plan-wi {
@@ -1958,7 +1969,7 @@ details[open] > summary .disclosure-pill svg {
 }
 
 .stepper-btn:disabled {
-    opacity: 0.35;
+    opacity: 0.56;
     cursor: not-allowed;
 }
 
@@ -2013,7 +2024,7 @@ details[open] > summary .disclosure-pill svg {
 }
 
 .price-tile:disabled {
-    opacity: 0.42;
+    opacity: 0.56;
     cursor: not-allowed;
 }
 
@@ -2072,13 +2083,13 @@ details[open] > summary .disclosure-pill svg {
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-card);
-    padding: 14px;
+    padding: 16px;
     min-width: 0;
     overflow: hidden;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 10px;
+    gap: 12px;
     cursor: pointer;
     text-align: left;
     font-family: inherit;
@@ -2092,7 +2103,16 @@ details[open] > summary .disclosure-pill svg {
 }
 
 .channel-tile.is-inactive {
-    opacity: 0.72;
+    background: var(--bg-card);
+    border-color: var(--border-subtle);
+}
+
+.channel-tile.is-inactive .channel-name {
+    color: var(--text-secondary);
+}
+
+.channel-tile.is-inactive .channel-action {
+    color: var(--text-primary);
 }
 
 .channel-tile-head {
@@ -2171,7 +2191,7 @@ details[open] > summary .disclosure-pill svg {
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-card);
-    padding: 10px;
+    padding: 8px;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -2180,19 +2200,19 @@ details[open] > summary .disclosure-pill svg {
 .connect-dock > .btn,
 .connect-dock > .sub-link-strip,
 .connect-dock > .sub-links-group {
-    border-radius: 10px;
+    border-radius: var(--radius-control);
 }
 
 .connect-dock-divider {
     height: 1px;
     background: var(--border-subtle);
-    margin: 2px 0;
+    margin: 4px 0;
 }
 
 .sub-links-group {
     background: var(--bg-canvas);
     border: 1px solid var(--border-subtle);
-    border-radius: 10px;
+    border-radius: var(--radius-control);
     overflow: hidden;
 }
 
@@ -2202,7 +2222,7 @@ details[open] > summary .disclosure-pill svg {
     justify-content: space-between;
     gap: 12px;
     width: 100%;
-    padding: 10px 12px;
+    padding: 12px;
     background: transparent;
     border: none;
     border-bottom: 1px solid var(--border-subtle);
@@ -2224,7 +2244,7 @@ details[open] > summary .disclosure-pill svg {
 }
 
 .sub-link-row:focus-visible {
-    outline: 2px solid var(--accent-emerald);
+    outline: 2px solid var(--focus-ring);
     outline-offset: -2px;
 }
 
@@ -2233,7 +2253,7 @@ details[open] > summary .disclosure-pill svg {
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 4px;
 }
 
 .sub-link-label {
@@ -2246,7 +2266,7 @@ details[open] > summary .disclosure-pill svg {
 .sub-link-action {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     flex-shrink: 0;
     font-size: 12px;
     font-weight: 500;
@@ -2261,7 +2281,7 @@ details[open] > summary .disclosure-pill svg {
 .sub-links-hint {
     font-size: 12px;
     color: var(--text-muted);
-    padding: 0 2px;
+    padding: 0 4px;
     line-height: 1.35;
 }
 
@@ -2273,7 +2293,7 @@ details[open] > summary .disclosure-pill svg {
     padding: 8px 12px;
     background: var(--bg-canvas);
     border: 1px solid var(--border-subtle);
-    border-radius: 10px;
+    border-radius: var(--radius-control);
     cursor: pointer;
     width: 100%;
     text-align: left;
@@ -2299,7 +2319,8 @@ details[open] > summary .disclosure-pill svg {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 8px 12px;
     padding: 0 4px;
 }
 
@@ -2355,11 +2376,8 @@ details[open] > summary .disclosure-pill svg {
 }
 
 .device-icon-box {
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-subtle);
+    width: 24px;
+    height: 24px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2368,7 +2386,6 @@ details[open] > summary .disclosure-pill svg {
 }
 
 .device-icon-box.is-bi {
-    border-color: var(--border-strong);
     color: var(--text-primary);
 }
 
@@ -2385,7 +2402,7 @@ details[open] > summary .disclosure-pill svg {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding-left: 48px;
+    padding-left: 36px;
     font-size: 12px;
     color: var(--text-secondary);
     cursor: pointer;
@@ -2445,13 +2462,14 @@ details[open] > summary .disclosure-pill svg {
         bottom: 16px;
         max-width: 400px;
         margin: 16px auto 0;
-        border-radius: 14px;
+        border-radius: 16px;
         border: 1px solid var(--border-strong);
-        padding: 8px 12px;
+        padding: 8px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
     }
 
     .bottom-nav .nav-item {
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
     }
 }
 
@@ -2536,7 +2554,7 @@ details[open] > summary .disclosure-pill svg {
 .overview-grid {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
-    align-items: start;
+    align-items: stretch;
     gap: 8px;
 }
 
@@ -2683,7 +2701,7 @@ button.pulse-card {
     gap: 8px;
     min-height: 32px;
     padding: 4px 8px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--bg-input);
     border: 1px solid var(--border-subtle);
     font-family: var(--font-mono);

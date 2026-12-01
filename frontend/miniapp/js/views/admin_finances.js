@@ -129,11 +129,11 @@ export function renderAdminFinancesView(root, state, { forceRefresh = false } = 
                 <h2 class="card-title">Операции и логи</h2>
                 <button type="button" id="finRefreshBtn" class="btn btn-sm">Обновить</button>
             </div>
-            <div class="seg-group" style="overflow-x:auto; flex-wrap:nowrap; scrollbar-width:none; -webkit-overflow-scrolling:touch; gap:6px;">
-                <button type="button" class="seg-btn ${subTab === "orders" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 10px;" data-fintab="orders" aria-pressed="${subTab === "orders" ? "true" : "false"}">Все заказы</button>
-                <button type="button" class="seg-btn ${subTab === "gateway" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 10px;" data-fintab="gateway" aria-pressed="${subTab === "gateway" ? "true" : "false"}">Платёжка (ЮKassa)</button>
-                <button type="button" class="seg-btn ${subTab === "topups" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 10px;" data-fintab="topups" aria-pressed="${subTab === "topups" ? "true" : "false"}">Пополнения</button>
-                <button type="button" class="seg-btn ${subTab === "audit" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 10px;" data-fintab="audit" aria-pressed="${subTab === "audit" ? "true" : "false"}">Аудит</button>
+            <div class="seg-group" style="overflow-x:auto; flex-wrap:nowrap; scrollbar-width:none; -webkit-overflow-scrolling:touch; gap:4px;">
+                <button type="button" class="seg-btn ${subTab === "orders" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 12px;" data-fintab="orders" aria-pressed="${subTab === "orders" ? "true" : "false"}">Все заказы</button>
+                <button type="button" class="seg-btn ${subTab === "gateway" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 12px;" data-fintab="gateway" aria-pressed="${subTab === "gateway" ? "true" : "false"}">Платёжка (ЮKassa)</button>
+                <button type="button" class="seg-btn ${subTab === "topups" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 12px;" data-fintab="topups" aria-pressed="${subTab === "topups" ? "true" : "false"}">Пополнения</button>
+                <button type="button" class="seg-btn ${subTab === "audit" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 12px;" data-fintab="audit" aria-pressed="${subTab === "audit" ? "true" : "false"}">Аудит</button>
             </div>
 
             ${
@@ -160,7 +160,7 @@ export function renderAdminFinancesView(root, state, { forceRefresh = false } = 
                             state.finQuery || ""
                         )}" placeholder="Telegram ID, username, ID заказа">
                         <label for="finStatusSelect" class="visually-hidden">Статус заказа</label>
-                        <select id="finStatusSelect" class="select" style="max-width:140px;">
+                        <select id="finStatusSelect" class="select" style="flex:1; min-width:140px;">
                             <option value="">Все статусы</option>
                             <option value="paid" ${state.finStatus === "paid" ? "selected" : ""}>Оплачен</option>
                             <option value="pending" ${state.finStatus === "pending" ? "selected" : ""}>Ожидает</option>
