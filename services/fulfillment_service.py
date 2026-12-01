@@ -84,6 +84,8 @@ class FulfillmentService:
                         vless_sub.device_limit = target_limit
                         vless_sub.pending_device_limit = None
                         vless_sub.pending_from = None
+                if vless_sub.pending_device_limit is not None and vless_sub.expires_at is not None:
+                    vless_sub.pending_from = vless_sub.expires_at
 
                 if (
                     vless_sub.device_limit

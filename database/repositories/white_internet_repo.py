@@ -269,6 +269,8 @@ async def renew_subscription_atomic(
     sub.base_traffic_bytes = new_base_bytes
     sub.extra_traffic_bytes = new_extra
     sub.expires_at = new_expires_at
+    if sub.pending_device_limit is not None:
+        sub.pending_from = new_expires_at
     sub.status = WhiteInternetStatus.ACTIVE
     sub.status_reason = None
     sub.desired_version = (sub.desired_version or 1) + 1

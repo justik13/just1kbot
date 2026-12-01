@@ -609,7 +609,17 @@ export function openStandardDevicesModal(d, onReload, helpers) {
     const minTopup = Number((d.pricing && d.pricing.min_topup_rub) || 20);
     const currentLimit = Math.max(2, Number(std.device_limit || 2));
     const pendingLimit = std.pending_device_limit ? Number(std.pending_device_limit) : null;
-    let targetLimit = currentLimit < 10 ? currentLimit + 1 : currentLimit - 1;
+    const payDisabled = Boolean(d.financial_hold || d.payments_maintenance);
+    const payBlockMsg = d.financial_hold
+        ? "Профиль на проверке, платные изменения временно недоступны."
+        : "Приём платежей временно приостановлен (техработы).";
+    const stdExpDate = std.expires_at ? new Date(std.expires_at) : null;
+    const isPermanent = Boolean(
+        stdExpDate && Number.isFinite(stdExpDate.getTime()) && stdExpDate.getUTCFullYear() >= 2099
+    );
+    let targetLimit = payDisabled && currentLimit > 2
+        ? currentLimit - 1
+        : (currentLimit < 10 ? currentLimit + 1 : currentLimit - 1);
     let useBalance = availBal > 0;
     let quote = null;
     let quoteError = null;
@@ -673,10 +683,12 @@ export function openStandardDevicesModal(d, onReload, helpers) {
         devTargetVal.textContent = `${targetLimit} устр.`;
         devMinus.disabled = targetLimit <= 2;
         devPlus.disabled = targetLimit >= 10;
-        devBalWrap.hidden = !isUpgrade || availBal <= 0;
+        devBalWrap.hidden = !isUpgrade || payDisabled || availBal <= 0;
 
         let infoHtml = `<div class="muted">Выберите новое число устройств, отличное от текущего (${currentLimit} устр.).</div>`;
-        if (isUpgrade && quoteError) {
+        if (isUpgrade && payDisabled) {
+            infoHtml = `<div class="notice-box notice-warn">${escapeHtml(payBlockMsg)}</div>`;
+        } else if (isUpgrade && quoteError) {
             infoHtml = `
                 <div class="notice-box notice-warn" style="flex-direction:column; align-items:flex-start; gap:8px;">
                     <span>${escapeHtml(quoteError)}</span>
@@ -694,6 +706,8 @@ export function openStandardDevicesModal(d, onReload, helpers) {
                     ${_renderSplitQuoteLines(split, minTopup, availBal).join("")}
                 </div>
             `;
+        } else if (isDowngrade && isPermanent) {
+            infoHtml = `<div class="notice-box notice-warn">Для бессрочной подписки снижение лимита доступно через поддержку.</div>`;
         } else if (isDowngrade) {
             const nextPrice30 = calcStdPrice(d, targetLimit, 30);
             infoHtml = `
@@ -710,7 +724,9 @@ export function openStandardDevicesModal(d, onReload, helpers) {
         const btnLabel = isSame
             ? "Выберите другой лимит"
             : (isUpgrade
-                ? (split.cardDue === 0 ? `Увеличить за ${price} ₽ с баланса` : `Доплатить ${split.cardDue} ₽`)
+                ? (payDisabled
+                    ? "Увеличение временно недоступно"
+                    : (split.cardDue === 0 ? `Увеличить за ${price} ₽ с баланса` : `Доплатить ${split.cardDue} ₽`))
                 : (isAlreadyPending
                     ? `Снижение до ${targetLimit} устр. уже запланировано`
                     : `Снизить до ${targetLimit} устр. со след. периода`));
@@ -718,7 +734,8 @@ export function openStandardDevicesModal(d, onReload, helpers) {
         devApplyBtn.disabled = Boolean(
             isSame
             || isAlreadyPending
-            || (isUpgrade && (!quote || blockedReason || quoteError))
+            || (isDowngrade && isPermanent)
+            || (isUpgrade && (payDisabled || !quote || blockedReason || quoteError))
         );
 
         const retryBtn = devInfoBox.querySelector("#devRetryQuoteBtn");
@@ -729,7 +746,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
 
     const fetchQuote = async () => {
         if (!wrap.isConnected) return;
-        if (targetLimit <= currentLimit) {
+        if (targetLimit <= currentLimit || payDisabled) {
             quote = null;
             quoteError = null;
             updateView();
@@ -840,7 +857,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
     });
 
     updateView();
-    if (targetLimit > currentLimit) fetchQuote();
+    if (targetLimit > currentLimit && !payDisabled) fetchQuote();
 }
 
 export function openWiPurchaseModal(d, mode, onReload, helpers) {
@@ -1046,6 +1063,10 @@ export function openWiManageModal(d, onReload, helpers) {
     const canAddSlot = Boolean(wiCurLimit < wiMaxDevices && wi.add_slot_price_rub != null);
     const addSlotPrice = Number(wi.add_slot_price_rub || 0);
     const addSlotGb = Number(wi.add_slot_gb || 50);
+    const payDisabled = Boolean(d.financial_hold || d.payments_maintenance);
+    const payBlockMsg = d.financial_hold
+        ? "Профиль на проверке, платные опции временно недоступны."
+        : "Приём платежей временно приостановлен (техработы).";
 
     let selectedItem = wiPacks.length
         ? { kind: "pack", gb: Number(wiPacks[0].gb), price: Number(wiPacks[0].price_rub) }
@@ -1097,7 +1118,8 @@ export function openWiManageModal(d, onReload, helpers) {
             </div>
         ` : ""}
         ${selectedItem ? `
-            ${availBal > 0 ? `
+            ${payDisabled ? `<div class="notice-box notice-warn" style="font-size:12px;">${escapeHtml(payBlockMsg)}</div>` : ""}
+            ${!payDisabled && availBal > 0 ? `
             <label class="toggle-row" for="modalWiManageBalChk">
                 <span class="toggle-label">Списать с баланса (доступно ${availBal} ₽)</span>
                 <span class="switch switch-wi">
@@ -1107,7 +1129,7 @@ export function openWiManageModal(d, onReload, helpers) {
             </label>
             ` : ""}
             <div id="modalWiManageQuote" class="quote-box"></div>
-            <button id="modalWiManagePayBtn" type="button" class="btn btn-primary btn-lg"></button>
+            <button id="modalWiManagePayBtn" type="button" class="btn btn-primary btn-lg" ${payDisabled ? "disabled" : ""}></button>
         ` : ""}
         ${wi.pending_device_limit ? `
             <div class="notice-box notice-warn">
@@ -1170,7 +1192,8 @@ export function openWiManageModal(d, onReload, helpers) {
             `<div class="quote-line"><span>${escapeHtml(itemLabel)}</span><strong>${itemPrice} ₽</strong></div>`,
             ..._renderSplitQuoteLines(split, minTopup, availBal),
         ].join("");
-        payBtn.textContent = ctaText;
+        payBtn.textContent = payDisabled ? "Оплата временно недоступна" : ctaText;
+        payBtn.disabled = payDisabled;
     };
 
     if (selectSlotBtn) {
@@ -1204,6 +1227,7 @@ export function openWiManageModal(d, onReload, helpers) {
 
     if (payBtn && selectedItem) {
         payBtn.addEventListener("click", async () => {
+            if (payDisabled) return;
             payBtn.disabled = true;
             try {
                 if (selectedItem.kind === "slot") {

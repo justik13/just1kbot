@@ -950,7 +950,7 @@ function _renderTariffsTab(body, d, reload) {
                 ` : `
                     <div class="connect-pair">
                         <button id="stdRenewBtn" type="button" class="btn btn-primary" ${payDisabled ? "disabled" : ""}>Продлить</button>
-                        <button id="stdDevicesBtn" type="button" class="btn" ${payDisabled ? "disabled" : ""}>Устройств: ${stdLimit} · Изменить</button>
+                        <button id="stdDevicesBtn" type="button" class="btn">Устройств: ${stdLimit} · Изменить</button>
                     </div>
                 `}
             ` : `
@@ -1021,7 +1021,7 @@ function _renderTariffsTab(body, d, reload) {
                 ` : ""}
                 <div class="connect-pair">
                     <button id="wiRenewBtn" type="button" class="btn btn-primary" ${wiPending || payDisabled ? "disabled" : ""}>Продлить +30 дн.</button>
-                    <button id="wiManageBtn" type="button" class="btn" ${wiPending || payDisabled ? "disabled" : ""}>Слоты и трафик</button>
+                    <button id="wiManageBtn" type="button" class="btn" ${wiPending ? "disabled" : ""}>Слоты и трафик</button>
                 </div>
                 ${wiPending ? `<div class="muted" style="font-size:12px;">Доступно после завершения активации</div>` : ""}
             ` : `
@@ -1076,7 +1076,7 @@ function _renderTariffsTab(body, d, reload) {
 
     const stdDevBtn = body.querySelector("#stdDevicesBtn");
     if (stdDevBtn) stdDevBtn.addEventListener("click", () => {
-        if (checkCanPay()) _openStandardDevicesModal(d, reload, modalHelpers);
+        _openStandardDevicesModal(d, reload, modalHelpers);
     });
 
     const rerenderTariffs = () => _renderTariffsTab(body, _state.data || d, reload);
@@ -1099,7 +1099,7 @@ function _renderTariffsTab(body, d, reload) {
     const wiManageBtn = body.querySelector("#wiManageBtn");
     if (wiManageBtn && !wiPending) {
         wiManageBtn.addEventListener("click", () => {
-            if (checkCanPay()) _openWiManageModal(d, reload, modalHelpers);
+            _openWiManageModal(d, reload, modalHelpers);
         });
     }
 }

@@ -427,8 +427,9 @@ class OrderService:
         description: str,
         order_meta: dict,
         idempotency_key: str | None = None,
+        use_bonus: bool = True,
     ) -> tuple[Order, Decimal]:
-        """Atomically create paid wallet Order, debit FIFO (bonus -> real), and fulfill inside caller's savepoint."""
+        """Atomically create paid wallet Order, debit balance (FIFO or real-only), and fulfill inside caller's savepoint."""
         bal = await get_account_balance(
             session, user_id=user.id, for_update=False, locked_user=user
         )
@@ -436,10 +437,14 @@ class OrderService:
             raise AccountDebtBlockedError(
                 "Имеется задолженность на балансе. Покупки заблокированы до погашения."
             )
-        if bal.available < total_cost:
-            raise InsufficientAccountBalanceError("insufficient_available_balance")
-
-        charged_bonus = min(bal.bonus_available, total_cost)
+        if use_bonus:
+            if bal.available < total_cost:
+                raise InsufficientAccountBalanceError("insufficient_available_balance")
+            charged_bonus = min(bal.bonus_available, total_cost)
+        else:
+            if bal.real_available < total_cost:
+                raise InsufficientAccountBalanceError("insufficient_real_balance")
+            charged_bonus = Decimal(0)
         meta = dict(order_meta)
         meta["charged_bonus"] = int(charged_bonus)
 
@@ -469,6 +474,7 @@ class OrderService:
                 order_id=order.id,
                 metadata={"description": description},
                 locked_user=user,
+                use_bonus=use_bonus,
             )
 
         await FulfillmentService.fulfill_order(session, order)
@@ -599,28 +605,6 @@ class OrderService:
         and the user's topup remains safely credited on their real balance.
         """
         meta = dict(topup_order.metadata_ or {})
-        intent_group_id = str(ap.get("intent_group_id") or "").strip() or None
-
-        # Prevent duplicate purchase if another order in the same intent_group already completed
-        if intent_group_id:
-            existing_child = await session.scalar(
-                select(Order)
-                .where(
-                    Order.user_id == topup_order.user_id,
-                    Order.payment_method == "wallet",
-                    Order.status == OrderStatus.PAID,
-                    Order.metadata_["intent_group_id"].astext == intent_group_id,
-                )
-                .limit(1)
-            )
-            if existing_child is not None:
-                meta["auto_purchase_status"] = "completed"
-                meta["purchase_order_id"] = str(existing_child.id)
-                topup_order.metadata_ = meta
-                if hasattr(topup_order, "_sa_instance_state"):
-                    flag_modified(topup_order, "metadata_")
-                return
-
         user = settlement_user or await session.get(
             User, topup_order.user_id, with_for_update=True
         )
@@ -655,8 +639,6 @@ class OrderService:
                 )
                 child_meta = dict(prepared["order_meta"])
                 child_meta["source_topup_order_id"] = str(topup_order.id)
-                if intent_group_id:
-                    child_meta["intent_group_id"] = intent_group_id
 
                 child_order, _charged_bonus = await OrderService._execute_wallet_purchase(
                     session,
@@ -668,6 +650,7 @@ class OrderService:
                     device_limit=prepared["final_devices"],
                     description=prepared["description"],
                     order_meta=child_meta,
+                    use_bonus=bool(ap.get("use_balance", True)),
                 )
         except InsufficientAccountBalanceError:
             logger.info(
@@ -1330,11 +1313,7 @@ class OrderService:
             0 if is_perm else max(0, int((sub_end - now).total_seconds() // 86400))
         )
         blocked_reason: str | None = None
-        if getattr(user_obj, "financial_hold", False):
-            blocked_reason = (
-                "На аккаунте действует финансовое ограничение. Обратитесь в поддержку."
-            )
-        elif is_perm:
+        if is_perm:
             blocked_reason = (
                 "Для бессрочной подписки снижение лимита доступно через поддержку."
             )
@@ -1371,10 +1350,6 @@ class OrderService:
         user = await OrderService._load_settlement_user(session, user_id)
         if user is None:
             raise ValueError("User not found")
-        if getattr(user, "financial_hold", False):
-            raise FinancialHoldBlockedError(
-                "На аккаунте действует финансовое ограничение. Обратитесь в поддержку."
-            )
 
         quote = await OrderService.quote_standard_change(
             session, user_id, target_device_limit, target_duration_days=30
@@ -1686,7 +1661,6 @@ class OrderService:
         to_pay = max(MIN_TOPUP_RUB, missing)
         change_left = max(Decimal(0), to_pay - missing)
 
-        intent_group_id = clean_idem_key or str(uuid.uuid4())
         auto_purchase_payload = {
             "service_type": service_type,
             "operation": order_meta.get("operation"),
@@ -1695,7 +1669,6 @@ class OrderService:
             "gb": int(gb) if gb is not None else None,
             "expected_price_rub": int(total_cost),
             "use_balance": bool(use_balance),
-            "intent_group_id": intent_group_id,
         }
         topup_meta = {
             "operation": "topup",

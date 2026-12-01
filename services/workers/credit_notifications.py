@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+import html
 import logging
 import time
 from decimal import Decimal, InvalidOperation
@@ -170,7 +171,7 @@ def _format_credit_push_text(
     if service_type == "topup":
         if auto_purchase_status in ("insufficient_balance", "failed"):
             err_line = (
-                f"\nПричина: {auto_purchase_error}"
+                f"\nПричина: {html.escape(str(auto_purchase_error))}"
                 if auto_purchase_error
                 else ""
             )
