@@ -73,6 +73,12 @@ export const api = {
             method: "PUT",
             body: JSON.stringify(payload),
         }),
+    getSubscriptionOrder: () => requestJson("/api/app/admin/subscription-order"),
+    updateSubscriptionOrder: (order) =>
+        requestJson("/api/app/admin/subscription-order", {
+            method: "PUT",
+            body: JSON.stringify({ order }),
+        }),
     listNodes: () => requestJson("/api/app/admin/nodes"),
     refreshNodes: () =>
         requestJson("/api/app/admin/nodes/refresh", {

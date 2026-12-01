@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 _TG_FILE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,256}$")
+_SUBSCRIPTION_ROUTE_KEY_RE = re.compile(r"^exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare)$")
 
 
 class TopupPayload(BaseModel):
@@ -94,6 +95,24 @@ class IncyGlobalSettingsPayload(BaseModel):
                 "Ссылка должна начинаться с https://t.me/proxy? или tg://proxy?"
             )
         return clean
+
+
+class SubscriptionOrderPayload(BaseModel):
+    order: list[str] = Field(..., max_length=256)
+
+    @field_validator("order")
+    @classmethod
+    def check_order_keys(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            key = str(item or "").strip()
+            if not _SUBSCRIPTION_ROUTE_KEY_RE.match(key):
+                raise ValueError(f"Некорректный ключ маршрута: {key!r}")
+            if key not in seen:
+                seen.add(key)
+                cleaned.append(key)
+        return cleaned
 
 
 class UpdateNodePayload(BaseModel):

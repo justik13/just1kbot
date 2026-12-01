@@ -18,6 +18,7 @@ from bot.miniapp.schemas import (
     AddNodePayload,
     IncyGlobalSettingsPayload,
     NodeLifecyclePayload,
+    SubscriptionOrderPayload,
     ToggleNodePayload,
     UpdateNodePayload,
 )
@@ -31,6 +32,7 @@ from database.repositories.system_settings_repo import (
 from services import admin_nodes_service
 from services.admin_nodes_service import AdminNodeServiceError
 from services.audit_service import AuditService
+from services.vless_subscription_service import VlessSubscriptionService
 
 
 async def api_admin_nodes_list_handler(request: web.Request) -> web.Response:
@@ -286,6 +288,51 @@ async def api_admin_incy_put_handler(request: web.Request) -> web.Response:
         settings_payload = await _read_incy_settings_dict(session)
 
     return web.json_response({"ok": True, "settings": settings_payload})
+
+
+async def api_admin_subscription_order_get_handler(request: web.Request) -> web.Response:
+    ctx, err_resp = await require_admin_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    async with session_scope() as session:
+        raw_order = await get_system_setting(
+            session,
+            VlessSubscriptionService.SUBSCRIPTION_ORDER_SETTING_KEY,
+            None,
+        )
+        order = VlessSubscriptionService.parse_subscription_server_order(raw_order)
+    return web.json_response({"ok": True, "order": order})
+
+
+async def api_admin_subscription_order_put_handler(request: web.Request) -> web.Response:
+    ctx, err_resp = await require_admin_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    payload, parse_err = await parse_json_model(request, SubscriptionOrderPayload)
+    if parse_err is not None or payload is None:
+        return parse_err  # type: ignore[return-value]
+
+    normalized = VlessSubscriptionService.parse_subscription_server_order(payload.order)
+    encoded = VlessSubscriptionService.serialize_subscription_server_order(normalized)
+
+    async with session_scope() as session:
+        await set_system_setting(
+            session,
+            VlessSubscriptionService.SUBSCRIPTION_ORDER_SETTING_KEY,
+            encoded,
+            updated_by=ctx.telegram_id,
+        )
+        await AuditService.log_action(
+            session,
+            admin_id=ctx.telegram_id,
+            action=AdminAuditAction.SUBSCRIPTION_ORDER_UPDATED,
+            target_type="system",
+            details={"count": len(normalized), "order": normalized},
+        )
+
+    return web.json_response({"ok": True, "order": normalized})
 
 
 async def api_admin_nodes_lifecycle_handler(request: web.Request) -> web.Response:

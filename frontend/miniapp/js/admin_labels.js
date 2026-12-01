@@ -76,6 +76,7 @@ export const AUDIT_ACTION_MAP = {
     REFERRAL_ATTACHED: "Привязка реферала",
     REFERRAL_BONUS_GRANTED: "Реферальный бонус",
     SERVER_FORCE_PURGE: "Принудительное удаление ноды",
+    SUBSCRIPTION_ORDER_UPDATED: "Порядок серверов подписки",
     TOGGLE_MAINTENANCE: "Техработы платежей",
     TOGGLE_SERVER: "Переключение ноды",
     USER_REGISTER: "Регистрация",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import logging
 import os
 import re
@@ -54,6 +55,59 @@ class VlessSubscriptionService:
     """Business logic for standard VLESS subscriptions."""
 
     _ACTIVE_SERVER_SYNCS: set[int] = set()
+    SUBSCRIPTION_ORDER_SETTING_KEY = "subscription_server_order"
+    _SUBSCRIPTION_ROUTE_KEY_RE = re.compile(
+        r"^exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare)$"
+    )
+
+    @classmethod
+    def parse_subscription_server_order(cls, raw: str | list | None) -> list[str]:
+        """Parse and sanitize persisted subscription route order list."""
+        items: object = raw
+        if isinstance(raw, str):
+            clean_str = raw.strip()
+            if not clean_str:
+                return []
+            try:
+                items = json.loads(clean_str)
+            except Exception:
+                return []
+        if not isinstance(items, list):
+            return []
+        result: list[str] = []
+        seen: set[str] = set()
+        for item in items:
+            key = str(item or "").strip()
+            if cls._SUBSCRIPTION_ROUTE_KEY_RE.match(key) and key not in seen:
+                seen.add(key)
+                result.append(key)
+        return result
+
+    @classmethod
+    def serialize_subscription_server_order(cls, keys: list[str]) -> str:
+        """Normalize and encode route order keys as compact JSON."""
+        return json.dumps(cls.parse_subscription_server_order(keys), separators=(",", ":"))
+
+    @staticmethod
+    def sort_subscription_link_entries(
+        entries: list[tuple[str | None, str]],
+        custom_order: list[str] | None,
+    ) -> list[str]:
+        """Sort keyed feed link entries according to custom_order while preserving fallback positions."""
+        if not custom_order:
+            return [link for _, link in entries]
+        rank_map = {key: idx for idx, key in enumerate(custom_order)}
+
+        def _sort_key(item: tuple[str | None, str]) -> tuple[int, int]:
+            route_key, _ = item
+            if route_key is None:
+                return (2, 0)
+            rank = rank_map.get(route_key)
+            if rank is not None:
+                return (0, rank)
+            return (1, 0)
+
+        return [link for _, link in sorted(entries, key=_sort_key)]
 
     @staticmethod
     def _build_vless_fragment(
@@ -133,7 +187,25 @@ class VlessSubscriptionService:
         For v2 ru_hubs, routes Standard traffic via ru_hub sni_routes (or exit_node.std_sni)
         on port 443 while displaying exit_node name and flag.
         """
-        links: list[str] = []
+        return [
+            link
+            for _, link in VlessSubscriptionService.generate_vless_link_entries(
+                subscription,
+                servers,
+                exit_nodes=exit_nodes,
+                client_uuid=client_uuid,
+            )
+        ]
+
+    @staticmethod
+    def generate_vless_link_entries(
+        subscription: VlessSubscription,
+        servers: list[Server],
+        exit_nodes: list[Server] | None = None,
+        client_uuid: str | None = None,
+    ) -> list[tuple[str | None, str]]:
+        """Generate keyed `(route_key, link)` tuples for Standard VLESS TLS routes."""
+        entries: list[tuple[str | None, str]] = []
         ru_hubs: list[Server] = []
         discovered_exits: list[Server] = []
 
@@ -218,7 +290,9 @@ class VlessSubscriptionService:
                     )
                     if link not in seen_links:
                         seen_links.add(link)
-                        links.append(link)
+                        ex_id = getattr(ex, "id", None)
+                        route_key = f"exit:{int(ex_id)}:standard" if ex_id is not None else None
+                        entries.append((route_key, link))
             else:
                 fragment = VlessSubscriptionService._build_vless_fragment(
                     hub.country_flag,
@@ -232,9 +306,9 @@ class VlessSubscriptionService:
                 )
                 if link not in seen_links:
                     seen_links.add(link)
-                    links.append(link)
+                    entries.append((None, link))
 
-        return links
+        return entries
 
     @staticmethod
     def generate_bi_xhttp_links(
@@ -248,6 +322,31 @@ class VlessSubscriptionService:
         cdn_turboflare_label: str = "Turboflare",
     ) -> list[str]:
         """Generate 3-layer XHTTP links for White Internet using xhttp_locations."""
+        return [
+            link
+            for _, link in VlessSubscriptionService.generate_bi_xhttp_link_entries(
+                subscription,
+                server,
+                exit_nodes=exit_nodes,
+                client_uuid=client_uuid,
+                cdn_label_mode=cdn_label_mode,
+                cdn_yandex_label=cdn_yandex_label,
+                cdn_turboflare_label=cdn_turboflare_label,
+            )
+        ]
+
+    @staticmethod
+    def generate_bi_xhttp_link_entries(
+        subscription: WhiteInternetSubscription,
+        server: Server,
+        exit_nodes: list[Server] | None = None,
+        *,
+        client_uuid: str | None = None,
+        cdn_label_mode: str = "name",
+        cdn_yandex_label: str = "Yandex",
+        cdn_turboflare_label: str = "Turboflare",
+    ) -> list[tuple[str | None, str]]:
+        """Generate keyed `(route_key, link)` tuples for 3-layer BI XHTTP routes."""
         from services.white_internet_service import WhiteInternetService
 
         extra = server.extra_data if isinstance(server.extra_data, dict) else {}
@@ -272,6 +371,7 @@ class VlessSubscriptionService:
 
         has_exit_filter = False
         wi_exit_meta: dict[str, dict[str, str]] = {}
+        loc_code_to_exit_id: dict[str, int] = {}
         if exit_nodes:
             active_exits = [
                 ex for ex in exit_nodes
@@ -293,6 +393,8 @@ class VlessSubscriptionService:
                         continue
                     if loc_code in wi_exit_meta and getattr(ex, "id", None) is not None:
                         loc_code = f"{loc_code}-{ex.id}"
+                    if getattr(ex, "id", None) is not None:
+                        loc_code_to_exit_id[loc_code] = int(ex.id)
                     flag = (ex.country_flag or "🌐").strip()
                     raw_name = str(ex_extra.get("vless_name") or ex.name or loc_code).strip()
                     raw_name = re.sub(r"(?i)\s*\bexit\b", "", raw_name)
@@ -310,7 +412,7 @@ class VlessSubscriptionService:
 
         xhttp_locations = extra.get("xhttp_locations")
         if isinstance(xhttp_locations, list) and xhttp_locations:
-            links: list[str] = []
+            entries: list[tuple[str | None, str]] = []
             by_cdn: dict[tuple[str, str], list[dict]] = {}
             direct_hub_entries: list[tuple[str, str, str]] = []
             seen_direct_hubs: set[tuple[str, str, str]] = set()
@@ -387,85 +489,83 @@ class VlessSubscriptionService:
                     for r in cdn_locs:
                         eff_badges[r["code"]] = cdn_label[:30]
 
-                links.extend(
-                    WhiteInternetService.generate_xhttp_links(
-                        subscription,
-                        cdn_domain=loc_cdn,
-                        path=base_path,
-                        relays=cdn_locs,
-                        include_direct_hub=False,
-                        relay_names=eff_names or None,
-                        relay_badges=eff_badges or None,
-                        cdn_type=cdn_type,
-                        client_uuid=client_uuid,
-                    )
+                batch_links = WhiteInternetService.generate_xhttp_links(
+                    subscription,
+                    cdn_domain=loc_cdn,
+                    path=base_path,
+                    relays=cdn_locs,
+                    include_direct_hub=False,
+                    relay_names=eff_names or None,
+                    relay_badges=eff_badges or None,
+                    cdn_type=cdn_type,
+                    client_uuid=client_uuid,
                 )
+                for idx, lk in enumerate(batch_links):
+                    loc_info = cdn_locs[idx] if idx < len(cdn_locs) else None
+                    ex_id = loc_code_to_exit_id.get(loc_info["code"]) if isinstance(loc_info, dict) else None
+                    route_key = f"exit:{ex_id}:{cdn_type}" if ex_id is not None else None
+                    entries.append((route_key, lk))
 
             for cdn_type, loc_cdn, hub_path in direct_hub_entries:
-                links.extend(
-                    WhiteInternetService.generate_xhttp_links(
+                for lk in WhiteInternetService.generate_xhttp_links(
+                    subscription,
+                    cdn_domain=loc_cdn,
+                    path=base_path,
+                    include_direct_hub=True,
+                    cdn_type=cdn_type,
+                    direct_hub_path=hub_path,
+                    client_uuid=client_uuid,
+                ):
+                    entries.append((None, lk))
+
+            if not entries and not has_exit_filter:
+                if default_cdn:
+                    for lk in WhiteInternetService.generate_xhttp_links(
                         subscription,
-                        cdn_domain=loc_cdn,
+                        cdn_domain=default_cdn,
                         path=base_path,
                         include_direct_hub=True,
-                        cdn_type=cdn_type,
-                        direct_hub_path=hub_path,
+                        cdn_type="cdn_yandex",
                         client_uuid=client_uuid,
-                    )
-                )
-
-            if not links and not has_exit_filter:
-                if default_cdn:
-                    links.extend(
-                        WhiteInternetService.generate_xhttp_links(
-                            subscription,
-                            cdn_domain=default_cdn,
-                            path=base_path,
-                            include_direct_hub=True,
-                            cdn_type="cdn_yandex",
-                            client_uuid=client_uuid,
-                        )
-                    )
+                    ):
+                        entries.append((None, lk))
                 if turboflare_cdn:
-                    links.extend(
-                        WhiteInternetService.generate_xhttp_links(
-                            subscription,
-                            cdn_domain=turboflare_cdn,
-                            path=base_path,
-                            include_direct_hub=True,
-                            cdn_type="cdn_turboflare",
-                            client_uuid=client_uuid,
-                        )
-                    )
-            return links
+                    for lk in WhiteInternetService.generate_xhttp_links(
+                        subscription,
+                        cdn_domain=turboflare_cdn,
+                        path=base_path,
+                        include_direct_hub=True,
+                        cdn_type="cdn_turboflare",
+                        client_uuid=client_uuid,
+                    ):
+                        entries.append((None, lk))
+            return entries
 
         if has_exit_filter and not wi_exit_meta:
             return []
 
-        links = []
+        entries = []
         if default_cdn:
-            links.extend(
-                WhiteInternetService.generate_xhttp_links(
-                    subscription,
-                    cdn_domain=default_cdn,
-                    path=base_path,
-                    include_direct_hub=True,
-                    cdn_type="cdn_yandex",
-                    client_uuid=client_uuid,
-                )
-            )
+            for lk in WhiteInternetService.generate_xhttp_links(
+                subscription,
+                cdn_domain=default_cdn,
+                path=base_path,
+                include_direct_hub=True,
+                cdn_type="cdn_yandex",
+                client_uuid=client_uuid,
+            ):
+                entries.append((None, lk))
         if turboflare_cdn:
-            links.extend(
-                WhiteInternetService.generate_xhttp_links(
-                    subscription,
-                    cdn_domain=turboflare_cdn,
-                    path=base_path,
-                    include_direct_hub=True,
-                    cdn_type="cdn_turboflare",
-                    client_uuid=client_uuid,
-                )
-            )
-        return links
+            for lk in WhiteInternetService.generate_xhttp_links(
+                subscription,
+                cdn_domain=turboflare_cdn,
+                path=base_path,
+                include_direct_hub=True,
+                cdn_type="cdn_turboflare",
+                client_uuid=client_uuid,
+            ):
+                entries.append((None, lk))
+        return entries
 
     @classmethod
     def ensure_synced_background(
