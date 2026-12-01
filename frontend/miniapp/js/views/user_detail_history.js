@@ -32,10 +32,10 @@ export function openRefundDebitModal({ userId, orderId, defaultAmount, maxAmount
             <label for="refundDebitNoteInput">Комментарий (необязательно)</label>
             <input id="refundDebitNoteInput" name="note" class="input" type="text" maxlength="120" placeholder="Например: ручной возврат ЮKassa">
         </div>
-        <button id="refundDebitSubmitBtn" type="submit" class="btn btn-danger-filled btn-lg">Списать ${safeDefault} ₽ (real)</button>
+        <button id="refundDebitSubmitBtn" type="submit" class="btn btn-danger-filled btn-lg">Списать ${safeDefault} ₽</button>
     `;
 
-    const close = openModal("Списать возврат (real)", form);
+    const close = openModal("Списать возврат", form);
     const amtInput = form.querySelector("#refundDebitAmountInput");
     const noteInput = form.querySelector("#refundDebitNoteInput");
     const submitBtn = form.querySelector("#refundDebitSubmitBtn");
@@ -44,7 +44,7 @@ export function openRefundDebitModal({ userId, orderId, defaultAmount, maxAmount
         amtInput.removeAttribute("aria-invalid");
         const val = Number(amtInput.value);
         if (Number.isInteger(val) && val >= 1 && val <= safeMax) {
-            submitBtn.textContent = `Списать ${val} ₽ (real)`;
+            submitBtn.textContent = `Списать ${val} ₽`;
         }
     });
 
@@ -150,7 +150,7 @@ export function renderHistoryTabContent(tab, details) {
                                     }
                                     ${
                                         isRefundedTopup
-                                            ? `<button type="button" class="btn btn-sm btn-danger" data-refund-debit="${escapeHtml(o.id)}" data-refund-max="${remCredit}" data-refund-default="${defaultRefundDebit}">Списать возврат (real)</button>`
+                                            ? `<button type="button" class="btn btn-sm btn-danger" data-refund-debit="${escapeHtml(o.id)}" data-refund-max="${remCredit}" data-refund-default="${defaultRefundDebit}">Списать возврат</button>`
                                             : ""
                                     }
                                 </div>`

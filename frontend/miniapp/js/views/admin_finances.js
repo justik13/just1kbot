@@ -566,7 +566,7 @@ function _renderFinanceRows(container, items, state, onReload = null) {
                     }
                     ${
                         canRefundDebit
-                            ? `<button type="button" class="btn btn-sm btn-danger" data-refund-debit="${escapeHtml(item.id)}">Списать возврат (real)</button>`
+                            ? `<button type="button" class="btn btn-sm btn-danger" data-refund-debit="${escapeHtml(item.id)}">Списать возврат</button>`
                             : ""
                     }
                     ${_financeStatusChip(item.status)}

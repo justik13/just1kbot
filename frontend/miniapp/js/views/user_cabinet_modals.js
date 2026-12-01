@@ -202,15 +202,17 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
             if (st.status === "canceled") {
                 cleanup();
                 hintEl.textContent = "Платёж отменён или истёк. Попробуйте оформить заказ заново.";
-                checkBtn.disabled = true;
-                checkBtn.textContent = "Платёж отменён";
+                reopenBtn.hidden = true;
+                checkBtn.disabled = false;
+                checkBtn.textContent = "Закрыть";
                 return;
             }
             if (st.status === "refunded") {
                 cleanup();
                 hintEl.textContent = "Платёж возвращён. Если нужно, оформите заказ заново.";
-                checkBtn.disabled = true;
-                checkBtn.textContent = "Платёж возвращён";
+                reopenBtn.hidden = true;
+                checkBtn.disabled = false;
+                checkBtn.textContent = "Закрыть";
                 onReload();
                 return;
             }
@@ -261,7 +263,13 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onFocus);
 
-    checkBtn.addEventListener("click", () => checkNow(true));
+    checkBtn.addEventListener("click", () => {
+        if (stopped) {
+            close();
+            return;
+        }
+        checkNow(true);
+    });
     reopenBtn.addEventListener("click", () => openExternalLink(res.confirmation_url));
 }
 
@@ -480,6 +488,14 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
                 <span>Текущий лимит: <strong style="color:var(--text-primary);">${devices} устр.</strong></span>
                 <span>+ дни к сроку</span>
             </div>
+            ${std.pending_device_limit ? (() => {
+                const stdPendStr = safeFormatDate ? safeFormatDate(std.pending_from || std.expires_at) : "";
+                return `
+                    <div class="notice-box notice-info" style="font-size:11px; padding:6px 10px;">
+                        <span>Запланировано снижение до ${Number(std.pending_device_limit)} устр.${stdPendStr ? ` с ${escapeHtml(stdPendStr)}` : ""}. При досрочном продлении на ${devices} устр. дата снижения перенесётся на новый конец срока.</span>
+                    </div>
+                `;
+            })() : ""}
         `}
         <div class="field">
             <span id="stdDurationLabel" style="font-size:12px; color:var(--text-secondary);">Выберите срок</span>

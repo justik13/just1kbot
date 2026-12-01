@@ -51,7 +51,7 @@ def get_post_expiry_keyboard() -> InlineKeyboardMarkup:
 
 
 def get_autorenew_failed_keyboard() -> InlineKeyboardMarkup:
-    return get_action_notification_keyboard(texts.BTN_TOPUP_BALANCE, tab="profile")
+    return get_action_notification_keyboard(texts.BTN_TOPUP_BALANCE, tab="tariffs")
 
 
 def get_bonus_credited_keyboard() -> InlineKeyboardMarkup:
@@ -63,7 +63,7 @@ def get_referral_bonus_keyboard() -> InlineKeyboardMarkup:
 
 
 def get_referral_onboarding_keyboard() -> InlineKeyboardMarkup:
-    return get_action_notification_keyboard(texts.BTN_OPEN_CABINET, tab="connect")
+    return get_action_notification_keyboard(texts.BTN_OPEN_CABINET, tab="more")
 
 
 def get_broadcast_action_keyboard(

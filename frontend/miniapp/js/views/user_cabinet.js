@@ -179,7 +179,7 @@ export async function loadAndRenderUserCabinet(root, options = {}) {
         const wiActive = _wiHasActivePeriod(d.wi);
         const urlParams = new URLSearchParams(window.location.search);
         const requestedTab = urlParams.get("tab");
-        if (requestedTab && ["connect", "tariffs", "profile"].includes(requestedTab)) {
+        if (requestedTab && ["connect", "tariffs", "profile", "more"].includes(requestedTab)) {
             _state.tab = requestedTab;
         } else {
             _state.tab = (stdActive || wiActive) ? "connect" : "tariffs";
@@ -588,7 +588,7 @@ function _renderConnectTab(body, d, reload, root) {
             </button>
         `
         : `
-            <button type="button" class="channel-tile is-inactive" data-jump-tariffs="1">
+            <button type="button" class="channel-tile is-inactive" data-quick-buy="standard">
                 <div class="channel-tile-head">
                     <span class="channel-name">Стандарт</span>
                     <span class="channel-indicator"></span>
@@ -623,7 +623,7 @@ function _renderConnectTab(body, d, reload, root) {
             </button>
         `
         : `
-            <button type="button" class="channel-tile is-wi is-inactive" data-jump-tariffs="1">
+            <button type="button" class="channel-tile is-wi is-inactive" data-quick-buy="wi">
                 <div class="channel-tile-head">
                     <span class="channel-name">Белый интернет</span>
                     <span class="channel-indicator"></span>
@@ -737,6 +737,12 @@ function _renderConnectTab(body, d, reload, root) {
                             : (hasBothActive ? "Стандарт и Белый интернет работают по одной ссылке" : "Выберите приложение ниже или скопируйте ссылку")))}</p>
             </div>
 
+            ${d.payments_maintenance && (isStdGrace || wiExhausted) ? `
+                <div class="notice-box notice-warn" style="margin:0;">
+                    <span style="display:flex; align-items:center; gap:8px;">${_ICONS.wrench}<span>Идут техработы — оплата временно на паузе. Активные подписки работают как обычно.</span></span>
+                </div>
+            ` : ""}
+
             ${isStdGrace ? `
                 <button id="graceRenewBtn" type="button" class="btn btn-primary btn-lg" ${payDisabled ? "disabled" : ""}>Продлить подписку</button>
             ` : ""}
@@ -784,6 +790,22 @@ function _renderConnectTab(body, d, reload, root) {
             _state.tab = "tariffs";
             _render(root, { preserveScroll: false });
             _scrollTopSmooth();
+        });
+    });
+    body.querySelectorAll("[data-quick-buy]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            if (payDisabled) {
+                _state.tab = "tariffs";
+                _render(root, { preserveScroll: false });
+                _scrollTopSmooth();
+                return;
+            }
+            const target = btn.dataset.quickBuy;
+            if (target === "standard") {
+                _openStandardPlanModal(d, "buy", reload, connectModalHelpers);
+            } else if (target === "wi") {
+                _openWiPurchaseModal(d, "buy", reload, connectModalHelpers);
+            }
         });
     });
     body.querySelectorAll("[data-open-client]").forEach((btn) => {
@@ -942,7 +964,7 @@ function _renderTariffsTab(body, d, reload) {
                 ${stdAutoRenewShortfall > 0 ? `
                     <div class="notice-box notice-warn" style="padding:8px 10px; font-size:12px;">
                         <span>Не хватает ${stdAutoRenewShortfall} ₽ для следующего продления</span>
-                        <button type="button" class="btn btn-sm" data-quick-topup="${Math.max(minTopup, stdAutoRenewShortfall)}" ${payDisabled ? "disabled" : ""}>Пополнить</button>
+                        <button type="button" class="btn btn-sm" data-quick-topup="${Math.max(minTopup, stdAutoRenewShortfall)}" ${payDisabled ? "disabled" : ""}>Пополнить ${Math.max(minTopup, stdAutoRenewShortfall)} ₽</button>
                     </div>
                 ` : ""}
                 ${isStdGrace ? `
@@ -956,7 +978,7 @@ function _renderTariffsTab(body, d, reload) {
             ` : `
                 <div class="plan-meta-row">
                     <span class="plan-price-tag">${stdMin7 != null ? `от ${stdMin7} ₽ / 7 дн.` : "7 дн."} · ${stdMin30 != null ? `от ${stdMin30} ₽ / 30 дн.` : "30 дн."}</span>
-                    <button id="stdBuyBtn" type="button" class="btn btn-primary" ${payDisabled ? "disabled" : ""}>Выбрать</button>
+                    <button id="stdBuyBtn" type="button" class="btn btn-primary" ${payDisabled ? "disabled" : ""}>Подключить</button>
                 </div>
             `}
         </section>
@@ -1016,7 +1038,7 @@ function _renderTariffsTab(body, d, reload) {
                 ${wiAutoRenewShortfall > 0 ? `
                     <div class="notice-box notice-warn" style="padding:8px 10px; font-size:12px;">
                         <span>Не хватает ${wiAutoRenewShortfall} ₽ для следующего продления</span>
-                        <button type="button" class="btn btn-sm" data-quick-topup="${Math.max(minTopup, wiAutoRenewShortfall)}" ${payDisabled ? "disabled" : ""}>Пополнить</button>
+                        <button type="button" class="btn btn-sm" data-quick-topup="${Math.max(minTopup, wiAutoRenewShortfall)}" ${payDisabled ? "disabled" : ""}>Пополнить ${Math.max(minTopup, wiAutoRenewShortfall)} ₽</button>
                     </div>
                 ` : ""}
                 <div class="connect-pair">
@@ -1027,7 +1049,7 @@ function _renderTariffsTab(body, d, reload) {
             ` : `
                 <div class="plan-meta-row">
                     <span class="plan-price-tag">от ${wiBase} ₽ / 30 дн.</span>
-                    <button id="wiBuyBtn" type="button" class="btn btn-primary" ${payDisabled ? "disabled" : ""}>Выбрать</button>
+                    <button id="wiBuyBtn" type="button" class="btn btn-primary" ${payDisabled ? "disabled" : ""}>Подключить</button>
                 </div>
             `}
         </section>
@@ -1039,7 +1061,7 @@ function _renderTariffsTab(body, d, reload) {
             return false;
         }
         if (d.payments_maintenance) {
-            showToast("Приём платежей временно приостановлен (техработы)", "error");
+            showToast("Идут техработы — оплата временно на паузе", "error");
             return false;
         }
         return true;
@@ -1259,7 +1281,7 @@ function _buildDevicesSectionHtml(d) {
                 </div>
                 <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
                     <button type="button" class="btn btn-sm" id="refreshDevicesBtn" aria-label="Обновить список устройств">${_ICONS.refresh} Обновить</button>
-                    ${devices.length > 1 ? `<button type="button" class="btn btn-sm btn-danger" id="resetAllDevicesBtn">Сбросить</button>` : ""}
+                    ${devices.length > 1 ? `<button type="button" class="btn btn-sm btn-danger" id="resetAllDevicesBtn">Отвязать все</button>` : ""}
                 </div>
             </div>
             ${headerChipsHtml ? `<div class="devices-chips-row">${headerChipsHtml}</div>` : ""}
@@ -1620,7 +1642,10 @@ function _renderMoreTab(body, d, root) {
 }
 
 function _renderProfileTab(body, d, reload, onBack) {
-    const bal = d.balance || { real: 0, bonus: 0, total: 0 };
+    const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
+    const balTotal = Math.max(0, Number(bal.total || 0));
+    const balDebt = Math.max(0, Number(bal.debt || 0));
+    const payDisabled = Boolean(d.financial_hold || d.payments_maintenance);
     const minTopup = (d.pricing && d.pricing.min_topup_rub) || 20;
     const items = d.history || [];
     const meta = _getProfileMeta();
@@ -1655,10 +1680,11 @@ function _renderProfileTab(body, d, reload, onBack) {
         <section class="balance-card">
             <div>
                 <div class="muted" style="font-size:12px;">Баланс аккаунта</div>
-                <div class="balance-value" style="white-space:nowrap;">${bal.total}&nbsp;₽</div>
+                <div class="balance-value" style="white-space:nowrap;">${balTotal}&nbsp;₽</div>
                 <div class="balance-sub">Основной: <span style="white-space:nowrap;">${bal.real}&nbsp;₽</span> · Бонусы: <span style="white-space:nowrap;">${bal.bonus}&nbsp;₽</span></div>
+                ${balDebt > 0 ? `<div class="balance-sub" style="color:var(--accent-red); margin-top:2px;">Задолженность: <span style="white-space:nowrap;">${balDebt}&nbsp;₽</span></div>` : ""}
             </div>
-            <button id="profileTopupBtn" type="button" class="btn btn-primary btn-sm">${_ICONS.plus} Пополнить</button>
+            <button id="profileTopupBtn" type="button" class="btn btn-primary btn-sm" ${payDisabled ? "disabled" : ""}>${_ICONS.plus} Пополнить</button>
         </section>
 
         <section class="section-block">
@@ -1681,7 +1707,7 @@ function _renderProfileTab(body, d, reload, onBack) {
             return;
         }
         if (d.payments_maintenance) {
-            showToast("Приём платежей временно приостановлен (техработы)", "error");
+            showToast("Идут техработы — оплата временно на паузе", "error");
             return;
         }
         _openTopupModal(minTopup, reload, (tab) => { _state.tab = tab; });
