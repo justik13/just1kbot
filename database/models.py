@@ -219,18 +219,8 @@ class Order(Base):
             "ix_orders_attention_flag",
             "created_at",
             "id",
-            postgresql_where=text(
-                "(metadata ->> 'requires_manual_review') = 'true' "
-                "OR (metadata ->> 'settlement_held') = 'true'"
-            ),
+            postgresql_where=text("(metadata ->> 'requires_manual_review') = 'true'"),
             postgresql_ops={"created_at": "DESC", "id": "DESC"},
-        ),
-        Index(
-            "ix_orders_user_settlement_held",
-            "user_id",
-            postgresql_where=text(
-                "status = 'paid' AND (metadata ->> 'settlement_held') = 'true'"
-            ),
         ),
         CheckConstraint(
             sql_enum_in("status", OrderStatus),
@@ -618,6 +608,10 @@ class VlessSubscription(Base):
     __tablename__ = "vless_subscriptions"
 
     __table_args__ = (
+        CheckConstraint(
+            "pending_device_limit IS NULL OR (pending_device_limit >= 2 AND pending_device_limit <= 10)",
+            name="ck_vless_subs_pending_device_limit",
+        ),
         Index(
             "ix_vless_subscriptions_pending_revoked",
             "id",
@@ -651,6 +645,10 @@ class VlessSubscription(Base):
     )
     device_limit: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
+    )
+    pending_device_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pending_from: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     downgrade_cooldown_until: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

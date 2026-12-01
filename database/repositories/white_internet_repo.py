@@ -228,18 +228,25 @@ async def renew_subscription_atomic(
             f"Renewal exceeds maximum horizon of {max_expiry_days} days"
         )
 
+    prev_limit = _effective_device_limit(sub)
+    is_early_renewal = bool(
+        sub_expires_at is not None
+        and sub_expires_at > now
+        and sub.status != WhiteInternetStatus.EXPIRED
+    )
     if target_device_limit is not None:
         effective_devices = max(1, min(WHITE_INTERNET_MAX_DEVICE_LIMIT, int(target_device_limit)))
         sub.device_limit = effective_devices
-        sub.pending_device_limit = None
-        sub.pending_from = None
-    elif sub.pending_device_limit is not None:
+        if (not is_early_renewal) or (effective_devices != prev_limit):
+            sub.pending_device_limit = None
+            sub.pending_from = None
+    elif (not is_early_renewal) and sub.pending_device_limit is not None:
         effective_devices = max(1, min(WHITE_INTERNET_MAX_DEVICE_LIMIT, int(sub.pending_device_limit)))
         sub.device_limit = effective_devices
         sub.pending_device_limit = None
         sub.pending_from = None
     else:
-        effective_devices = _effective_device_limit(sub)
+        effective_devices = prev_limit
     new_base_bytes = (
         base_bytes
         if base_bytes is not None
@@ -252,10 +259,10 @@ async def renew_subscription_atomic(
         ((sub.base_traffic_bytes or 0) + (sub.extra_traffic_bytes or 0))
         - used_quota,
     )
-    extra_rollover = min(sub.extra_traffic_bytes or 0, total_left)
     is_grace_valid = (now <= (sub_expires_at + timedelta(days=7))) if sub_expires_at else True
-    max_extra_allowed = max(0, effective_devices * WHITE_INTERNET_MAX_QUOTA_BYTES)
-    new_extra = min(extra_rollover, max_extra_allowed) if is_grace_valid else 0
+    max_total_allowed = max(0, effective_devices * WHITE_INTERNET_MAX_QUOTA_BYTES)
+    max_extra_rollover = max(0, max_total_allowed - new_base_bytes)
+    new_extra = min(total_left, max_extra_rollover) if is_grace_valid else 0
 
     if not sub.token:
         sub.token = secrets.token_hex(32)
@@ -277,6 +284,14 @@ async def renew_subscription_atomic(
     sub.traffic_uplink_bytes = 0
     sub.traffic_downlink_bytes = 0
     sub.traffic_overage_bytes = 0
+
+    if effective_devices < prev_limit and getattr(sub, "user_id", None) is not None:
+        displaced_uuids = await collect_displaced_wi_device_uuids(
+            session, sub.user_id, effective_devices
+        )
+        if displaced_uuids:
+            await add_pending_revocation_uuids(session, sub.id, displaced_uuids)
+    await clear_active_pending_revocations(session, sub)
 
     await session.flush()
     await session.refresh(sub)
@@ -316,9 +331,8 @@ async def add_device_slot_atomic(
         )
     sub.device_limit = new_device_limit
     sub.base_traffic_bytes = new_base_bytes
-    if sub.pending_device_limit is not None and sub.pending_device_limit >= new_device_limit:
-        sub.pending_device_limit = None
-        sub.pending_from = None
+    sub.pending_device_limit = None
+    sub.pending_from = None
 
     if sub.status == WhiteInternetStatus.EXHAUSTED:
         sub.status = WhiteInternetStatus.ACTIVE
@@ -396,11 +410,18 @@ async def apply_due_downgrades(
     rows = (await session.scalars(stmt)).all()
     applied = 0
     for sub in rows:
+        prev_limit = _effective_device_limit(sub)
         target = int(sub.pending_device_limit)
         sub.device_limit = max(1, min(WHITE_INTERNET_MAX_DEVICE_LIMIT, target))
         sub.base_traffic_bytes = sub.device_limit * WHITE_INTERNET_BASE_TRAFFIC_BYTES
         sub.pending_device_limit = None
         sub.pending_from = None
+        if sub.device_limit < prev_limit and getattr(sub, "user_id", None) is not None:
+            displaced_uuids = await collect_displaced_wi_device_uuids(
+                session, sub.user_id, sub.device_limit
+            )
+            if displaced_uuids:
+                await add_pending_revocation_uuids(session, sub.id, displaced_uuids)
         total_quota = (sub.base_traffic_bytes or 0) + (sub.extra_traffic_bytes or 0)
         used = max(0, (sub.traffic_used_bytes or 0) - (sub.traffic_overage_bytes or 0))
         if sub.status == WhiteInternetStatus.ACTIVE:
@@ -435,11 +456,16 @@ async def topup_quota_atomic(
 
     pack_bytes = pack_gb * 1024 * 1024 * 1024
     effective_devices = _effective_device_limit(sub)
-    max_extra_allowed = effective_devices * WHITE_INTERNET_MAX_QUOTA_BYTES
-    if (sub.extra_traffic_bytes or 0) + pack_bytes > max_extra_allowed:
-        max_extra_gb = effective_devices * (WHITE_INTERNET_MAX_QUOTA_BYTES // (1024**3))
+    max_quota_allowed = effective_devices * WHITE_INTERNET_MAX_QUOTA_BYTES
+    used_quota = max(0, (sub.traffic_used_bytes or 0) - (sub.traffic_overage_bytes or 0))
+    available_bytes = max(
+        0,
+        (sub.base_traffic_bytes or 0) + (sub.extra_traffic_bytes or 0) - used_quota,
+    )
+    if available_bytes + pack_bytes > max_quota_allowed:
+        max_quota_gb = effective_devices * (WHITE_INTERNET_MAX_QUOTA_BYTES // (1024**3))
         raise WhiteInternetQuotaCapExceededError(
-            f"Adding {pack_gb} GiB would exceed the maximum extra traffic cap of {max_extra_gb} GiB."
+            f"Adding {pack_gb} GiB would exceed the maximum available quota cap of {max_quota_gb} GiB."
         )
 
     sub.extra_traffic_bytes = (sub.extra_traffic_bytes or 0) + pack_bytes
@@ -727,16 +753,21 @@ async def add_extra_traffic_atomic(
             f"Cannot add traffic to subscription in {sub.status} state"
         )
 
-    new_extra = (sub.extra_traffic_bytes or 0) + extra_bytes
     effective_devices = _effective_device_limit(sub)
-    max_extra_allowed = effective_devices * WHITE_INTERNET_MAX_QUOTA_BYTES
-    if new_extra > max_extra_allowed:
+    max_quota_allowed = effective_devices * WHITE_INTERNET_MAX_QUOTA_BYTES
+    used_quota = max(0, (sub.traffic_used_bytes or 0) - (sub.traffic_overage_bytes or 0))
+    available_bytes = max(
+        0,
+        (sub.base_traffic_bytes or 0) + (sub.extra_traffic_bytes or 0) - used_quota,
+    )
+    if available_bytes + extra_bytes > max_quota_allowed:
         raise WhiteInternetQuotaCapExceededError(
-            f"Extra traffic ({new_extra} bytes) exceeds maximum allowed limit ({max_extra_allowed} bytes)"
+            f"Available traffic ({available_bytes + extra_bytes} bytes) exceeds maximum allowed limit ({max_quota_allowed} bytes)"
         )
+    new_extra = (sub.extra_traffic_bytes or 0) + extra_bytes
     sub.extra_traffic_bytes = new_extra
     total_quota = (sub.base_traffic_bytes or 0) + sub.extra_traffic_bytes
-    used = max(0, (sub.traffic_used_bytes or 0) - (sub.traffic_overage_bytes or 0))
+    used = used_quota
 
     if sub.status == WhiteInternetStatus.EXHAUSTED and total_quota > used:
         sub.status = WhiteInternetStatus.ACTIVE
@@ -755,6 +786,43 @@ async def add_extra_traffic_atomic(
 
     await session.flush()
     return sub
+
+
+async def deduct_extra_traffic_atomic(
+    session: AsyncSession,
+    subscription_id: int,
+    deduct_bytes: int,
+) -> tuple[WhiteInternetSubscription, bool]:
+    """Deduct extra traffic bytes from a subscription under row lock.
+
+    Returns (updated_sub, transitioned_to_exhausted).
+    """
+    if deduct_bytes <= 0:
+        raise WhiteInternetError("Deduct traffic bytes must be positive")
+    sub = await get_subscription_with_lock(session, subscription_id)
+    if sub is None:
+        raise WhiteInternetSubscriptionNotFoundError(f"Subscription {subscription_id} not found")
+    if sub.status in (WhiteInternetStatus.DISABLED, WhiteInternetStatus.EXPIRED):
+        raise WhiteInternetInactiveSubscriptionError(
+            f"Cannot deduct traffic for subscription in {sub.status} state"
+        )
+
+    sub.extra_traffic_bytes = max(0, (sub.extra_traffic_bytes or 0) - deduct_bytes)
+    total_quota = (sub.base_traffic_bytes or 0) + sub.extra_traffic_bytes
+    used = max(0, (sub.traffic_used_bytes or 0) - (sub.traffic_overage_bytes or 0))
+    transitioned_to_exhausted = False
+    if sub.status == WhiteInternetStatus.ACTIVE and total_quota > 0 and used >= total_quota:
+        sub.status = WhiteInternetStatus.EXHAUSTED
+        sub.status_reason = "quota_exhausted"
+        sub.desired_version = (sub.desired_version or 1) + 1
+        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_DELETE
+        transitioned_to_exhausted = True
+    elif sub.status == WhiteInternetStatus.ACTIVE:
+        sub.desired_version = (sub.desired_version or 1) + 1
+        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
+
+    await session.flush()
+    return sub, transitioned_to_exhausted
 
 
 async def set_base_traffic_quota_atomic(

@@ -90,6 +90,199 @@ def _get_real_ip(request: web.Request) -> str:
     return get_trusted_client_ip(request)
 
 
+async def send_rich_refund_admin_alert(
+    bot,
+    *,
+    refund_alert_info: dict,
+    request_id: str = "refund",
+) -> None:
+    """Send an unmissable, context-rich Telegram alert to ADMIN_IDS for any YooKassa refund."""
+    if not bot or not refund_alert_info:
+        return
+    try:
+        from bot.keyboards.notifications import get_admin_refund_alert_keyboard
+        from database.models import AccountLedgerEntry, User, VlessSubscription, WhiteInternetSubscription
+        from database.repositories.account_ledger_repo import get_account_balance
+        from utils.datetime_helpers import now_utc
+        from utils.telegram import safe_send_message
+
+        order_id = refund_alert_info.get("order_id")
+        user_id = refund_alert_info.get("user_id")
+        service_type = str(refund_alert_info.get("service_type") or "unknown")
+        status = str(refund_alert_info.get("status") or "unknown")
+        order_amount_rub = refund_alert_info.get("order_amount_rub")
+        refunded_amount_rub = refund_alert_info.get("refunded_amount_rub")
+        payment_id = refund_alert_info.get("payment_id") or ""
+        refund_id = refund_alert_info.get("refund_id") or ""
+        order_not_found = bool(refund_alert_info.get("order_not_found"))
+        extra_note = str(refund_alert_info.get("note") or "").strip()
+
+        user_line = f"#{user_id}" if user_id is not None else "не найден"
+        balance_line = "—"
+        std_line = "нет"
+        wi_line = "нет"
+        ref_line = None
+
+        if user_id is not None:
+            try:
+                async with session_scope() as session:
+                    usr = await session.get(User, int(user_id))
+                    if usr is not None:
+                        uname = f"@{usr.username}" if usr.username else (usr.first_name or "без имени")
+                        user_line = (
+                            f"{html.escape(uname)} | TG: <code>{usr.telegram_id}</code> | "
+                            f"<code>#{usr.id}</code>"
+                        )
+                    bal = await get_account_balance(session, user_id=int(user_id))
+                    debt_suffix = f" | долг: <b>{int(bal.debt)} ₽</b>" if bal.debt > 0 else ""
+                    balance_line = (
+                        f"real: <b>{int(bal.real_available)} ₽</b> | "
+                        f"bonus: <b>{int(bal.bonus_available)} ₽</b>{debt_suffix}"
+                    )
+
+                    now = now_utc()
+                    vless_sub = await session.scalar(
+                        select(VlessSubscription).where(VlessSubscription.user_id == int(user_id))
+                    )
+                    if vless_sub and vless_sub.expires_at:
+                        exp_str = vless_sub.expires_at.strftime("%d.%m.%Y %H:%M")
+                        state_lbl = "активен" if vless_sub.expires_at > now else "истёк"
+                        std_line = f"{state_lbl}, до {exp_str} ({vless_sub.device_limit or 0} устр.)"
+
+                    wi_sub = await session.scalar(
+                        select(WhiteInternetSubscription)
+                        .where(WhiteInternetSubscription.user_id == int(user_id))
+                        .order_by(WhiteInternetSubscription.id.desc())
+                        .limit(1)
+                    )
+                    if wi_sub:
+                        exp_str = wi_sub.expires_at.strftime("%d.%m.%Y %H:%M") if wi_sub.expires_at else "—"
+                        total_b = (wi_sub.base_traffic_bytes or 0) + (wi_sub.extra_traffic_bytes or 0)
+                        used_b = max(0, (wi_sub.traffic_used_bytes or 0) - (wi_sub.traffic_overage_bytes or 0))
+                        rem_gb = max(0, total_b - used_b) / (1024**3)
+                        tot_gb = total_b / (1024**3)
+                        wi_line = (
+                            f"{html.escape(str(wi_sub.status))}, до {exp_str} "
+                            f"({wi_sub.device_limit or 0} устр., {rem_gb:.1f}/{tot_gb:.1f} ГБ)"
+                        )
+
+                    if order_id:
+                        ref_entry = await session.scalar(
+                            select(AccountLedgerEntry)
+                            .where(
+                                AccountLedgerEntry.entry_type == "admin_adjustment",
+                                AccountLedgerEntry.metadata_["source"].astext == "referral_bonus",
+                                AccountLedgerEntry.metadata_["order_id"].astext == str(order_id),
+                            )
+                            .limit(1)
+                        )
+                        if ref_entry is not None:
+                            ref_line = (
+                                f"начислено <b>+{int(ref_entry.amount)} ₽</b> "
+                                f"рефереру <code>#{ref_entry.user_id}</code> (не списывалось авто)"
+                            )
+            except Exception as ctx_exc:
+                logger.warning("[%s] Failed to load refund alert DB context: %s", request_id, ctx_exc)
+
+        service_labels = {
+            "standard": "Стандарт",
+            "white_internet": "Белый интернет",
+            "topup": "Пополнение",
+        }
+        svc_label = service_labels.get(service_type, service_type)
+        ap_target = refund_alert_info.get("auto_purchase_target")
+        if ap_target:
+            svc_label = f"{svc_label} -> {service_labels.get(str(ap_target), str(ap_target))}"
+
+        if order_not_found:
+            status_label = "Заказ НЕ найден в БД!"
+        elif status == "partially_refunded":
+            status_label = "Частичный возврат"
+        elif refund_alert_info.get("refund_received_on_canceled"):
+            status_label = "Возврат по отменённому заказу"
+        elif refund_alert_info.get("refunded_during_pending"):
+            status_label = "Возврат по pending-заказу"
+        else:
+            status_label = "Полный возврат"
+
+        lines = [
+            "💸 <b>Возврат ЮKassa — требуется ручное решение</b>",
+            f"<b>Статус:</b> {html.escape(status_label)}",
+            f"<b>Пользователь:</b> {user_line}",
+            f"<b>Заказ:</b> <code>{html.escape(str(order_id or '—'))}</code> ({html.escape(svc_label)})",
+        ]
+        if order_amount_rub is not None:
+            lines.append(
+                f"<b>Сумма:</b> возврат <b>{html.escape(str(refunded_amount_rub or order_amount_rub))} ₽</b> "
+                f"из <b>{html.escape(str(order_amount_rub))} ₽</b>"
+            )
+        elif refunded_amount_rub is not None:
+            lines.append(f"<b>Сумма возврата:</b> <b>{html.escape(str(refunded_amount_rub))} ₽</b>")
+        if payment_id:
+            lines.append(f"<b>Payment ID:</b> <code>{html.escape(str(payment_id))}</code>")
+        if refund_id:
+            lines.append(f"<b>Refund ID:</b> <code>{html.escape(str(refund_id))}</code>")
+        lines.append(f"<b>Баланс:</b> {balance_line}")
+        lines.append(f"<b>Стандарт:</b> {std_line}")
+        lines.append(f"<b>БИ:</b> {wi_line}")
+        if ref_line:
+            lines.append(f"<b>Реф. бонус:</b> {ref_line}")
+        if extra_note:
+            lines.append(f"<b>Детали:</b> <code>{html.escape(extra_note)}</code>")
+        lines.append(
+            "\n<i>Доступ и баланс НЕ изменялись автоматически. "
+            "Откройте карточку пользователя или заказ для ручного решения.</i>"
+        )
+
+        refund_text = "\n".join(lines)
+        query_val = str(order_id or payment_id or refund_id or "")
+        reply_markup = get_admin_refund_alert_keyboard(
+            int(user_id) if user_id is not None else None,
+            order_query=query_val,
+        )
+        for aid in get_settings().ADMIN_IDS:
+            try:
+                await safe_send_message(
+                    bot,
+                    aid,
+                    refund_text,
+                    reply_markup=reply_markup,
+                    parse_mode="HTML",
+                )
+            except Exception as exc:
+                logger.warning("Failed to send refund notice to admin %s: %s", aid, exc)
+    except Exception as exc:
+        logger.warning("[%s] Failed to send rich refund admin notice: %s", request_id, exc)
+
+
+def _build_refund_alert_info_from_order(order, *, fallback_refund_id: str | None = None, fallback_payment_id: str | None = None) -> dict:
+    order_meta = order.metadata_ or {}
+    ap = order_meta.get("auto_purchase") if isinstance(order_meta.get("auto_purchase"), dict) else None
+    notes: list[str] = []
+    if order_meta.get("refund_payment_id_mismatch"):
+        notes.append(f"payment_id_mismatch={order_meta['refund_payment_id_mismatch']}")
+    if order_meta.get("refund_amount_mismatch"):
+        notes.append(str(order_meta["refund_amount_mismatch"]))
+    if order_meta.get("late_payment_after_api_refund"):
+        notes.append("late_payment_after_api_refund")
+    return {
+        "order_id": str(order.id),
+        "user_id": order.user_id,
+        "service_type": order.service_type,
+        "auto_purchase_target": ap.get("service_type") if ap else None,
+        "status": order.status,
+        "order_amount_rub": order.amount_rub,
+        "refunded_amount_rub": order_meta.get("refunded_amount_rub")
+        or order_meta.get("partial_refund_amount_rub")
+        or order.amount_rub,
+        "payment_id": order.external_id or fallback_payment_id or "",
+        "refund_id": order_meta.get("refund_external_id") or fallback_refund_id or "",
+        "refund_received_on_canceled": bool(order_meta.get("refund_received_on_canceled")),
+        "refunded_during_pending": bool(order_meta.get("refunded_during_pending")),
+        "note": "; ".join(notes),
+    }
+
+
 async def _process_yookassa_payload_in_session(
     session,
     payload: dict,
@@ -99,19 +292,41 @@ async def _process_yookassa_payload_in_session(
     is_existing_event: bool,
     verified_refunded: bool = False,
     verified_partial_refund: bool = False,
+    verified_refunded_amount_rub=None,
 ):
     from config.enums import WebhookInboxStatus
     from services.order_service import OrderService, extract_manual_review_alert
 
+    obj = payload.get("object") or {}
     order = await OrderService.process_webhook_event(
         session,
         payload,
         verified_refunded=verified_refunded,
         verified_partial_refund=verified_partial_refund,
+        verified_refunded_amount_rub=verified_refunded_amount_rub,
     )
     order_meta = (order.metadata_ or {}) if order else {}
+    refund_alert_info = None
+
     if not order:
-        if event in ("refund.succeeded", "payment.succeeded", "payment.canceled"):
+        if event == "refund.succeeded":
+            # NEVER silently swallow an orphan refund into 503->DEAD: alert admin immediately!
+            amount_obj = obj.get("amount") or {}
+            metadata = obj.get("metadata") or {}
+            refund_alert_info = {
+                "order_id": metadata.get("order_id"),
+                "user_id": None,
+                "service_type": "unknown",
+                "status": "not_found",
+                "order_amount_rub": None,
+                "refunded_amount_rub": amount_obj.get("value") if isinstance(amount_obj, dict) else None,
+                "payment_id": obj.get("payment_id") or "",
+                "refund_id": obj.get("id") or "",
+                "order_not_found": True,
+                "note": "Заказ не найден в БД при получении refund.succeeded",
+            }
+            inbox_status = WebhookInboxStatus.DEAD.value
+        elif event in ("payment.succeeded", "payment.canceled"):
             inbox_status = WebhookInboxStatus.PENDING.value
         elif is_existing_event:
             inbox_status = WebhookInboxStatus.DEAD.value
@@ -137,43 +352,21 @@ async def _process_yookassa_payload_in_session(
         notify_order_info = (order.id, order.user_id)
         await session.flush()
 
-    admin_alert_info = extract_manual_review_alert(order, require_mismatch_key=True)
-    if admin_alert_info is not None and order is not None:
-        order_meta = order.metadata_ or {}
-    refund_alert_info = None
-    if (
-        event == "refund.succeeded"
-        and order is not None
-        and inbox_status == WebhookInboxStatus.SUCCEEDED.value
-        and not (
-            order_meta.get("refund_payment_id_mismatch")
-            or (
-                order_meta.get("refund_amount_mismatch")
-                and not order_meta.get("negative_balance_rub")
-            )
-        )
+    if order is not None and (
+        getattr(order, "_refund_alert_needed", False)
+        or (event == "refund.succeeded" and order_meta.get("refund_payment_id_mismatch"))
     ):
-        refund_alert_info = {
-            "order_id": order.id,
-            "user_id": order.user_id,
-            "service_type": order.service_type,
-            "status": order.status,
-            "amount_rub": (
-                order_meta.get("refund_on_canceled_amount_rub")
-                if order.status == "canceled"
-                else (
-                    order_meta.get("partial_refund_amount_rub")
-                    if order.status == "partially_refunded"
-                    else order.amount_rub
-                )
-            ) or order.amount_rub,
-            "refund_received_on_canceled": bool(
-                order_meta.get("refund_received_on_canceled")
-            ),
-            "refund_downgrade_cashback_detected": bool(
-                order_meta.get("refund_downgrade_cashback_detected")
-            ),
-        }
+        refund_alert_info = _build_refund_alert_info_from_order(
+            order,
+            fallback_refund_id=str(obj.get("id") or "") if event == "refund.succeeded" else None,
+            fallback_payment_id=str(obj.get("payment_id") or obj.get("id") or ""),
+        )
+
+    admin_alert_info = (
+        None
+        if refund_alert_info is not None
+        else extract_manual_review_alert(order, require_mismatch_key=True)
+    )
     return order, inbox_status, notify_order_info, admin_alert_info, refund_alert_info
 
 
@@ -246,133 +439,11 @@ async def _dispatch_yookassa_notifications(
             logger.warning("[%s] Failed to send admin alerts: %s", request_id, exc)
 
     if refund_alert_info:
-        try:
-            from bot.keyboards.notifications import get_admin_finances_keyboard
-            from config.settings import get_settings
-            from utils.telegram import safe_send_message
-
-            service_labels = {
-                "standard": "Стандарт",
-                "white_internet": "Белый интернет",
-                "topup": "Пополнение",
-            }
-            is_refund_on_canceled = (
-                refund_alert_info["status"] == "canceled"
-                and refund_alert_info.get("refund_received_on_canceled")
-            )
-            is_partial_refund = refund_alert_info["status"] == "partially_refunded"
-            if is_refund_on_canceled:
-                status_label = "Возврат по отменённому заказу"
-                footer_line = (
-                    "Требуется ручная проверка (заказ уже был отменён, доступ и баланс не изменялись; "
-                    "автоматическое восстановление заблокировано)."
-                )
-            elif is_partial_refund:
-                status_label = "Частичный возврат"
-                footer_line = "Требуется ручная проверка (доступ и баланс не изменялись)."
-            else:
-                status_label = "Полный возврат"
-                if refund_alert_info.get("refund_downgrade_cashback_detected"):
-                    footer_line = (
-                        "Доступ и баланс обновлены автоматически, но обнаружен кешбэк за даунгрейд — "
-                        "требуется ручная проверка."
-                    )
-                else:
-                    footer_line = "Доступ и баланс обновлены автоматически."
-            refund_text = (
-                "💸 <b>Возврат ЮKassa</b>\n"
-                f"Заказ: <code>{refund_alert_info['order_id']}</code>\n"
-                f"Пользователь ID: <code>{refund_alert_info['user_id']}</code>\n"
-                f"Услуга: {html.escape(str(service_labels.get(refund_alert_info['service_type'], refund_alert_info['service_type'])))}\n"
-                f"Сумма: {refund_alert_info['amount_rub']} ₽ ({status_label})\n"
-                f"{footer_line}"
-            )
-            refund_reply_markup = get_admin_finances_keyboard(
-                str(refund_alert_info["order_id"])
-            )
-            for aid in get_settings().ADMIN_IDS:
-                try:
-                    await safe_send_message(
-                        bot,
-                        aid,
-                        refund_text,
-                        reply_markup=refund_reply_markup,
-                        parse_mode="HTML",
-                    )
-                except Exception as exc:
-                    logger.warning("Failed to send refund notice to admin %s: %s", aid, exc)
-        except Exception as exc:
-            logger.warning("[%s] Failed to send refund admin notice: %s", request_id, exc)
-
-
-async def reprocess_webhook_inbox_row(
-    session,
-    bot,
-    row: WebhookInbox,
-) -> tuple[bool, str, str | None, dict | None]:
-    """Synchronously reprocess a saved WebhookInbox row inside an active DB session."""
-    from config.enums import WebhookInboxStatus
-
-    if getattr(row, "provider", None) != "yookassa":
-        raise ValueError("Unsupported webhook provider")
-    payload = getattr(row, "payload", None)
-    event, obj, _provider_obj_id, _pay_ext_id = _validate_webhook_payload(payload)
-    request_id = f"retry-{getattr(row, 'id', '0')}"
-    was_retry_status = str(getattr(row, "status", "")) == WebhookInboxStatus.RETRY.value
-
-    try:
-        async with session.begin_nested():
-            (
-                order,
-                inbox_status,
-                notify_order_info,
-                admin_alert_info,
-                refund_alert_info,
-            ) = await _process_yookassa_payload_in_session(
-                session,
-                payload,
-                event=event,
-                request_id=request_id,
-                is_existing_event=True,
-            )
-    except Exception as exc:
-        logger.exception(
-            "[%s] Failed to reprocess WebhookInbox row %s",
-            request_id,
-            getattr(row, "id", None),
+        await send_rich_refund_admin_alert(
+            bot,
+            refund_alert_info=refund_alert_info,
+            request_id=request_id,
         )
-        row.status = WebhookInboxStatus.DEAD.value
-        return False, WebhookInboxStatus.DEAD.value, f"{type(exc).__name__}: {exc}", None
-
-    if inbox_status != WebhookInboxStatus.SUCCEEDED.value:
-        is_amount_mismatch = order is not None and getattr(order, "_webhook_amount_mismatch", False)
-        reason = "amount_mismatch" if is_amount_mismatch else "order_not_found"
-        target_status = (
-            WebhookInboxStatus.RETRY.value
-            if (was_retry_status and not is_amount_mismatch)
-            else WebhookInboxStatus.DEAD.value
-        )
-        row.status = target_status
-        return False, target_status, reason, None
-
-    row.status = WebhookInboxStatus.SUCCEEDED.value
-    metadata = obj.get("metadata") or {}
-    public_order_id = metadata.get("order_id")
-    if public_order_id and not getattr(row, "public_order_id", None):
-        row.public_order_id = str(public_order_id)
-
-    notify_ctx = (
-        {
-            "request_id": request_id,
-            "order": order,
-            "notify_order_info": notify_order_info,
-            "admin_alert_info": admin_alert_info,
-            "refund_alert_info": refund_alert_info,
-        }
-        if bot is not None and (notify_order_info or admin_alert_info or refund_alert_info)
-        else None
-    )
-    return True, WebhookInboxStatus.SUCCEEDED.value, None, notify_ctx
 
 
 async def yookassa_webhook_handler(request: web.Request) -> web.Response:
@@ -453,6 +524,7 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
 
     payment_already_refunded = False
     payment_partially_refunded = False
+    verified_refunded_amount_rub = None
     if (
         event == "payment.succeeded"
         and payment_external_id
@@ -491,6 +563,7 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
                 return web.Response(status=503, text="Payment confirmation pending")
             payment_already_refunded = bool(status_res.is_refunded)
             payment_partially_refunded = bool(getattr(status_res, "is_partial_refund", False))
+            verified_refunded_amount_rub = getattr(status_res, "refunded_amount_rub", None)
             if not (status_res.is_paid or payment_already_refunded or payment_partially_refunded):
                 logger.warning(
                     "[%s] [SECURITY] YooKassa payment %s not confirmed paid by API (status=%s)",
@@ -577,6 +650,7 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
                 is_existing_event=bool(existing_event),
                 verified_refunded=payment_already_refunded,
                 verified_partial_refund=payment_partially_refunded,
+                verified_refunded_amount_rub=verified_refunded_amount_rub,
             )
 
             if existing_event:

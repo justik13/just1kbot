@@ -1,16 +1,30 @@
-"""Single Source of Truth for Standard plan dynamic pricing."""
+"""Single Source of Truth for Standard and White Internet pricing formulas."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from decimal import Decimal
+import math
 
 from config.constants import (
     STANDARD_MAX_DEVICES,
     STANDARD_MIN_DEVICES,
     STANDARD_PLANS,
+    WHITE_INTERNET_BASE_DURATION_DAYS,
+    WHITE_INTERNET_BASE_PRICE_RUB,
+    WHITE_INTERNET_BASE_TRAFFIC_BYTES,
+    WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB,
+    WHITE_INTERNET_MAX_DEVICE_LIMIT,
 )
+from utils.datetime_helpers import now_utc
 
 
 def calculate_standard_price(device_limit: int, duration_days: int) -> int:
     """Calculate Standard plan price in RUB for given device_limit (2..10) and duration_days (7/30/90)."""
     if duration_days not in STANDARD_PLANS:
-        raise ValueError(f"Unsupported duration_days: {duration_days}. Allowed: {sorted(STANDARD_PLANS)}")
+        raise ValueError(
+            f"Unsupported duration_days: {duration_days}. Allowed: {sorted(STANDARD_PLANS)}"
+        )
     if device_limit < STANDARD_MIN_DEVICES or device_limit > STANDARD_MAX_DEVICES:
         raise ValueError(
             f"Unsupported device_limit: {device_limit}. Allowed: {STANDARD_MIN_DEVICES}..{STANDARD_MAX_DEVICES}"
@@ -19,6 +33,69 @@ def calculate_standard_price(device_limit: int, duration_days: int) -> int:
     return base_price + (device_limit - STANDARD_MIN_DEVICES) * step_price
 
 
+def calculate_standard_upgrade_price(
+    current_device_limit: int,
+    target_device_limit: int,
+    days_left: int,
+) -> int:
+    """Calculate proportional mid-term Standard device upgrade cost in whole RUB."""
+    if target_device_limit <= current_device_limit:
+        raise ValueError("target_device_limit must be greater than current_device_limit")
+    base_limit = max(STANDARD_MIN_DEVICES, int(current_device_limit))
+    diff_30 = calculate_standard_price(target_device_limit, 30) - calculate_standard_price(
+        base_limit, 30
+    )
+    eff_days = max(1, int(days_left))
+    return max(1, math.ceil(eff_days * (diff_30 / 30.0)))
+
+
+def calculate_wi_tier_price(
+    device_limit: int,
+    base_price: Decimal | None = None,
+) -> Decimal:
+    """Calculate White Internet monthly renewal/subscription price based on device slots.
+
+    1 device  = base_price (50 GiB base)
+    2 devices = base_price + extra_price (100 GiB base)
+    3 devices = base_price + 2 * extra_price (150 GiB base)
+    """
+    limit = max(1, min(int(device_limit), WHITE_INTERNET_MAX_DEVICE_LIMIT))
+    base = base_price if base_price is not None else WHITE_INTERNET_BASE_PRICE_RUB
+    return base + Decimal(limit - 1) * WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB
+
+
+def calculate_wi_add_slot_quote(
+    expires_at: datetime | None,
+    now: datetime | None = None,
+) -> tuple[Decimal, int]:
+    """Calculate proportional mid-term WI device slot add-on (price_rub, gb_added).
+
+    Derived from WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB and WHITE_INTERNET_BASE_DURATION_DAYS:
+      price = max(1, ceil(days_left * extra_price / 30))
+      gb_added = max(1, round(days_left * 50 / 30))
+    """
+    full_gb = max(1, WHITE_INTERNET_BASE_TRAFFIC_BYTES // (1024**3))
+    if not expires_at:
+        return WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB, full_gb
+    ref_now = now or now_utc()
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    exp = (
+        expires_at
+        if expires_at.tzinfo is not None
+        else expires_at.replace(tzinfo=timezone.utc)
+    )
+    days_left = max(0.0, (exp - ref_now).total_seconds() / 86400.0)
+    period = float(WHITE_INTERNET_BASE_DURATION_DAYS)
+    extra_price = float(WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB)
+    price = max(1, math.ceil(days_left * extra_price / period))
+    gb_added = max(1, round(days_left * float(full_gb) / period))
+    return Decimal(price), int(gb_added)
+
+
 __all__ = [
     "calculate_standard_price",
+    "calculate_standard_upgrade_price",
+    "calculate_wi_tier_price",
+    "calculate_wi_add_slot_quote",
 ]

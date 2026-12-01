@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 
@@ -9,6 +10,7 @@ from decimal import Decimal
 class PaymentInvoice:
     payment_url: str
     external_id: str
+    expires_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,7 @@ class PaymentStatusResult:
     cancellation_reason: str | None = None
     is_temporary_error: bool = False
     is_partial_refund: bool = False
+    refunded_amount_rub: Decimal | None = None
 
 
 class PaymentCreationAmbiguousError(RuntimeError):

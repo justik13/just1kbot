@@ -1,4 +1,5 @@
 import { api } from "../api.js?v=2.8.0";
+import { openRefundDebitModal } from "./user_detail_history.js?v=2.8.0";
 import {
     formatAuditAction,
     formatAuditTarget,
@@ -506,6 +507,15 @@ function _renderFinanceRows(container, items, state, onReload = null) {
         if (item.paid_at) timeDetails.push(`Оплачен: ${formatDate(item.paid_at)}`);
         if (item.refunded_at) timeDetails.push(`Возврат: ${formatDate(item.refunded_at)}`);
 
+        const remCredit = Math.max(0, Number(item.remaining_credit_rub || 0));
+        const canRefundDebit =
+            item.service_type === "topup" &&
+            (item.status === "refunded" || item.status === "partially_refunded") &&
+            remCredit > 0;
+        const defaultRefundDebit = canRefundDebit
+            ? Math.min(remCredit, Math.max(1, Number(item.refunded_amount_rub || remCredit)))
+            : 0;
+
         row.innerHTML = `
             <div class="row" style="align-items:flex-start; flex-wrap:nowrap; gap:8px;">
                 <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; flex:1;">
@@ -554,6 +564,11 @@ function _renderFinanceRows(container, items, state, onReload = null) {
                             ? `<button type="button" class="btn btn-sm btn-secondary" data-ack-review="${escapeHtml(item.id)}">Проверено</button>`
                             : ""
                     }
+                    ${
+                        canRefundDebit
+                            ? `<button type="button" class="btn btn-sm btn-danger" data-refund-debit="${escapeHtml(item.id)}">Списать возврат (real)</button>`
+                            : ""
+                    }
                     ${_financeStatusChip(item.status)}
                 </div>
             </div>
@@ -582,6 +597,21 @@ function _renderFinanceRows(container, items, state, onReload = null) {
                     } catch (err) {
                         showToast(err.message || "Не удалось подтвердить проверку", "error");
                     }
+                });
+            });
+        }
+        const refundDebitBtn = row.querySelector("[data-refund-debit]");
+        if (refundDebitBtn) {
+            refundDebitBtn.addEventListener("click", () => {
+                openRefundDebitModal({
+                    userId: item.user_id,
+                    orderId: item.id,
+                    defaultAmount: defaultRefundDebit,
+                    maxAmount: remCredit,
+                    userLabel: uname,
+                    onSuccess: async () => {
+                        if (onReload) await onReload();
+                    },
                 });
             });
         }

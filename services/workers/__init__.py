@@ -109,7 +109,7 @@ WORKERS: tuple[WorkerDefinition, ...] = (
     WorkerDefinition("credit_notifications", _credit_notifications, False),
     WorkerDefinition("heartbeat", _heartbeat, False),
     WorkerDefinition("node_monitor", _node_monitor, False),
-    WorkerDefinition("white_internet_reconciliation", _white_internet_reconciliation, True),
+    WorkerDefinition("white_internet_reconciliation", _white_internet_reconciliation, False),
 )
 
 

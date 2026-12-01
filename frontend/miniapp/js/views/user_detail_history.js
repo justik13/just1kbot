@@ -1,3 +1,4 @@
+import { api } from "../api.js?v=2.8.0";
 import {
     ORDER_KIND_MAP,
     ORDER_STATUS_MAP,
@@ -7,7 +8,77 @@ import {
     formatOrderAmountLabel,
     formatOrderPaymentBreakdown,
 } from "../admin_labels.js?v=2.8.0";
-import { escapeHtml, formatDate } from "../ui.js?v=2.8.0";
+import { escapeHtml, formatDate, openModal, showToast, withButtonLoading } from "../ui.js?v=2.8.0";
+
+export function openRefundDebitModal({ userId, orderId, defaultAmount, maxAmount, userLabel = "", onSuccess = null }) {
+    const safeMax = Math.max(1, Math.floor(Number(maxAmount || 0)));
+    const safeDefault = Math.min(safeMax, Math.max(1, Math.floor(Number(defaultAmount || safeMax))));
+    const shortId = String(orderId || "").slice(0, 8);
+
+    const form = document.createElement("form");
+    form.className = "field";
+    form.style.gap = "12px";
+    form.innerHTML = `
+        <div class="muted" style="font-size:12px; line-height:1.45;">
+            Заказ <span class="mono">#${escapeHtml(shortId)}</span>${userLabel ? ` · ${escapeHtml(userLabel)}` : ""}.<br>
+            Доступно к списанию с основного баланса (real): <strong style="color:var(--text-primary);">${safeMax} ₽</strong>.
+            Если на счёте меньше средств, разница уйдёт в долг.
+        </div>
+        <div class="field">
+            <label for="refundDebitAmountInput">Сумма списания (от 1 до ${safeMax} ₽)</label>
+            <input id="refundDebitAmountInput" name="amount_rub" class="input tabular" type="number" min="1" max="${safeMax}" step="1" value="${safeDefault}" required>
+        </div>
+        <div class="field">
+            <label for="refundDebitNoteInput">Комментарий (необязательно)</label>
+            <input id="refundDebitNoteInput" name="note" class="input" type="text" maxlength="120" placeholder="Например: ручной возврат ЮKassa">
+        </div>
+        <button id="refundDebitSubmitBtn" type="submit" class="btn btn-danger-filled btn-lg">Списать ${safeDefault} ₽ (real)</button>
+    `;
+
+    const close = openModal("Списать возврат (real)", form);
+    const amtInput = form.querySelector("#refundDebitAmountInput");
+    const noteInput = form.querySelector("#refundDebitNoteInput");
+    const submitBtn = form.querySelector("#refundDebitSubmitBtn");
+
+    amtInput.addEventListener("input", () => {
+        amtInput.removeAttribute("aria-invalid");
+        const val = Number(amtInput.value);
+        if (Number.isInteger(val) && val >= 1 && val <= safeMax) {
+            submitBtn.textContent = `Списать ${val} ₽ (real)`;
+        }
+    });
+
+    form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const raw = amtInput.value.trim();
+        const amount = /^\d+$/.test(raw) ? Number(raw) : NaN;
+        if (!Number.isInteger(amount) || amount < 1 || amount > safeMax) {
+            amtInput.setAttribute("aria-invalid", "true");
+            amtInput.focus();
+            showToast(`Укажите целое число от 1 до ${safeMax} ₽`, "error");
+            return;
+        }
+        const note = noteInput.value.trim() || null;
+        try {
+            await withButtonLoading(submitBtn, "Списание…", async () => {
+                const payload = {
+                    action: "refund_debit",
+                    order_id: orderId,
+                    amount_rub: amount,
+                };
+                if (note) payload.note = note;
+                const res = await api.adjustUser(userId, payload);
+                showToast(res.message || `Списано ${amount} ₽ (real)`);
+                close();
+                if (typeof onSuccess === "function") {
+                    await onSuccess();
+                }
+            });
+        } catch (err) {
+            showToast(err.message || "Не удалось списать возврат", "error");
+        }
+    });
+}
 
 function _formatShortHwid(hwid) {
     const raw = String(hwid || "");
@@ -36,6 +107,15 @@ export function renderHistoryTabContent(tab, details) {
                               return `<span class="chip ${info.cls}">${escapeHtml(info.text)}</span>`;
                           })
                           .join("");
+                      const needsReview = flags.includes("requires_manual_review");
+                      const remCredit = Math.max(0, Number(o.remaining_credit_rub || 0));
+                      const isRefundedTopup =
+                          (o.kind === "topup" || o.service_type === "topup") &&
+                          (o.status === "refunded" || o.status === "partially_refunded") &&
+                          remCredit > 0;
+                      const defaultRefundDebit = isRefundedTopup
+                          ? Math.min(remCredit, Math.max(1, Number(o.refunded_amount_rub || remCredit)))
+                          : 0;
                       return `
                     <div class="item-row">
                         <div class="row">
@@ -60,6 +140,22 @@ export function renderHistoryTabContent(tab, details) {
                             }
                             ${flagsHtml}
                         </div>
+                        ${
+                            needsReview || isRefundedTopup
+                                ? `<div class="actions-row" style="margin-top:6px;">
+                                    ${
+                                        needsReview
+                                            ? `<button type="button" class="btn btn-sm btn-secondary" data-ack-review="${escapeHtml(o.id)}">Проверено</button>`
+                                            : ""
+                                    }
+                                    ${
+                                        isRefundedTopup
+                                            ? `<button type="button" class="btn btn-sm btn-danger" data-refund-debit="${escapeHtml(o.id)}" data-refund-max="${remCredit}" data-refund-default="${defaultRefundDebit}">Списать возврат (real)</button>`
+                                            : ""
+                                    }
+                                </div>`
+                                : ""
+                        }
                     </div>
                 `;
                   })

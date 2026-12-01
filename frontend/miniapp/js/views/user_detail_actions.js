@@ -1,5 +1,5 @@
 import { api } from "../api.js?v=2.8.0";
-import { renderHistoryTabContent } from "./user_detail_history.js?v=2.8.0";
+import { openRefundDebitModal, renderHistoryTabContent } from "./user_detail_history.js?v=2.8.0";
 import {
     copyText,
     showConfirmModal,
@@ -104,6 +104,25 @@ export function bindUserDetailActions({
     const stdDaysInput = stdForm.querySelector("input[name='days']");
     const stdLimitInput = stdForm.querySelector("input[name='device_limit']");
     const toggleStdEditBtn = root.querySelector("#toggleStdEditBtn");
+    const disableStdBtn = root.querySelector("#disableStdBtn");
+    if (disableStdBtn) {
+        disableStdBtn.addEventListener("click", () => {
+            showConfirmModal({
+                title: "Отключить подписку Стандарт?",
+                message: `Доступ по тарифу «Стандарт» для ${uname} будет отключён немедленно.`,
+                confirmText: "Отключить Стандарт",
+                cancelText: "Отмена",
+                isDestructive: true,
+                restoreFocusSelector: "#toggleStdEditBtn",
+                onConfirm: async () => {
+                    const res = await api.adjustUser(details.id, { action: "disable_standard" });
+                    showToast(res.message || "Подписка Стандарт отключена");
+                    await refreshAll();
+                    schedulePostModalFocus("#toggleStdEditBtn");
+                },
+            });
+        });
+    }
     stdDaysInput.addEventListener("input", () => stdDaysInput.removeAttribute("aria-invalid"));
     stdLimitInput.addEventListener("input", () => stdLimitInput.removeAttribute("aria-invalid"));
     toggleStdEditBtn.addEventListener("click", () => {
@@ -188,6 +207,25 @@ export function bindUserDetailActions({
     const wiLimitInput = wiForm.querySelector("input[name='device_limit']");
     const toggleWiEditBtn = root.querySelector("#toggleWiEditBtn");
     const toggleWiTrafficBtn = root.querySelector("#toggleWiTrafficBtn");
+    const disableWiBtn = root.querySelector("#disableWiBtn");
+    if (disableWiBtn) {
+        disableWiBtn.addEventListener("click", () => {
+            showConfirmModal({
+                title: "Отключить Белый интернет?",
+                message: `Подписка «Белый интернет» для ${uname} будет отключена немедленно.`,
+                confirmText: "Отключить БИ",
+                cancelText: "Отмена",
+                isDestructive: true,
+                restoreFocusSelector: "#toggleWiEditBtn",
+                onConfirm: async () => {
+                    const res = await api.adjustUser(details.id, { action: "disable_wi" });
+                    showToast(res.message || "Белый интернет отключён");
+                    await refreshAll();
+                    schedulePostModalFocus("#toggleWiEditBtn");
+                },
+            });
+        });
+    }
     wiDaysInput.addEventListener("input", () => wiDaysInput.removeAttribute("aria-invalid"));
     wiLimitInput.addEventListener("input", () => wiLimitInput.removeAttribute("aria-invalid"));
     toggleWiEditBtn.addEventListener("click", () => {
@@ -324,6 +362,18 @@ export function bindUserDetailActions({
             });
             return;
         }
+        if (payload.traffic_action === "deduct_extra_gb") {
+            showConfirmModal({
+                title: "Списать дополнительный трафик?",
+                message: `Списать ${payload.gb} ГБ дополнительного трафика «Белый интернет» у пользователя ${uname}?`,
+                confirmText: `Списать ${payload.gb} ГБ`,
+                cancelText: "Отмена",
+                isDestructive: true,
+                restoreFocusSelector: "#toggleWiTrafficBtn",
+                onConfirm: () => execute(true),
+            });
+            return;
+        }
 
         try {
             await execute(false);
@@ -414,6 +464,32 @@ export function bindUserDetailActions({
         const copyBtnEl = e.target.closest("[data-copy-val]");
         if (copyBtnEl && historyListEl.contains(copyBtnEl)) {
             copyText(copyBtnEl.dataset.copyVal, copyBtnEl.dataset.copyMsg || "Скопировано");
+            return;
+        }
+        const ackBtn = e.target.closest("[data-ack-review]");
+        if (ackBtn && historyListEl.contains(ackBtn)) {
+            const orderId = ackBtn.dataset.ackReview;
+            withButtonLoading(ackBtn, "...", async () => {
+                try {
+                    const res = await api.ackOrderReview(orderId);
+                    showToast(res.message || "Проверка подтверждена");
+                    await refreshAll();
+                } catch (err) {
+                    showToast(err.message || "Не удалось подтвердить проверку", "error");
+                }
+            });
+            return;
+        }
+        const refundDebitBtn = e.target.closest("[data-refund-debit]");
+        if (refundDebitBtn && historyListEl.contains(refundDebitBtn)) {
+            openRefundDebitModal({
+                userId: details.id,
+                orderId: refundDebitBtn.dataset.refundDebit,
+                defaultAmount: Number(refundDebitBtn.dataset.refundDefault || 0),
+                maxAmount: Number(refundDebitBtn.dataset.refundMax || 0),
+                userLabel: uname,
+                onSuccess: () => refreshAll(),
+            });
             return;
         }
         const finBtn = e.target.closest("#detOpenFinancesBtn");

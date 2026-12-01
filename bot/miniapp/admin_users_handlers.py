@@ -360,6 +360,12 @@ async def api_admin_user_details_handler(request: web.Request) -> web.Response:
                     {
                         "is_active": bool(vless_sub.is_active),
                         "auto_renew_enabled": bool(vless_sub.auto_renew_enabled),
+                        "pending_device_limit": getattr(vless_sub, "pending_device_limit", None),
+                        "pending_from": (
+                            vless_sub.pending_from.isoformat()
+                            if getattr(vless_sub, "pending_from", None)
+                            else None
+                        ),
                         "last_synced_at": vless_sub.last_synced_at.isoformat() if vless_sub.last_synced_at else None,
                     }
                     if vless_sub

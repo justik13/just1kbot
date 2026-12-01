@@ -26,24 +26,24 @@ def test_standard_tariff_calculation():
 
 
 def test_payment_split_card_threshold():
-    # When use_balance is False, full amount goes to card
+    # When use_balance is False, full amount goes to card (with min topup floor)
     res = _calc_payment_split(100, real_avail=50, bonus_avail=0, use_balance=False)
-    assert res == {"bonus_used": 0, "real_used": 0, "card_to_pay": 100}
+    assert res == {"bonus_used": 0, "real_used": 0, "card_to_pay": 100, "change_left": 0}
 
     # When full balance available, 0 card to pay
     res = _calc_payment_split(100, real_avail=100, bonus_avail=0, use_balance=True)
-    assert res == {"bonus_used": 0, "real_used": 100, "card_to_pay": 0}
+    assert res == {"bonus_used": 0, "real_used": 100, "card_to_pay": 0, "change_left": 0}
 
     # Bonus is used first
     res = _calc_payment_split(100, real_avail=50, bonus_avail=70, use_balance=True)
-    assert res == {"bonus_used": 70, "real_used": 30, "card_to_pay": 0}
+    assert res == {"bonus_used": 70, "real_used": 30, "card_to_pay": 0, "change_left": 0}
 
-    # Min card topup threshold enforcement:
-    # If remaining card_to_pay would be < MIN_TOPUP_RUB (20), clamp card_to_pay to 20
-    # and reduce wallet_used accordingly
+    # Min card topup threshold enforcement (topup + auto-purchase model):
+    # missing = 10 < MIN_TOPUP_RUB (20) -> card_to_pay = 20, change_left = 10 remains on balance
     res = _calc_payment_split(100, real_avail=90, bonus_avail=0, use_balance=True)
     assert res["card_to_pay"] == int(MIN_TOPUP_RUB)
-    assert res["real_used"] == 80
+    assert res["real_used"] == 90
+    assert res["change_left"] == int(MIN_TOPUP_RUB) - 10
 
 
 @pytest.mark.asyncio

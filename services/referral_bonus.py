@@ -158,10 +158,6 @@ async def _has_other_qualifying_topup(
         Order.status == "paid",
         Order.amount_rub >= REFERRAL_ACTIVE_MIN_TOPUP_RUB,
         or_(
-            Order.metadata_.is_(None),
-            Order.metadata_["settlement_held"].astext.is_distinct_from("true"),
-        ),
-        or_(
             Order.service_type == "topup",
             Order.payment_method != "wallet",
         ),

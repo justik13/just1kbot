@@ -9,7 +9,7 @@ import logging
 import secrets
 import urllib.parse
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -22,9 +22,7 @@ from config.constants import (
     CANONICAL_XHTTP_TURBOFLARE_PROFILE,
     DEFAULT_WHITE_INTERNET_PATH,
     WHITE_INTERNET_BASE_DURATION_DAYS,
-    WHITE_INTERNET_BASE_PRICE_RUB,
     WHITE_INTERNET_BASE_TRAFFIC_BYTES,
-    WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB,
     WHITE_INTERNET_MAX_DEVICE_LIMIT,
     WHITE_INTERNET_MAX_EXPIRY_DAYS,
     WHITE_INTERNET_MAX_QUOTA_BYTES,
@@ -36,6 +34,10 @@ from config.constants import (
 from config.enums import (
     WhiteInternetProvisioningStatus,
     WhiteInternetStatus,
+)
+from config.tariffs import (
+    calculate_wi_add_slot_quote,
+    calculate_wi_tier_price,
 )
 from database.models import Server, WhiteInternetSubscription
 from database.repositories import servers_repo, white_internet_repo
@@ -53,15 +55,8 @@ _effective_device_limit = white_internet_repo._effective_device_limit
 
 
 def get_white_internet_tier_price(device_limit: int, base_price: Decimal | None = None) -> Decimal:
-    """Calculate White Internet monthly renewal/subscription price based on device slots.
-
-    1 device  = base_price (50 GiB base)
-    2 devices = base_price + 200 RUB (100 GiB base)
-    3 devices = base_price + 400 RUB (150 GiB base)
-    """
-    limit = max(1, min(int(device_limit), WHITE_INTERNET_MAX_DEVICE_LIMIT))
-    base = base_price if base_price is not None else WHITE_INTERNET_BASE_PRICE_RUB
-    return base + Decimal(limit - 1) * WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB
+    """Calculate White Internet monthly renewal/subscription price based on device slots."""
+    return calculate_wi_tier_price(device_limit, base_price=base_price)
 
 
 async def _deprovision_old_node_safe(
@@ -143,18 +138,8 @@ class WhiteInternetService:
     def calculate_wi_add_slot_quote(
         expires_at: datetime | None, now: datetime | None = None
     ) -> tuple[Decimal, int]:
-        """Calculate mid-term device slot add-on (price_rub, gb_added)."""
-        if not expires_at:
-            return WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB, 50
-        now = now or now_utc()
-        if now.tzinfo is None:
-            now = now.replace(tzinfo=timezone.utc)
-        exp = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=timezone.utc)
-        days_left = max(0.0, (exp - now).total_seconds() / 86400.0)
-        gb_added = max(0, round(50 * days_left / 30.0))
-        if days_left > 0 and gb_added == 0:
-            gb_added = 1
-        return Decimal(50 + gb_added * 4), gb_added
+        """Calculate proportional mid-term device slot add-on (price_rub, gb_added)."""
+        return calculate_wi_add_slot_quote(expires_at, now=now)
 
     @classmethod
     async def purchase_subscription(
@@ -316,9 +301,14 @@ class WhiteInternetService:
         ):
             return False, texts.WL_RENEWAL_HORIZON_EXCEEDED, None
 
+        is_early_renewal = bool(
+            sub.expires_at is not None
+            and sub.expires_at > now
+            and sub.status != WhiteInternetStatus.EXPIRED
+        )
         if target_device_limit is not None:
             sub_device_limit = max(1, min(WHITE_INTERNET_MAX_DEVICE_LIMIT, int(target_device_limit)))
-        elif sub.pending_device_limit is not None:
+        elif (not is_early_renewal) and sub.pending_device_limit is not None:
             sub_device_limit = sub.pending_device_limit
         else:
             sub_device_limit = max(1, getattr(sub, "device_limit", 1) or 1)
@@ -437,11 +427,11 @@ class WhiteInternetService:
 
         pack_bytes = pack_gb * 1024 * 1024 * 1024
         effective_devices = _effective_device_limit(sub)
-        max_extra_allowed = effective_devices * WHITE_INTERNET_MAX_QUOTA_BYTES
-        if (sub.extra_traffic_bytes or 0) + pack_bytes > max_extra_allowed:
-            current_available = await white_internet_repo.get_available_quota_bytes(
-                session, sub.id, now
-            )
+        max_quota_allowed = effective_devices * WHITE_INTERNET_MAX_QUOTA_BYTES
+        current_available = await white_internet_repo.get_available_quota_bytes(
+            session, sub.id, now
+        )
+        if current_available + pack_bytes > max_quota_allowed:
             return (
                 False,
                 texts.WL_CAP_EXCEEDED.format(gb=pack_gb, available=current_available // (1024**3)),
