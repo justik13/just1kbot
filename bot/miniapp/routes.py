@@ -55,6 +55,7 @@ from bot.miniapp.handlers_user import (
     api_user_devices_reset_handler,
     api_user_order_check_handler,
     api_user_standard_checkout_handler,
+    api_user_standard_downgrade_cancel_handler,
     api_user_standard_downgrade_handler,
     api_user_standard_quote_handler,
     api_user_topup_handler,
@@ -252,6 +253,7 @@ def setup_miniapp_routes(app: web.Application) -> None:
     app.router.add_post("/api/app/user/standard/quote", api_user_standard_quote_handler)
     app.router.add_post("/api/app/user/standard/checkout", api_user_standard_checkout_handler)
     app.router.add_post("/api/app/user/standard/downgrade", api_user_standard_downgrade_handler)
+    app.router.add_delete("/api/app/user/standard/downgrade", api_user_standard_downgrade_cancel_handler)
     app.router.add_post("/api/app/user/wi/checkout", api_user_wi_checkout_handler)
     app.router.add_post("/api/app/user/wi/downgrade", api_user_wi_downgrade_handler)
     app.router.add_delete("/api/app/user/wi/downgrade", api_user_wi_downgrade_cancel_handler)

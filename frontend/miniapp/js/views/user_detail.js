@@ -213,8 +213,9 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
     );
     const stdExpired = Boolean(details.standard_end && stdEndTs <= nowMs && !stdInGrace);
     const stdSummary = details.standard_end
-        ? `До ${formatDate(details.standard_end)} · ${stdLimit} устр.${stdInfo ? ` · автопродл.: ${stdInfo.auto_renew_enabled ? "вкл" : "выкл"}` : ""}`
+        ? `До ${formatDate(details.standard_end)} · ${stdLimit} устр.${stdInfo && stdInfo.pending_device_limit ? ` (со след. периода: ${stdInfo.pending_device_limit})` : ""}${stdInfo ? ` · автопродл.: ${stdInfo.auto_renew_enabled ? "вкл" : "выкл"}` : ""}`
         : "Не подключён";
+    const canDisableStd = Boolean(details.standard_end && !stdExpired && (!stdInfo || stdInfo.is_active !== false));
 
     const wiStatusMap = {
         pending: "Настраивается",
@@ -231,6 +232,7 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
         ? (wiStatusMap[wiStatusKey] || (wiIsExpiredByDate ? "Истёк" : (wi.status ? String(wi.status) : "")))
         : "";
     const wiEffectiveStatus = wiStatusKey === "active" && wiIsExpiredByDate ? "Истёк" : wiStatusLabel;
+    const canDisableWi = Boolean(wi && !["disabled", "expired", "revoked"].includes(wiStatusKey) && !wiIsExpiredByDate);
     const wiSummary = wi && wi.expires_at
         ? `${wiEffectiveStatus ? `${wiEffectiveStatus} · ` : ""}До ${formatDate(wi.expires_at)} · ${wiUsedGb} / ${wiTotalGb} ГБ · ${wiLimit} сл.`
         : (wi && wiEffectiveStatus ? `${wiEffectiveStatus} · ${wiUsedGb} / ${wiTotalGb} ГБ · ${wiLimit} сл.` : "Не подключён");
@@ -304,7 +306,10 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
                         <div class="muted" style="font-size:12px;">${escapeHtml(stdSummary)}</div>
                         <div class="meta-text tabular" style="margin-top:2px;">Трафик: ${formatBytesGb(details.monthly_vless_bytes)} ГБ за мес · ${formatBytesGb(details.total_traffic_bytes)} ГБ всего</div>
                     </div>
-                    <button id="toggleStdEditBtn" type="button" class="btn btn-sm" aria-expanded="false" aria-controls="stdEditForm">Изменить</button>
+                    <div class="btn-group">
+                        <button id="toggleStdEditBtn" type="button" class="btn btn-sm" aria-expanded="false" aria-controls="stdEditForm">Изменить</button>
+                        ${canDisableStd ? `<button id="disableStdBtn" type="button" class="btn btn-sm btn-danger">Отключить</button>` : ""}
+                    </div>
                 </div>
                 <form id="stdEditForm" class="field" style="gap:8px; margin-top:4px;" hidden>
                     <div class="grid-2">
@@ -344,6 +349,7 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
                     <div class="btn-group">
                         <button id="toggleWiEditBtn" type="button" class="btn btn-sm" aria-expanded="false" aria-controls="wiEditForm">Срок</button>
                         <button id="toggleWiTrafficBtn" type="button" class="btn btn-sm" aria-expanded="false" aria-controls="wiTrafficForm">Трафик</button>
+                        ${canDisableWi ? `<button id="disableWiBtn" type="button" class="btn btn-sm btn-danger">Отключить</button>` : ""}
                     </div>
                 </div>
                 ${_renderWiDiagnosticsHtml(wi)}
@@ -380,6 +386,7 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
                         <label for="wiTrafficActionSelect">Операция с трафиком</label>
                         <select id="wiTrafficActionSelect" name="traffic_action" class="select">
                             <option value="add_gb">Добавить дополнительный трафик (+ГБ)</option>
+                            <option value="deduct_extra_gb">Списать доп. трафик (−ГБ)</option>
                             <option value="reset_used">Сбросить использованный трафик</option>
                             <option value="set_base_gb">Установить базовую квоту (ГБ)</option>
                         </select>

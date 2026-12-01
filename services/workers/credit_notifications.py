@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+import html
 import logging
 import time
 from decimal import Decimal, InvalidOperation
@@ -163,9 +164,30 @@ def _format_credit_push_text(
     amount_rub: int | Decimal,
     real_available: int,
     bonus_available: int,
+    auto_purchase_status: str | None = None,
+    auto_purchase_error: str | None = None,
 ) -> str:
     """Build push notification text for a credited topup or tariff order."""
     if service_type == "topup":
+        if auto_purchase_status in ("insufficient_balance", "failed"):
+            err_line = (
+                f"\nПричина: {html.escape(str(auto_purchase_error))}"
+                if auto_purchase_error
+                else ""
+            )
+            bonus_line = (
+                f"\nБонусы: <b>{bonus_available} ₽</b>"
+                if bonus_available > 0
+                else ""
+            )
+            return (
+                f"✅ Баланс пополнен на <b>{int(amount_rub)} ₽</b>.\n\n"
+                f"Деньги на счёте, но тариф не активировался автоматически.{err_line}\n\n"
+                + texts.BALANCE_BALANCE.format(
+                    int_snapshot_real_available=real_available
+                )
+                + bonus_line
+            )
         return (
             f"{texts.TOPUP_CREDITED_NOTICE}\n\n"
             + texts.BALANCE_BALANCE.format(
@@ -221,23 +243,45 @@ async def notify_order_credited(
             return False
         balance = await get_account_balance(session, user_id=user.id)
         meta = order.metadata_ or {}
-        effective_service = "topup" if meta.get("mixed_fallback_credited") else order.service_type
-        text = _format_credit_push_text(
-            effective_service,
-            device_limit=order.device_limit,
-            is_tariff_change=bool(meta.get("is_tariff_change")),
-            operation_kind=meta.get("operation"),
-            traffic_bytes=order.traffic_bytes or 0,
-            duration_days=order.duration_days or 0,
-            amount_rub=order.amount_rub or 0,
-            real_available=int(balance.real_available),
-            bonus_available=int(balance.bonus_available),
-        )
+        ap_status = meta.get("auto_purchase_status")
+        ap_summary = meta.get("auto_purchase_summary") if isinstance(meta.get("auto_purchase_summary"), dict) else None
+        if order.service_type == "topup" and ap_status == "completed" and ap_summary:
+            raw_charged = ap_summary.get("charged_rub")
+            text = _format_credit_push_text(
+                str(ap_summary.get("service_type") or "standard"),
+                device_limit=ap_summary.get("device_limit"),
+                is_tariff_change=False,
+                operation_kind=ap_summary.get("operation"),
+                traffic_bytes=int(ap_summary.get("traffic_bytes") or 0),
+                duration_days=int(ap_summary.get("duration_days") or 0),
+                amount_rub=raw_charged if raw_charged is not None else (order.amount_rub or 0),
+                real_available=int(balance.real_available),
+                bonus_available=int(balance.bonus_available),
+            )
+        else:
+            text = _format_credit_push_text(
+                order.service_type,
+                device_limit=order.device_limit,
+                is_tariff_change=bool(meta.get("is_tariff_change")),
+                operation_kind=meta.get("operation"),
+                traffic_bytes=order.traffic_bytes or 0,
+                duration_days=order.duration_days or 0,
+                amount_rub=order.amount_rub or 0,
+                real_available=int(balance.real_available),
+                bonus_available=int(balance.bonus_available),
+                auto_purchase_status=str(ap_status) if ap_status else None,
+                auto_purchase_error=(
+                    str(meta.get("auto_purchase_error"))
+                    if meta.get("auto_purchase_error")
+                    else None
+                ),
+            )
+        is_ap_error = order.service_type == "topup" and ap_status in ("insufficient_balance", "failed")
         sent_id = await safe_send_message(
             bot,
             user.telegram_id,
             text,
-            message_effect_id=EFFECT_CONFETTI,
+            message_effect_id=None if is_ap_error else EFFECT_CONFETTI,
         )
         return sent_id is not None
     except Exception as exc:
@@ -276,12 +320,18 @@ async def _send_late_push(
             amount_rub=fields["amount_rub"],
             real_available=real_available,
             bonus_available=bonus_available,
+            auto_purchase_status=fields.get("auto_purchase_status"),
+            auto_purchase_error=fields.get("auto_purchase_error"),
+        )
+        is_ap_error = service_type == "topup" and fields.get("auto_purchase_status") in (
+            "insufficient_balance",
+            "failed",
         )
         sent_id = await safe_send_message(
             bot,
             telegram_id,
             text,
-            message_effect_id=EFFECT_CONFETTI,
+            message_effect_id=None if is_ap_error else EFFECT_CONFETTI,
             raise_forbidden=True,
         )
         return sent_id is not None
@@ -452,30 +502,49 @@ async def _snapshot(order_id) -> dict | None:
                             session, user_id=user.id
                         )
                         owner_meta = order.metadata_ or {}
-                        effective_service = (
-                            "topup" if owner_meta.get("mixed_fallback_credited") else order.service_type
+                        ap_status = owner_meta.get("auto_purchase_status")
+                        ap_summary = (
+                            owner_meta.get("auto_purchase_summary")
+                            if isinstance(owner_meta.get("auto_purchase_summary"), dict)
+                            else None
                         )
+                        if order.service_type == "topup" and ap_status == "completed" and ap_summary:
+                            effective_service = str(ap_summary.get("service_type") or "standard")
+                            raw_charged = ap_summary.get("charged_rub")
+                            fields_dict = {
+                                "id": order.id,
+                                "amount_rub": raw_charged if raw_charged is not None else (order.amount_rub or 0),
+                                "duration_days": int(ap_summary.get("duration_days") or 0),
+                                "device_limit": ap_summary.get("device_limit"),
+                                "traffic_bytes": int(ap_summary.get("traffic_bytes") or 0),
+                                "context": owner_meta.get("context"),
+                                "operation": ap_summary.get("operation"),
+                                "is_tariff_change": False,
+                                "auto_purchase_status": "completed",
+                                "auto_purchase_error": None,
+                            }
+                        else:
+                            effective_service = order.service_type
+                            fields_dict = {
+                                "id": order.id,
+                                "amount_rub": order.amount_rub or 0,
+                                "duration_days": int(order.duration_days or 0),
+                                "device_limit": order.device_limit,
+                                "traffic_bytes": order.traffic_bytes or 0,
+                                "context": owner_meta.get("context"),
+                                "operation": owner_meta.get("operation"),
+                                "is_tariff_change": bool(owner_meta.get("is_tariff_change")),
+                                "auto_purchase_status": str(ap_status) if ap_status else None,
+                                "auto_purchase_error": (
+                                    str(owner_meta.get("auto_purchase_error"))
+                                    if owner_meta.get("auto_purchase_error")
+                                    else None
+                                ),
+                            }
                         owner = {
                             "kind": "send",
                             "service_type": effective_service,
-                            "fields": {
-                                "id": order.id,
-                                "amount_rub": order.amount_rub,
-                                "duration_days": order.duration_days,
-                                "device_limit": order.device_limit,
-                                "traffic_bytes": order.traffic_bytes or 0,
-                                "context": (order.metadata_ or {}).get(
-                                    "context"
-                                ),
-                                "operation": (order.metadata_ or {}).get(
-                                    "operation"
-                                ),
-                                "is_tariff_change": bool(
-                                    (order.metadata_ or {}).get(
-                                        "is_tariff_change"
-                                    )
-                                ),
-                            },
+                            "fields": fields_dict,
                             "telegram_id": user.telegram_id,
                             "real_available": int(balance.real_available),
                             "bonus_available": int(balance.bonus_available),

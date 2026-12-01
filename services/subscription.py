@@ -19,6 +19,7 @@ from database.repositories.users_repo import (
     get_user_by_telegram_id_any,
 )
 from utils.datetime_helpers import (
+    is_permanent_subscription,
     is_vpn_access_expired,
     now_utc,
 )
@@ -281,7 +282,7 @@ class SubscriptionService:
                         select(func.count(Order.id)).where(
                             Order.user_id == user.id,
                             or_(
-                                Order.status.in_(["paid", "refunded"]),
+                                Order.status.in_(["paid", "refunded", "partially_refunded"]),
                                 Order.paid_at.is_not(None),
                             ),
                             or_(
@@ -473,6 +474,12 @@ class SubscriptionService:
         )
         if new_device_limit is not None:
             vless_sub.device_limit = new_device_limit
+            await vless_subscription_repo.clear_active_pending_revocations(session, vless_sub)
+        if new_device_limit is not None or is_permanent_subscription(new_end):
+            vless_sub.pending_device_limit = None
+            vless_sub.pending_from = None
+        elif vless_sub.pending_device_limit is not None and vless_sub.expires_at is not None:
+            vless_sub.pending_from = vless_sub.expires_at
 
         await session.flush()
 
@@ -535,16 +542,27 @@ class SubscriptionService:
 
         if expired_now:
             vless_sub.is_active = False
+            vless_sub.auto_renew_enabled = False
+            vless_sub.pending_device_limit = None
+            vless_sub.pending_from = None
+            vless_sub.notified_3d = True
+            vless_sub.notified_1d = True
+            vless_sub.notified_2h = True
+            vless_sub.notified_expired = True
             vless_sub.version = (getattr(vless_sub, "version", 1) or 1) + 1
             await session.flush()
             VlessSubscriptionService.ensure_synced_background(
                 user.id, is_active=False, session=session
             )
         elif limit_changed:
+            vless_sub.pending_device_limit = None
+            vless_sub.pending_from = None
             vless_sub.version = (getattr(vless_sub, "version", 1) or 1) + 1
             await session.flush()
             VlessSubscriptionService.ensure_synced_background(user.id, session=session)
         else:
+            if vless_sub.pending_device_limit is not None:
+                vless_sub.pending_from = vless_sub.expires_at
             await session.flush()
 
         return {

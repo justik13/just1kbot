@@ -39,8 +39,9 @@ from config.constants import (
     WHITE_INTERNET_MAX_DEVICE_LIMIT,
     WHITE_INTERNET_TOPUP_PACKS,
 )
-from config.enums import OrderStatus, WhiteInternetProvisioningStatus, WhiteInternetStatus
+from config.enums import WhiteInternetProvisioningStatus, WhiteInternetStatus
 from config.settings import get_settings
+from config.tariffs import calculate_standard_price, calculate_wi_tier_price
 from database.connection import session_scope
 from database.models import Order, User
 from database.repositories import (
@@ -148,21 +149,35 @@ def _build_backup_sub_url(token: str) -> str | None:
 
 
 def _calc_payment_split(amount_rub: int, real_avail: int, bonus_avail: int, use_balance: bool) -> dict[str, int]:
-    if not use_balance or amount_rub <= 0:
-        return {"bonus_used": 0, "real_used": 0, "card_to_pay": max(0, amount_rub)}
     min_card = int(MIN_TOPUP_RUB)
+    if amount_rub <= 0:
+        return {"bonus_used": 0, "real_used": 0, "card_to_pay": 0, "change_left": 0}
+    if not use_balance:
+        card_to_pay = max(min_card, amount_rub)
+        return {
+            "bonus_used": 0,
+            "real_used": 0,
+            "card_to_pay": card_to_pay,
+            "change_left": max(0, card_to_pay - amount_rub),
+        }
     total_avail = max(0, bonus_avail) + max(0, real_avail)
+    missing = max(0, amount_rub - total_avail)
     total_wallet_used = min(amount_rub, total_avail)
-    card_to_pay = max(0, amount_rub - total_wallet_used)
-    if total_wallet_used > 0 and 0 < card_to_pay < min_card and amount_rub >= min_card:
-        total_wallet_used = amount_rub - min_card
-        card_to_pay = min_card
     bonus_used = min(total_wallet_used, max(0, bonus_avail))
     real_used = max(0, total_wallet_used - bonus_used)
+    if missing == 0:
+        return {
+            "bonus_used": bonus_used,
+            "real_used": real_used,
+            "card_to_pay": 0,
+            "change_left": 0,
+        }
+    card_to_pay = max(min_card, missing)
     return {
         "bonus_used": bonus_used,
         "real_used": real_used,
         "card_to_pay": card_to_pay,
+        "change_left": max(0, card_to_pay - missing),
     }
 
 
@@ -355,9 +370,34 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
         referrals["welcome_discount_eligible"] = bool(welcome_discount_eligible)
         history_rows = await get_account_history(session, user_id=user.id, limit=30)
 
-        cooldown_until = getattr(vless_sub, "downgrade_cooldown_until", None) if vless_sub else None
+        std_pending_limit = getattr(vless_sub, "pending_device_limit", None) if vless_sub else None
+        std_pending_from = getattr(vless_sub, "pending_from", None) if vless_sub else None
+        eff_std_renew_limit = max(2, min(10, int(std_pending_limit or std_limit or 2)))
+        std_autorenew_price = calculate_standard_price(eff_std_renew_limit, 30)
+
         pending_limit = wi_sub.pending_device_limit if wi_sub else None
         pending_from = wi_sub.pending_from if wi_sub else None
+        eff_wi_renew_limit = max(
+            1,
+            min(
+                WHITE_INTERNET_MAX_DEVICE_LIMIT,
+                int(pending_limit or (wi_sub.device_limit if wi_sub else 1) or 1),
+            ),
+        )
+        wi_autorenew_price = int(calculate_wi_tier_price(eff_wi_renew_limit))
+        wi_available_bytes = (
+            max(
+                0,
+                int(wi_sub.traffic_limit_bytes or 0)
+                - max(
+                    0,
+                    int(wi_sub.traffic_used_bytes or 0)
+                    - int(getattr(wi_sub, "traffic_overage_bytes", 0) or 0),
+                ),
+            )
+            if wi_sub
+            else 0
+        )
         raw_support = (get_settings().SUPPORT_USERNAME or "").strip()
         if raw_support.startswith(("https://", "http://")):
             support_url = raw_support
@@ -389,6 +429,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                 for days, (base, step) in sorted(STANDARD_PLANS.items())
             },
             "financial_hold": bool(getattr(user, "financial_hold", False)),
+            "topup_blocked": bool(getattr(user, "topup_blocked", False)),
             "payments_maintenance": payments_maintenance,
             "support": {
                 "support_url": support_url,
@@ -400,6 +441,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                 "real": int(bal.real_available),
                 "bonus": int(bal.bonus_available),
                 "total": int(bal.available),
+                "debt": int(bal.debt),
             },
             "subscription_url": _build_sub_url(effective_sub_token),
             "subscription_backup_url": _build_backup_sub_url(effective_sub_token),
@@ -414,7 +456,9 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                 "expires_at": vless_sub.expires_at.isoformat() if vless_sub and vless_sub.expires_at else None,
                 "device_limit": int(std_limit),
                 "auto_renew_enabled": bool(getattr(vless_sub, "auto_renew_enabled", False)) if vless_sub else False,
-                "downgrade_cooldown_until": cooldown_until.isoformat() if cooldown_until else None,
+                "pending_device_limit": std_pending_limit,
+                "pending_from": std_pending_from.isoformat() if std_pending_from else None,
+                "autorenew_price_rub": std_autorenew_price,
             },
             "wi": {
                 "active": wi_active,
@@ -424,11 +468,13 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                 "device_limit": int(wi_sub.device_limit or 0) if wi_sub else 0,
                 "traffic_used_bytes": int(wi_sub.traffic_used_bytes or 0) if wi_sub else 0,
                 "traffic_limit_bytes": int(wi_sub.traffic_limit_bytes or 0) if wi_sub else 0,
+                "available_traffic_bytes": wi_available_bytes,
                 "auto_renew_enabled": bool(getattr(wi_sub, "auto_renew_enabled", False)) if wi_sub else False,
                 "pending_device_limit": pending_limit,
                 "pending_from": pending_from.isoformat() if pending_from else None,
                 "add_slot_price_rub": add_slot_price,
                 "add_slot_gb": add_slot_gb,
+                "autorenew_price_rub": wi_autorenew_price,
             },
             "pricing": {
                 "min_topup_rub": int(MIN_TOPUP_RUB),
@@ -481,9 +527,9 @@ async def api_user_standard_quote_handler(request: web.Request) -> web.Response:
 def _safe_user_error_response(exc: Exception, *, default_msg: str = "Не удалось выполнить операцию") -> web.Response:
     """Return user-safe error JSON without leaking internal DB/network exception details."""
     safe_types = (
-        order_service.InsufficientBalanceError,
         order_service.AccountDebtBlockedError,
         order_service.FinancialHoldBlockedError,
+        order_service.PaymentRetryRequiredError,
     )
     is_safe = type(exc) is ValueError or isinstance(exc, safe_types)
     msg = str(exc) if is_safe else default_msg
@@ -520,7 +566,7 @@ async def api_user_standard_checkout_handler(request: web.Request) -> web.Respon
                 return web.json_response(
                     {
                         "ok": False,
-                        "error": "Платежный шлюз долго отвечает. Если средства списались, заказ зачислится автоматически.",
+                        "error": "Платёжный шлюз долго отвечает. Если деньги списались, они зачислятся на баланс автоматически.",
                     },
                     status=503,
                 )
@@ -534,7 +580,7 @@ async def api_user_standard_checkout_handler(request: web.Request) -> web.Respon
 
 
 async def api_user_standard_downgrade_handler(request: web.Request) -> web.Response:
-    """Downgrade Standard device limit (subject to 7-day cooldown)."""
+    """Schedule deferred Standard device-limit downgrade at period end."""
     ctx, err_resp = require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
@@ -546,7 +592,7 @@ async def api_user_standard_downgrade_handler(request: web.Request) -> web.Respo
     try:
         async with session_scope() as session:
             user = await _ensure_user(session, ctx)
-            res = await OrderService.downgrade_standard_devices(
+            res = await OrderService.schedule_standard_downgrade(
                 session, user.id, payload.target_device_limit
             )
             return web.json_response({"ok": True, **res})
@@ -555,6 +601,22 @@ async def api_user_standard_downgrade_handler(request: web.Request) -> web.Respo
         return web.json_response({"ok": False, "error": str(exc)}, status=503)
     except Exception as exc:
         logger.warning("Standard downgrade error for %s: %s", ctx.telegram_id, exc)
+        return _safe_user_error_response(exc)
+
+
+async def api_user_standard_downgrade_cancel_handler(request: web.Request) -> web.Response:
+    """Cancel scheduled deferred Standard device-limit downgrade."""
+    ctx, err_resp = require_authenticated_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    try:
+        async with session_scope() as session:
+            user = await _ensure_user(session, ctx)
+            res = await OrderService.cancel_standard_downgrade(session, user.id)
+            return web.json_response({"ok": True, **res})
+    except Exception as exc:
+        logger.warning("Standard downgrade cancel error for %s: %s", ctx.telegram_id, exc)
         return _safe_user_error_response(exc)
 
 
@@ -594,7 +656,7 @@ async def api_user_wi_checkout_handler(request: web.Request) -> web.Response:
                 return web.json_response(
                     {
                         "ok": False,
-                        "error": "Платежный шлюз долго отвечает. Если средства списались, заказ зачислится автоматически.",
+                        "error": "Платёжный шлюз долго отвечает. Если деньги списались, они зачислятся на баланс автоматически.",
                     },
                     status=503,
                 )
@@ -669,7 +731,7 @@ async def api_user_topup_handler(request: web.Request) -> web.Response:
                 return web.json_response(
                     {
                         "ok": False,
-                        "error": "Платежный шлюз долго отвечает. Если средства списались, пополнение зачислится автоматически.",
+                        "error": "Платёжный шлюз долго отвечает. Если деньги списались, они зачислятся на баланс автоматически.",
                     },
                     status=503,
                 )
@@ -680,6 +742,20 @@ async def api_user_topup_handler(request: web.Request) -> web.Response:
     except Exception as exc:
         logger.warning("Topup error for %s: %s", ctx.telegram_id, exc)
         return _safe_user_error_response(exc)
+
+
+def _serialize_order_check_response(order: Order) -> dict[str, Any]:
+    meta = order.metadata_ if isinstance(order.metadata_, dict) else {}
+    return {
+        "ok": True,
+        "order_id": str(order.id),
+        "status": order.status,
+        "service_type": order.service_type,
+        "amount_rub": int(order.amount_rub or 0),
+        "auto_purchase_status": meta.get("auto_purchase_status"),
+        "auto_purchase_error": meta.get("auto_purchase_error"),
+        "purchase_order_id": meta.get("purchase_order_id"),
+    }
 
 
 async def api_user_order_check_handler(request: web.Request) -> web.Response:
@@ -709,16 +785,12 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
         if order is None:
             return web.json_response({"ok": False, "error": "Заказ не найден"}, status=404)
         if on_cooldown or order.status != "pending" or not order.external_id:
-            return web.json_response({
-                "ok": True,
-                "order_id": str(order.id),
-                "status": order.status,
-                "service_type": order.service_type,
-            })
+            return web.json_response(_serialize_order_check_response(order))
         user_id = user.id
         external_id = order.external_id
         payment_method = order.payment_method
         service_type = order.service_type
+        order_amount_rub = int(order.amount_rub or 0)
 
     try:
         gateway = get_payment_gateway(payment_method)
@@ -730,16 +802,21 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
             "order_id": str(order_uuid),
             "status": "pending",
             "service_type": service_type,
+            "amount_rub": order_amount_rub,
+            "auto_purchase_status": None,
+            "auto_purchase_error": None,
+            "purchase_order_id": None,
         })
 
     is_refunded = bool(getattr(status_res, "is_refunded", False))
     is_partial_refund = bool(getattr(status_res, "is_partial_refund", False))
+    refunded_amt = getattr(status_res, "refunded_amount_rub", None)
     mismatch_reason = getattr(status_res, "mismatch_reason", None)
+    any_refund = is_refunded or is_partial_refund
     if not (
         status_res.is_paid
         or status_res.is_canceled
-        or is_refunded
-        or is_partial_refund
+        or any_refund
         or mismatch_reason
     ):
         return web.json_response({
@@ -747,10 +824,18 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
             "order_id": str(order_uuid),
             "status": "pending",
             "service_type": service_type,
+            "amount_rub": order_amount_rub,
+            "auto_purchase_status": None,
+            "auto_purchase_error": None,
+            "purchase_order_id": None,
         })
 
     admin_alert_info = None
+    refund_alert_info = None
+    notify_order_info: tuple[uuid.UUID, int] | None = None
     try:
+        from bot.handlers.webhook import _build_refund_alert_info_from_order
+
         async with session_scope() as session:
             await order_service.acquire_user_account_lock(session, user_id)
             await session.scalar(
@@ -763,22 +848,41 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
             )
             if locked is None:
                 return web.json_response({"ok": False, "error": "Заказ не найден"}, status=404)
+            target_order = locked
             if locked.status == "pending":
-                if status_res.is_paid:
+                if any_refund:
+                    updated_ord, should_alert = await order_service.OrderService.record_gateway_refund(
+                        session,
+                        locked,
+                        refunded_amount_rub=refunded_amt or locked.amount_rub,
+                        is_partial=is_partial_refund,
+                        cumulative_absolute=True,
+                        source="miniapp_order_check",
+                    )
+                    target_order = updated_ord
+                    if should_alert:
+                        refund_alert_info = _build_refund_alert_info_from_order(
+                            updated_ord, fallback_payment_id=external_id
+                        )
+                elif status_res.is_paid:
                     paid = await order_service.OrderService.mark_order_paid(
                         session,
                         locked.id,
                         external_id=external_id,
                         paid_amount_rub=status_res.amount_rub,
                     )
-                    admin_alert_info = order_service.extract_manual_review_alert(paid or locked)
+                    target_order = paid or locked
+                    if target_order.status == "paid" and getattr(target_order, "_newly_paid", False):
+                        from services.order_notifications import mark_notify_pending
+
+                        mark_notify_pending(target_order)
+                        notify_order_info = (target_order.id, target_order.user_id)
+                        await session.flush()
+                    admin_alert_info = order_service.extract_manual_review_alert(target_order)
                     if admin_alert_info is not None:
                         await session.flush()
-                    final_status = paid.status if paid else locked.status
-                elif is_partial_refund or mismatch_reason:
-                    reason_text = str(
-                        mismatch_reason or "Partial refund detected during status check"
-                    )
+                elif mismatch_reason:
+                    reason_text = str(mismatch_reason)
                     order_meta = dict(locked.metadata_ or {})
                     order_meta["requires_manual_review"] = True
                     order_meta["payment_mismatch_reason"] = reason_text
@@ -791,56 +895,76 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
                         }
                     locked.metadata_ = order_meta
                     await session.flush()
-                    final_status = locked.status
-                elif is_refunded:
-                    await order_service.OrderService.refund_reserved_mixed_debit(session, locked)
-                    locked.status = OrderStatus.REFUNDED
-                    locked.refunded_at = now_utc()
-                    await session.flush()
-                    final_status = locked.status
                 else:
                     order_service.OrderService.mark_order_canceled(
                         locked,
                         reason="gateway_canceled",
                         gateway_reason=status_res.cancellation_reason,
                     )
-                    await order_service.OrderService.refund_reserved_mixed_debit(session, locked)
-                    final_status = locked.status
-            else:
-                final_status = locked.status
-            response_payload = {
-                "ok": True,
-                "order_id": str(locked.id),
-                "status": final_status,
-                "service_type": locked.service_type,
-            }
+            response_payload = _serialize_order_check_response(target_order)
     except Exception as exc:
         logger.warning("Mini App order %s check fulfillment error: %s", order_uuid, exc)
         return web.json_response({"ok": False, "error": "Внутренняя ошибка сервера"}, status=500)
 
-    if admin_alert_info:
-        bot = request.app.get("bot") if hasattr(request, "app") else None
-        if bot:
-            try:
-                from bot import texts
-                from utils.telegram import safe_send_message
+    bot = request.app.get("bot") if hasattr(request, "app") else None
+    if notify_order_info and bot:
+        n_order_id, n_user_id = notify_order_info
+        try:
+            from services.order_notifications import LATE_NOTIFY_PENDING_KEY, mark_notified
+            from services.workers.credit_notifications import notify_order_credited
 
-                alert_text = texts.ADMIN_ALERT_ORDER_REQUIRES_MANUAL_REVIEW.format(
-                    order_id=html.escape(str(admin_alert_info["order_id"])),
-                    amount_rub=html.escape(str(admin_alert_info["amount_rub"])),
-                    mismatch=html.escape(str(admin_alert_info["mismatch"])),
+            async with session_scope() as notify_session:
+                db_order = await notify_session.scalar(
+                    select(Order).where(Order.id == n_order_id).with_for_update()
                 )
-                for aid in get_settings().ADMIN_IDS:
-                    try:
-                        await safe_send_message(bot, aid, alert_text, parse_mode="HTML")
-                    except Exception as exc:
-                        logger.warning(
-                            "Failed to send order check mismatch alert to admin %s: %s",
-                            aid,
-                            exc,
-                        )
-            except Exception as exc:
-                logger.warning("Failed to send order check mismatch alerts: %s", exc)
+                db_user = await notify_session.get(User, n_user_id)
+                is_pending = bool(
+                    db_order is not None
+                    and isinstance(db_order.metadata_, dict)
+                    and db_order.metadata_.get(LATE_NOTIFY_PENDING_KEY)
+                )
+                if db_order and db_user and is_pending:
+                    delivered = await notify_order_credited(
+                        bot, notify_session, db_order, db_user
+                    )
+                    if delivered:
+                        mark_notified(db_order)
+                        await notify_session.flush()
+        except Exception as exc:
+            logger.warning(
+                "Could not deliver immediate credit notification on order check %s: %s",
+                n_order_id,
+                exc,
+            )
+    if refund_alert_info and bot:
+        from bot.handlers.webhook import send_rich_refund_admin_alert
+
+        await send_rich_refund_admin_alert(
+            bot,
+            refund_alert_info=refund_alert_info,
+            request_id=f"check-{str(order_uuid)[:8]}",
+        )
+    elif admin_alert_info and bot:
+        try:
+            from bot import texts
+            from utils.telegram import safe_send_message
+
+            alert_text = texts.ADMIN_ALERT_ORDER_REQUIRES_MANUAL_REVIEW.format(
+                order_id=html.escape(str(admin_alert_info["order_id"])),
+                amount_rub=html.escape(str(admin_alert_info["amount_rub"])),
+                mismatch=html.escape(str(admin_alert_info["mismatch"])),
+            )
+            for aid in get_settings().ADMIN_IDS:
+                try:
+                    await safe_send_message(bot, aid, alert_text, parse_mode="HTML")
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to send order check mismatch alert to admin %s: %s",
+                        aid,
+                        exc,
+                    )
+        except Exception as exc:
+            logger.warning("Failed to send order check mismatch alerts: %s", exc)
 
     return web.json_response(response_payload)
 
@@ -899,11 +1023,16 @@ async def api_user_device_delete_handler(request: web.Request) -> web.Response:
             return web.json_response({"ok": False, "error": "Устройство не найдено"}, status=404)
 
         deleted_uuid = getattr(deleted, "device_uuid", None)
+        vless_sub = await vless_subscription_repo.get_subscription_by_user_id(session, user.id)
+        wi_sub = await white_internet_repo.get_subscription_by_user_id(session, user.id)
+        if wi_sub is not None:
+            wi_sub = await white_internet_repo.get_subscription_with_lock(session, wi_sub.id) or wi_sub
+
         if deleted_uuid:
-            vless_sub = await vless_subscription_repo.get_subscription_by_user_id(session, user.id)
             sub_id = vless_sub.id if vless_sub else None
             if vless_sub is not None:
                 await vless_subscription_repo.add_pending_revocation_uuids(session, vless_sub.id, [deleted_uuid])
+                await vless_subscription_repo.clear_active_pending_revocations(session, vless_sub)
             sub_ver = getattr(vless_sub, "version", None) if vless_sub else None
 
             VlessSubscriptionService.deprovision_background(
@@ -915,10 +1044,9 @@ async def api_user_device_delete_handler(request: web.Request) -> web.Response:
             )
             VlessSubscriptionService.ensure_synced_background(user.id, session=session)
 
-            wi_sub = await white_internet_repo.get_subscription_by_user_id(session, user.id)
             if wi_sub is not None:
-                wi_sub = await white_internet_repo.get_subscription_with_lock(session, wi_sub.id) or wi_sub
                 await white_internet_repo.add_pending_revocation_uuids(session, wi_sub.id, [deleted_uuid])
+                await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
                 wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
                 wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
                 await session.flush()
@@ -929,6 +1057,11 @@ async def api_user_device_delete_handler(request: web.Request) -> web.Response:
                     session=session,
                     services=("white_internet",),
                 )
+        else:
+            if vless_sub is not None:
+                await vless_subscription_repo.clear_active_pending_revocations(session, vless_sub)
+            if wi_sub is not None:
+                await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
 
         return web.json_response({"ok": True})
 

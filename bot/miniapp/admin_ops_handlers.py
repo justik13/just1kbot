@@ -402,9 +402,8 @@ async def api_admin_order_ack_review_handler(request: web.Request) -> web.Respon
             return web.json_response({"ok": False, "error": "Заказ не найден"}, status=404)
 
         meta = dict(order.metadata_ or {})
-        was_flagged = bool(meta.get("requires_manual_review") or meta.get("manual_review"))
+        was_flagged = bool(meta.get("requires_manual_review"))
         meta.pop("requires_manual_review", None)
-        meta.pop("manual_review", None)
         meta["manual_review_acked_by"] = ctx.telegram_id
         meta["manual_review_acked_at"] = now_utc().isoformat()
         order.metadata_ = meta

@@ -142,6 +142,27 @@ def queue_post_commit_task(
 
 
 @asynccontextmanager
+async def savepoint(session: AsyncSession):
+    """Run a SAVEPOINT and discard queued post-commit tasks if the savepoint rolls back."""
+    info = getattr(session, "info", None)
+    tasks = info.get("post_commit_tasks") if isinstance(info, dict) else None
+    saved_len = len(tasks) if isinstance(tasks, list) else 0
+    try:
+        async with session.begin_nested():
+            yield
+    except BaseException:
+        current_info = getattr(session, "info", None)
+        current_tasks = (
+            current_info.get("post_commit_tasks")
+            if isinstance(current_info, dict)
+            else None
+        )
+        if isinstance(current_tasks, list):
+            del current_tasks[saved_len:]
+        raise
+
+
+@asynccontextmanager
 async def session_scope():
     session = await get_session()
     try:

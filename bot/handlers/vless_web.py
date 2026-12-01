@@ -719,7 +719,10 @@ async def serve_unified_subscription_feed(
             if wi_sub and getattr(wi_sub, "expires_at", None):
                 fallback_exp_ts = max(fallback_exp_ts, int(wi_sub.expires_at.timestamp()))
 
-            if wi_sub is not None and wi_is_exhausted and not wi_is_expired and not std_active:
+            if is_financial_hold:
+                stub_title = "⛔ Доступ приостановлен"
+                stub_notice = f"⛔ Доступ временно приостановлен. Напишите в поддержку: @{bot_username}"
+            elif wi_sub is not None and wi_is_exhausted and not wi_is_expired and not std_active:
                 stub_title = texts.WL_FEED_EXHAUSTED_TITLE
                 stub_notice = texts.WL_FEED_EXHAUSTED_NOTICE.format(bot_username=bot_username)
             elif wi_sub is not None and wi_is_disabled and not std_active:

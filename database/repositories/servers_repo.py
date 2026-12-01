@@ -176,7 +176,6 @@ def merge_v2_extra_data(
         "sni_routes",
         "xhttp_locations",
         "inbounds",
-        "traffic_limit",
         "disk_usage",
         "last_apply",
         "ssl_cert",

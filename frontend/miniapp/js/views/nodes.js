@@ -262,7 +262,7 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             <div class="notice-box" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;">
                 <strong>Пример карточки в INCY / Happ:</strong>
                 <span><b>\u2726 Just1k</b> <span class="muted">(Profile-Title, автообновление 6 ч)</span></span>
-                <span><i>Стандарт: 6 дн. • ∞ • устр. 1/2</i><br><i style="padding-left:16px;">Белый интернет: 29 дн. • 0/50 ГБ • устр. 1/1</i> <span class="muted">(Announce)</span></span>
+                <span><span class="mono">Стандарт: 6 дн. • ∞ • устр. 1/2</span><br><span class="mono" style="display:inline-block; padding-left:16px;">Белый интернет: 29 дн. • 0/50 ГБ • устр. 1/1</span> <span class="muted">(Announce)</span></span>
                 <span>Кнопки: <b>Поддержка</b> (Support-Url) • <b>Канал / Бот</b> (Announce-Url)</span>
             </div>
             <form id="subSettingsForm" class="field" style="gap:12px;">

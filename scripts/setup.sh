@@ -772,15 +772,6 @@ BACKUP_REMOTE_URI=''
 BACKUP_REMOTE_TOKEN=''
 
 # ------------------------------------------------------------
-# Лимиты пополнения баланса
-# ------------------------------------------------------------
-BALANCE_MIN_TOPUP_RUB=10
-BALANCE_MAX_CUSTOM_TOPUP_RUB=5000
-BALANCE_MAX_PRESET_RUB=1000
-BALANCE_MAX_UNFINISHED_TOPUPS=3
-BALANCE_MAX_PRESET_OPTIONS=6
-
-# ------------------------------------------------------------
 # Безопасность и Режим веб-сервера
 # ------------------------------------------------------------
 ALLOW_LOCAL_HTTP=false
@@ -904,10 +895,9 @@ start_project() {
     echo -e "${GREEN}║     ${BOLD}${CYAN}just1kbot${NC}${GREEN}                                                                ║${NC}"
     echo -e "${GREEN}║                                                                              ║${NC}"
     echo -e "${GREEN}║  СЛЕДУЮЩИЕ ШАГИ:                                                             ║${NC}"
-    echo -e "${GREEN}║  1. Откройте бота в Telegram и отправьте команду: ${BOLD}/admin${NC}${GREEN}                     ║${NC}"
-    echo -e "${GREEN}║  2. Настройте протоколы на сервере узла                                      ║${NC}"
-    echo -e "${GREEN}║     (используйте утилиту just1knode на сервере)                              ║${NC}"
-    echo -e "${GREEN}║  3. Добавьте сервер через Telegram: «Управление серверами» ➔ «Добавить»       ║${NC}"
+    echo -e "${GREEN}║  1. Откройте бота в Telegram (/start) и нажмите «Админ-панель»               ║${NC}"
+    echo -e "${GREEN}║  2. Настройте серверы узлов (утилита just1knode на нодах)                    ║${NC}"
+    echo -e "${GREEN}║  3. Добавьте узлы через Mini App: «Ноды» ➔ «Добавить ноду»                   ║${NC}"
     echo -e "${GREEN}║                                                                              ║${NC}"
     echo -e "${GREEN}╚══════════════════════════════════════════════════════════════════════════════╝${NC}"
     echo ""

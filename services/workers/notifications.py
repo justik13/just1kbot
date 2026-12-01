@@ -62,6 +62,12 @@ _wi_autorenew_retry_state: TTLCache[tuple[int, int], tuple[int, float]] = TTLCac
     maxsize=10000,
     ttl=86400 * 2,
 )
+_STD_AUTORENEW_BACKOFF_STEPS = (900, 3600, 10800, 21600)
+_STD_AUTORENEW_MAX_ATTEMPTS = 3
+_std_autorenew_retry_state: TTLCache[tuple[int, int], tuple[int, float]] = TTLCache(
+    maxsize=10000,
+    ttl=86400 * 2,
+)
 
 
 def _record_wi_autorenew_failure(retry_key: tuple[int, int]) -> int:
@@ -71,6 +77,16 @@ def _record_wi_autorenew_failure(retry_key: tuple[int, int]) -> int:
         min(attempts - 1, len(_WI_AUTORENEW_BACKOFF_STEPS) - 1)
     ]
     _wi_autorenew_retry_state[retry_key] = (attempts, time.monotonic() + delay)
+    return attempts
+
+
+def _record_std_autorenew_failure(retry_key: tuple[int, int]) -> int:
+    prev_attempts, _ = _std_autorenew_retry_state.get(retry_key, (0, 0.0))
+    attempts = prev_attempts + 1
+    delay = _STD_AUTORENEW_BACKOFF_STEPS[
+        min(attempts - 1, len(_STD_AUTORENEW_BACKOFF_STEPS) - 1)
+    ]
+    _std_autorenew_retry_state[retry_key] = (attempts, time.monotonic() + delay)
     return attempts
 
 
@@ -234,13 +250,19 @@ async def _has_active_pending_order(
     service_type: str,
     current_time: datetime,
 ) -> bool:
-    """Return True if the user has an active non-expired pending external/mixed order."""
+    """Return True if the user has an active non-expired pending external order for service_type."""
     pending_cutoff = current_time - timedelta(hours=24)
     pending_id = await session.scalar(
         select(Order.id)
         .where(
             Order.user_id == user_id,
-            Order.service_type == service_type,
+            or_(
+                Order.service_type == service_type,
+                and_(
+                    Order.service_type == "topup",
+                    Order.metadata_["auto_purchase"]["service_type"].astext == service_type,
+                ),
+            ),
             Order.status == "pending",
             Order.payment_method != "wallet",
             or_(
@@ -358,6 +380,10 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                                 available_rub=int(bal.available),
                             )
                             push_kb = get_autorenew_failed_keyboard()
+                    elif sub.pending_device_limit is not None and sub.expires_at > current_time:
+                        # Do NOT cut paid device slots 24h early when a deferred downgrade is scheduled:
+                        # warn about insufficient balance above, but wait until expires_at to charge.
+                        continue
                     else:
                         wi_idem_key = f"wi_autorenew:{user.id}:{int(sub.expires_at.timestamp())}"
                         res = await OrderService.checkout_order(
@@ -370,16 +396,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                             allow_early_downgrade=True,
                             idempotency_key=wi_idem_key,
                         )
-                        if res.get("fulfillment_failed"):
-                            attempts = _record_wi_autorenew_failure(retry_key)
-                            logger.warning(
-                                "WI auto-renew fulfillment failed for user_id=%s sub_id=%s (attempt %d/%d)",
-                                user.id,
-                                sid,
-                                attempts,
-                                _WI_AUTORENEW_MAX_ATTEMPTS,
-                            )
-                        elif res.get("status") == "paid":
+                        if res.get("status") == "paid":
                             _wi_autorenew_retry_state.pop(retry_key, None)
                             if not res.get("idempotent") and not user.is_bot_blocked:
                                 await session.refresh(sub)
@@ -420,6 +437,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                         .join(VlessSubscription, VlessSubscription.user_id == User.id)
                         .where(
                             User.id > last_std_id,
+                            VlessSubscription.is_active.is_(True),
                             VlessSubscription.auto_renew_enabled.is_(True),
                             User.is_deleted.is_(False),
                             User.financial_hold.is_(False),
@@ -440,6 +458,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
             push_tg_id = None
             push_text = None
             push_kb = None
+            std_retry_key: tuple[int, int] | None = None
             try:
                 async with session_scope() as session:
                     await acquire_user_account_lock(session, uid)
@@ -454,6 +473,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                     if (
                         user is None
                         or vless_sub is None
+                        or not vless_sub.is_active
                         or not vless_sub.auto_renew_enabled
                         or user.is_deleted
                         or user.financial_hold
@@ -464,13 +484,41 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                     ):
                         continue
 
+                    std_retry_key = (user.id, int(vless_sub.expires_at.timestamp()))
+                    std_retry_state = _std_autorenew_retry_state.get(std_retry_key)
+                    if std_retry_state is not None:
+                        attempts, next_retry_at = std_retry_state
+                        if attempts >= _STD_AUTORENEW_MAX_ATTEMPTS or time.monotonic() < next_retry_at:
+                            continue
+
                     if await _has_active_pending_order(session, user.id, "standard", current_time):
                         continue
 
-                    std_limit = max(2, await SubscriptionService.get_effective_device_limit(session, user))
-                    quote = await OrderService.quote_standard_change(
-                        session, user.id, std_limit, 30, operation="renew"
+                    has_pending_downgrade = vless_sub.pending_device_limit is not None
+                    has_due_downgrade = bool(
+                        has_pending_downgrade
+                        and vless_sub.expires_at <= current_time
                     )
+                    if has_pending_downgrade:
+                        std_limit = max(2, int(vless_sub.pending_device_limit))
+                    else:
+                        std_limit = max(2, await SubscriptionService.get_effective_device_limit(session, user))
+
+                    quote = await OrderService.quote_standard_change(
+                        session,
+                        user.id,
+                        std_limit,
+                        30,
+                        operation="renew",
+                        allow_early_downgrade=has_pending_downgrade,
+                    )
+                    if quote.get("blocked_reason"):
+                        logger.info(
+                            "Standard auto-renew skipped for user_id=%s: %s",
+                            user.id,
+                            quote.get("blocked_reason"),
+                        )
+                        continue
                     due_rub = int(quote["due_rub"])
                     bal = await get_account_balance(
                         session, user_id=user.id, for_update=True, locked_user=user
@@ -487,6 +535,10 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                                 available_rub=int(bal.available),
                             )
                             push_kb = get_autorenew_failed_keyboard()
+                    elif has_pending_downgrade and vless_sub.expires_at > current_time:
+                        # Do NOT cut paid device slots 24h early when a deferred downgrade is scheduled:
+                        # warn about insufficient balance above, but wait until expires_at to charge.
+                        continue
                     else:
                         idem_key = f"std_autorenew:{user.id}:{int(vless_sub.expires_at.timestamp())}"
                         res = await OrderService.checkout_order(
@@ -497,23 +549,31 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                             duration_days=30,
                             operation="renew",
                             use_balance=True,
+                            allow_early_downgrade=has_due_downgrade,
                             idempotency_key=idem_key,
                         )
-                        if (
-                            res.get("status") == "paid"
-                            and not res.get("fulfillment_failed")
-                            and not res.get("idempotent")
-                            and not user.is_bot_blocked
-                        ):
-                            await session.refresh(vless_sub)
-                            push_tg_id = user.telegram_id
-                            push_text = NOTIFY_STANDARD_AUTORENEWED.format(
-                                amount=res.get("charged_balance", due_rub),
-                                devices=std_limit,
-                                date=format_tg_time(vless_sub.expires_at) if vless_sub.expires_at else "",
-                            )
+                        if res.get("status") == "paid":
+                            _std_autorenew_retry_state.pop(std_retry_key, None)
+                            if not res.get("idempotent") and not user.is_bot_blocked:
+                                await session.refresh(vless_sub)
+                                push_tg_id = user.telegram_id
+                                push_text = NOTIFY_STANDARD_AUTORENEWED.format(
+                                    amount=res.get("charged_balance", due_rub),
+                                    devices=std_limit,
+                                    date=format_tg_time(vless_sub.expires_at) if vless_sub.expires_at else "",
+                                )
             except Exception as exc:
-                logger.warning("Standard auto-renew failed for user_id=%s: %s", uid, exc)
+                if std_retry_key is not None:
+                    attempts = _record_std_autorenew_failure(std_retry_key)
+                    logger.warning(
+                        "Standard auto-renew failed for user_id=%s (attempt %d/%d): %s",
+                        uid,
+                        attempts,
+                        _STD_AUTORENEW_MAX_ATTEMPTS,
+                        exc,
+                    )
+                else:
+                    logger.warning("Standard auto-renew failed for user_id=%s: %s", uid, exc)
                 continue
 
             if push_tg_id and push_text:

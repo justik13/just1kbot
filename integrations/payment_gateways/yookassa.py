@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import logging
 import os
 import time
@@ -381,9 +382,21 @@ class YooKassaGateway(BasePaymentGateway):
                 f"YooKassa payment response missing required id or confirmation_url: external_id={external_id!r}, url={confirmation_url!r}"
             )
 
+        parsed_expires_at: datetime | None = None
+        raw_expires = data.get("expires_at")
+        if isinstance(raw_expires, str) and raw_expires.strip():
+            try:
+                dt = datetime.fromisoformat(raw_expires.strip().replace("Z", "+00:00"))
+                parsed_expires_at = (
+                    dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+                )
+            except (ValueError, TypeError):
+                parsed_expires_at = None
+
         return PaymentInvoice(
             payment_url=confirmation_url,
             external_id=external_id,
+            expires_at=parsed_expires_at,
         )
 
     async def parse_webhook(
@@ -507,6 +520,7 @@ class YooKassaGateway(BasePaymentGateway):
         refunded_currency = refunded_obj.get("currency") if isinstance(refunded_obj, dict) else None
         is_refunded = False
         is_partial_refund = False
+        refunded_amount_rub: Decimal | None = None
         mismatch_reason: str | None = None
         if status == "succeeded" and amount_rub is None:
             mismatch_reason = (
@@ -522,6 +536,7 @@ class YooKassaGateway(BasePaymentGateway):
                 try:
                     refunded_rub = Decimal(str(refunded_val))
                     if refunded_rub > 0:
+                        refunded_amount_rub = refunded_rub
                         if amount_rub is not None and refunded_rub < amount_rub:
                             is_partial_refund = True
                             mismatch_reason = (
@@ -533,6 +548,7 @@ class YooKassaGateway(BasePaymentGateway):
                 except (InvalidOperation, ValueError, TypeError):
                     is_refunded = False
                     is_partial_refund = False
+                    refunded_amount_rub = None
         return YooKassaPaymentStatusResult(
             is_paid=(
                 status == "succeeded"
@@ -549,5 +565,6 @@ class YooKassaGateway(BasePaymentGateway):
             amount_rub=amount_rub,
             cancellation_reason=cancellation_reason,
             is_temporary_error=False,
+            refunded_amount_rub=refunded_amount_rub,
             mismatch_reason=mismatch_reason,
         )

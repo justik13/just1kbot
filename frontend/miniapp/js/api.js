@@ -216,6 +216,10 @@ export const api = {
             method: "POST",
             body: JSON.stringify({ target_device_limit: targetDeviceLimit }),
         }),
+    cancelStandardDowngrade: () =>
+        requestJson("/api/app/user/standard/downgrade", {
+            method: "DELETE",
+        }),
     checkoutWi: (payload) =>
         requestJson("/api/app/user/wi/checkout", {
             method: "POST",

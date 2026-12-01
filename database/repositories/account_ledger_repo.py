@@ -244,8 +244,9 @@ async def create_order_debit(
     order_id: object,
     metadata: dict | None = None,
     locked_user: User | None = None,
+    use_bonus: bool = True,
 ) -> tuple[AccountLedgerEntry | None, bool]:
-    """Debit an order from the user's balance (bonus bucket first, then real bucket)."""
+    """Debit an order from the user's balance (bonus bucket first unless use_bonus=False)."""
     amount = abs(whole_rubles(amount_rub, allow_zero=True))
     user = await lock_account_user(session, user_id, locked_user=locked_user)
     if amount == 0:
@@ -268,11 +269,16 @@ async def create_order_debit(
     snapshot = await get_account_balance(
         session, user_id=user.id, for_update=False, locked_user=user
     )
-    if snapshot.available < amount:
-        raise InsufficientAccountBalanceError("insufficient_available_balance")
-
-    bonus_part = min(snapshot.bonus_available, amount)
-    real_part = amount - bonus_part
+    if use_bonus:
+        if snapshot.available < amount:
+            raise InsufficientAccountBalanceError("insufficient_available_balance")
+        bonus_part = min(snapshot.bonus_available, amount)
+        real_part = amount - bonus_part
+    else:
+        if snapshot.real_available < amount:
+            raise InsufficientAccountBalanceError("insufficient_real_balance")
+        bonus_part = ZERO
+        real_part = amount
     last_entry: AccountLedgerEntry | None = None
     any_created = False
 
@@ -332,43 +338,6 @@ async def create_order_credit(
             & (AccountLedgerEntry.order_id == order_id)
         ),
     )
-
-
-async def create_mixed_cancel_refund(
-    session: AsyncSession,
-    *,
-    user_id: int,
-    order_id: object,
-    key_prefix: str = "mixed_cancel",
-    source: str = "mixed_canceled_refund",
-) -> tuple[Decimal, Decimal]:
-    """Restore real and bonus parts debited for an order back into their original buckets."""
-    real_part, bonus_part = await get_order_debit_split(session, order_id)
-    if real_part > ZERO:
-        real_key = f"{key_prefix}_real_refund:{order_id}"
-        await _insert_or_get_entry(
-            session,
-            values={
-                "user_id": user_id,
-                "entry_type": "payment_credit",
-                "bucket": "real",
-                "amount": abs(whole_rubles(real_part)),
-                "currency": "RUB",
-                "order_id": None,
-                "idempotency_key": real_key,
-                "metadata_": {"source": source, "order_id": str(order_id)},
-            },
-            economic_lookup=AccountLedgerEntry.idempotency_key == real_key,
-        )
-    if bonus_part > ZERO:
-        await create_admin_adjustment(
-            session,
-            user_id=user_id,
-            signed_amount=bonus_part,
-            idempotency_key=f"{key_prefix}_bonus_refund:{order_id}",
-            metadata={"source": f"{source}_bonus", "order_id": str(order_id)},
-        )
-    return real_part, bonus_part
 
 
 async def create_order_refund_debit(

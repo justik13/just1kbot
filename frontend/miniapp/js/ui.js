@@ -649,7 +649,7 @@ export function showConfirmModal({
     box.className = "confirm-modal-box";
     box.style.display = "flex";
     box.style.flexDirection = "column";
-    box.style.gap = "14px";
+    box.style.gap = "12px";
 
     const p = document.createElement("p");
     p.className = "muted";

@@ -34,18 +34,59 @@ export function calcStdPrice(source, devices, days) {
 
 export function calcBalanceSplit(priceRub, bal, useBalance, minTopupRub = 20) {
     const price = Math.max(0, Number(priceRub || 0));
-    if (!useBalance || price === 0) {
-        return { balUsed: 0, cardDue: price };
-    }
     const minCard = Math.max(1, Number(minTopupRub || 20));
-    const avail = Math.max(0, Number((bal && bal.total) || 0));
-    let balUsed = Math.min(price, avail);
-    let cardDue = Math.max(0, price - balUsed);
-    if (balUsed > 0 && cardDue > 0 && cardDue < minCard && price >= minCard) {
-        balUsed = price - minCard;
-        cardDue = minCard;
+    if (price === 0) {
+        return { balUsed: 0, cardDue: 0, changeLeft: 0 };
     }
-    return { balUsed, cardDue };
+    const avail = Math.max(0, Number((bal && bal.total) || 0));
+    if (!useBalance || avail <= 0) {
+        const cardDue = Math.max(minCard, price);
+        return { balUsed: 0, cardDue, changeLeft: Math.max(0, cardDue - price) };
+    }
+    if (avail >= price) {
+        return { balUsed: price, cardDue: 0, changeLeft: 0 };
+    }
+    const missing = price - avail;
+    const cardDue = Math.max(minCard, missing);
+    const changeLeft = Math.max(0, cardDue - missing);
+    return { balUsed: avail, cardDue, changeLeft };
+}
+
+function _isPermanentIso(iso) {
+    if (!iso) return false;
+    const dt = new Date(iso);
+    return Number.isFinite(dt.getTime()) && dt.getUTCFullYear() >= 2099;
+}
+
+function _renderSplitQuoteLines(split, minTopup, availBal) {
+    const lines = [];
+    if (split.changeLeft > 0) {
+        if (split.balUsed > 0) {
+            lines.push(`<div class="quote-line"><span>На балансе</span><strong>${availBal} ₽</strong></div>`);
+        }
+        lines.push(`<div class="quote-line"><span>Пополнение картой / СБП (мин. ${minTopup} ₽)</span><strong>${split.cardDue} ₽</strong></div>`);
+        if (split.balUsed === 0 && availBal > 0) {
+            lines.push(`<div class="quote-line"><span>Добавится на баланс после оплаты</span><strong style="color:var(--accent-emerald);">+${split.changeLeft} ₽</strong></div>`);
+        } else {
+            lines.push(`<div class="quote-line"><span>Останется на балансе после оплаты</span><strong style="color:var(--accent-emerald);">${split.changeLeft} ₽</strong></div>`);
+        }
+        return lines;
+    }
+    if (split.balUsed > 0) {
+        lines.push(`<div class="quote-line"><span>С баланса</span><strong>-${split.balUsed} ₽</strong></div>`);
+    }
+    lines.push(
+        split.cardDue > 0
+            ? `<div class="quote-line"><span>К оплате картой / СБП</span><strong>${split.cardDue} ₽</strong></div>`
+            : `<div class="quote-line"><span>К оплате картой / СБП</span><strong style="color:var(--accent-emerald);">0 ₽</strong></div>`
+    );
+    return lines;
+}
+
+function _calcProjectedExpiryIso(currentExpiresAt, addDays, nowMs) {
+    const curMs = currentExpiresAt ? new Date(currentExpiresAt).getTime() : 0;
+    const baseMs = Number.isFinite(curMs) && curMs > nowMs ? curMs : nowMs;
+    return new Date(baseMs + Number(addDays || 0) * 86400 * 1000).toISOString();
 }
 
 function _newIdempotencyKey() {
@@ -90,7 +131,7 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
     wrap.style.gap = "12px";
     wrap.innerHTML = `
         <div class="hint" id="modalPayHint">
-            Страница оплаты открыта. После завершения платежа статус обновится автоматически, или нажмите «Проверить оплату».
+            Страница оплаты открыта. После оплаты статус обновится сам — или нажмите «Проверить оплату».
         </div>
         <button id="modalPayCheckBtn" type="button" class="btn btn-primary btn-lg">Проверить оплату</button>
         <button id="modalPayReopenBtn" type="button" class="btn btn-secondary">Открыть оплату снова</button>
@@ -100,14 +141,13 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
     const checkBtn = wrap.querySelector("#modalPayCheckBtn");
     const reopenBtn = wrap.querySelector("#modalPayReopenBtn");
 
-    let stopped = false;
+    let terminal = false;
+    let pollTimedOut = false;
     let inFlight = false;
     let pollCount = 0;
     let timerId = null;
 
-    const cleanup = () => {
-        if (stopped) return;
-        stopped = true;
+    const stopAutoPoll = () => {
         if (timerId !== null) {
             clearInterval(timerId);
             timerId = null;
@@ -116,10 +156,16 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
         window.removeEventListener("focus", onFocus);
     };
 
+    const cleanup = () => {
+        if (terminal) return;
+        terminal = true;
+        stopAutoPoll();
+    };
+
     const close = openModal("Ожидание оплаты", wrap, { onClose: cleanup });
 
     const checkNow = async (manual = false) => {
-        if (stopped) return;
+        if (terminal) return;
         if (!wrap.isConnected) {
             cleanup();
             return;
@@ -130,14 +176,38 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
         if (manual) checkBtn.textContent = "Проверяем...";
         try {
             const st = await api.checkOrderStatus(res.order_id);
-            if (!wrap.isConnected || stopped) {
+            if (!wrap.isConnected || terminal) {
                 cleanup();
                 return;
             }
             if (st.status === "paid") {
                 cleanup();
+                const autoStatus = String(st.auto_purchase_status || "").toLowerCase();
+                if (autoStatus === "insufficient_balance" || autoStatus === "failed") {
+                    const creditedRub = Number(st.amount_rub || res.to_pay_rub || 0);
+                    const honestMsg = creditedRub > 0
+                        ? `Зачислено ${creditedRub} ₽. Деньги на счёте — оформите тариф с баланса.`
+                        : "Деньги зачислены на счёт. Оформите тариф с баланса.";
+                    wrap.innerHTML = `
+                        <div class="notice-box notice-warn">
+                            <span>${escapeHtml(honestMsg)}</span>
+                        </div>
+                        <button id="modalPayGoTariffsBtn" type="button" class="btn btn-primary btn-lg">Перейти к тарифам</button>
+                    `;
+                    const goBtn = wrap.querySelector("#modalPayGoTariffsBtn");
+                    if (goBtn) {
+                        goBtn.addEventListener("click", () => {
+                            close();
+                            onTabSwitch("tariffs");
+                            onReload({ tab: "tariffs" });
+                        });
+                    }
+                    onReload();
+                    return;
+                }
                 close();
-                if (st.service_type && st.service_type !== "topup") {
+                const targetSvc = res.target_service_type || st.service_type;
+                if (targetSvc && targetSvc !== "topup") {
                     onTabSwitch("connect");
                 }
                 showToast(successMsg);
@@ -147,15 +217,17 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
             if (st.status === "canceled") {
                 cleanup();
                 hintEl.textContent = "Платёж отменён или истёк. Попробуйте оформить заказ заново.";
-                checkBtn.disabled = true;
-                checkBtn.textContent = "Платёж отменён";
+                reopenBtn.hidden = true;
+                checkBtn.disabled = false;
+                checkBtn.textContent = "Закрыть";
                 return;
             }
-            if (st.status === "refunded") {
+            if (st.status === "refunded" || st.status === "partially_refunded") {
                 cleanup();
-                hintEl.textContent = "Платёж был возвращён. При необходимости оформите заказ заново.";
-                checkBtn.disabled = true;
-                checkBtn.textContent = "Платёж возвращён";
+                hintEl.textContent = "Платёж возвращён. Если нужно, оформите заказ заново.";
+                reopenBtn.hidden = true;
+                checkBtn.disabled = false;
+                checkBtn.textContent = "Закрыть";
                 onReload();
                 return;
             }
@@ -163,14 +235,14 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
                 hintEl.textContent = "Платёж ещё обрабатывается банком. Попробуйте через пару секунд.";
             }
         } catch (err) {
-            if (!wrap.isConnected || stopped) {
+            if (!wrap.isConnected || terminal) {
                 cleanup();
                 return;
             }
             hintEl.textContent = err.message || "Не удалось проверить оплату";
         } finally {
             inFlight = false;
-            if (!stopped) {
+            if (!terminal) {
                 checkBtn.disabled = false;
                 checkBtn.textContent = "Проверить оплату";
             }
@@ -178,7 +250,7 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
     };
 
     const onVisible = () => {
-        if (!wrap.isConnected || stopped) {
+        if (!wrap.isConnected || terminal) {
             cleanup();
             return;
         }
@@ -187,7 +259,7 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
         }
     };
     const onFocus = () => {
-        if (!wrap.isConnected || stopped) {
+        if (!wrap.isConnected || terminal) {
             cleanup();
             return;
         }
@@ -196,28 +268,48 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
 
     timerId = setInterval(() => {
         pollCount += 1;
-        if (pollCount > 60 || !wrap.isConnected) {
+        if (!wrap.isConnected) {
             cleanup();
             return;
         }
-        checkNow(false);
+        if (pollCount > 60) {
+            pollTimedOut = true;
+            stopAutoPoll();
+            if (!terminal) {
+                hintEl.textContent = "Автопроверка остановлена. Нажмите «Проверить оплату», если вы уже оплатили.";
+            }
+            return;
+        }
+        if (!pollTimedOut) {
+            checkNow(false);
+        }
     }, 5000);
 
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onFocus);
 
-    checkBtn.addEventListener("click", () => checkNow(true));
+    checkBtn.addEventListener("click", () => {
+        if (terminal) {
+            close();
+            return;
+        }
+        checkNow(true);
+    });
     reopenBtn.addEventListener("click", () => openExternalLink(res.confirmation_url));
 }
 
-export function openTopupModal(minTopup, onReload, onTabSwitch) {
+export function openTopupModal(minTopup, onReload, onTabSwitch, initialAmount = null) {
+    const parsedInitial = Number(initialAmount);
+    const defaultVal = Number.isInteger(parsedInitial) && parsedInitial >= minTopup && parsedInitial <= 50000
+        ? parsedInitial
+        : 250;
     const form = document.createElement("form");
     form.className = "field";
     form.style.gap = "12px";
     form.innerHTML = `
         <div class="field">
             <label for="topupAmountInput">Сумма пополнения (от ${minTopup} до 50000 ₽)</label>
-            <input id="topupAmountInput" name="amount" class="input tabular" type="number" min="${minTopup}" max="50000" step="1" value="250" required>
+            <input id="topupAmountInput" name="amount" class="input tabular" type="number" min="${minTopup}" max="50000" step="1" value="${defaultVal}" required>
         </div>
         <div class="filter-pills">
             <button type="button" class="pill-btn" data-amt="100">100 ₽</button>
@@ -262,20 +354,29 @@ export function openTopupModal(minTopup, onReload, onTabSwitch) {
 }
 
 export function openStandardPlanModal(d, mode, onReload, helpers) {
-    const { getStdGraceInfo, onTabSwitch } = helpers;
+    const { getStdGraceInfo, safeFormatDate, serverNowMs, onTabSwitch } = helpers;
     const std = d.standard || {};
-    const bal = d.balance || { real: 0, bonus: 0, total: 0 };
+    const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
+    const availBal = Math.max(0, Number(bal.total || 0));
+    const balDebt = Math.max(0, Number(bal.debt || 0));
     const pricing = d.pricing || {};
+    const ref = d.referrals || {};
+    const minTopup = Number(pricing.min_topup_rub || 20);
+    const topupBlocked = Boolean(d.topup_blocked);
+    const topupDisabled = Boolean(d.financial_hold || d.payments_maintenance || topupBlocked);
+    const isPermanent = _isPermanentIso(std.expires_at);
+    const welcomeDiscountEligible = Boolean(mode === "buy" && ref.welcome_discount_eligible);
+    const welcomeDiscountPct = Number(ref.welcome_discount_pct || 25);
     const tariffDurations = d.standard_tariff_prices
         ? Object.keys(d.standard_tariff_prices).map(Number).filter(Number.isFinite).sort((a, b) => a - b)
         : [];
     const durations = pricing.standard_durations || (tariffDurations.length ? tariffDurations : [7, 30, 90]);
-    const isGraceRenew = mode === "renew" && getStdGraceInfo(d, std).inGrace;
+    const isGraceRenew = mode === "renew" && getStdGraceInfo(d, std).isStdGrace;
     const allowDeviceChoice = mode === "buy" || isGraceRenew;
 
     let devices = mode === "renew" ? Math.max(2, Number(std.device_limit || 2)) : 2;
     let duration = 30;
-    let useBalance = true;
+    let useBalance = availBal > 0;
     let quote = null;
     let idemKey = _newIdempotencyKey();
 
@@ -299,40 +400,68 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
         if (!summaryEl || !submitBtn) return;
 
         const basePrice = calcStdPrice(d, devices, duration);
-        const price = quote ? Number(quote.due_rub ?? basePrice ?? 0) : basePrice;
-        const originalPrice = quote ? Number(quote.original_price_rub ?? price ?? 0) : basePrice;
-        const discount = quote ? Number(quote.discount_rub || 0) : 0;
+        const previewDiscount = (welcomeDiscountEligible && basePrice != null)
+            ? Math.floor((basePrice * welcomeDiscountPct) / 100)
+            : 0;
+        const originalPrice = quote ? Number(quote.original_price_rub ?? basePrice ?? 0) : basePrice;
+        const discount = quote ? Number(quote.discount_rub || 0) : previewDiscount;
+        const price = quote
+            ? Number(quote.due_rub ?? basePrice ?? 0)
+            : (basePrice != null ? Math.max(1, basePrice - previewDiscount) : null);
         const split = price != null
-            ? calcBalanceSplit(price, bal, useBalance, pricing.min_topup_rub || 20)
-            : { balUsed: 0, cardDue: 0 };
+            ? calcBalanceSplit(price, bal, useBalance, minTopup)
+            : { balUsed: 0, cardDue: 0, changeLeft: 0 };
 
         const lines = [
             `<div class="quote-line"><span>Тариф (${devices} устр. · ${duration} дн.)</span><strong>${originalPrice != null ? `${originalPrice} ₽` : "—"}</strong></div>`,
         ];
+        if (mode === "renew" && !isPermanent && safeFormatDate) {
+            const projIso = (quote && quote.projected_expires_at)
+                || (serverNowMs ? _calcProjectedExpiryIso(std.expires_at, duration, serverNowMs()) : null);
+            const nextExpStr = projIso ? safeFormatDate(projIso) : "";
+            if (nextExpStr) {
+                lines.push(`<div class="quote-line"><span>Активно после продления</span><strong>до ${escapeHtml(nextExpStr)}</strong></div>`);
+            }
+        }
         if (discount > 0) {
             lines.push(`<div class="quote-line"><span>Приветственная скидка</span><strong style="color:var(--accent-emerald);">-${discount} ₽</strong></div>`);
         }
-        if (split.balUsed > 0) {
-            lines.push(`<div class="quote-line"><span>С баланса</span><strong>-${split.balUsed} ₽</strong></div>`);
-        }
         if (price != null) {
-            lines.push(
-                split.cardDue > 0
-                    ? `<div class="quote-line"><span>К оплате картой / СБП</span><strong>${split.cardDue} ₽</strong></div>`
-                    : `<div class="quote-line"><span>К оплате картой / СБП</span><strong style="color:var(--accent-emerald);">0 ₽</strong></div>`
-            );
+            lines.push(..._renderSplitQuoteLines(split, minTopup, availBal));
         }
         const blockedReason = quote && quote.blocked_reason ? quote.blocked_reason : null;
-        if (blockedReason) {
+        const blockedByDebt = balDebt > 0;
+        const blockedByTopup = !blockedByDebt && topupBlocked && split.cardDue > 0;
+        if (blockedByDebt) {
+            lines.push(`
+                <div class="notice-box notice-warn" style="margin-top:8px; flex-direction:column; align-items:flex-start; gap:8px;">
+                    <span>На счёте задолженность ${balDebt} ₽ — оформление тарифов приостановлено до погашения.</span>
+                    <button id="stdDebtTopupBtn" type="button" class="btn btn-sm" ${topupDisabled ? "disabled" : ""}>Погасить долг</button>
+                </div>
+            `);
+        } else if (blockedByTopup) {
+            lines.push(`
+                <div class="notice-box notice-warn" style="margin-top:8px;">
+                    <span>Новые пополнения временно ограничены. Доступна оплата только с баланса. Напишите в поддержку.</span>
+                </div>
+            `);
+        } else if (blockedReason) {
             const tooManyDevices = Boolean(quote && quote.blocked_by_devices);
             lines.push(`
-                <div class="notice-box notice-warn" style="margin-top:6px; flex-direction:column; align-items:flex-start; gap:8px;">
+                <div class="notice-box notice-warn" style="margin-top:8px; flex-direction:column; align-items:flex-start; gap:8px;">
                     <span>${escapeHtml(blockedReason)}</span>
                     ${tooManyDevices ? `<button id="stdRenewGoDevicesBtn" type="button" class="btn btn-sm">Управлять устройствами</button>` : ""}
                 </div>
             `);
         }
         summaryEl.innerHTML = lines.join("");
+        const debtBtn = summaryEl.querySelector("#stdDebtTopupBtn");
+        if (debtBtn && !topupDisabled) {
+            debtBtn.addEventListener("click", () => {
+                close();
+                openTopupModal(minTopup, onReload, onTabSwitch, Math.max(minTopup, balDebt));
+            });
+        }
         const goDevBtn = summaryEl.querySelector("#stdRenewGoDevicesBtn");
         if (goDevBtn) {
             goDevBtn.addEventListener("click", () => {
@@ -341,8 +470,16 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
                 onReload({ tab: "connect" });
             });
         }
-        submitBtn.textContent = getCheckoutText(price, split.cardDue, split.balUsed);
-        submitBtn.disabled = Boolean(blockedReason || price == null);
+        if (blockedByDebt) {
+            submitBtn.textContent = "Погасите задолженность";
+            submitBtn.disabled = true;
+        } else if (blockedByTopup) {
+            submitBtn.textContent = "Пополнение недоступно";
+            submitBtn.disabled = true;
+        } else {
+            submitBtn.textContent = getCheckoutText(price, split.cardDue, split.balUsed);
+            submitBtn.disabled = Boolean(blockedReason || price == null);
+        }
     };
 
     const updateControls = () => {
@@ -386,7 +523,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
             if (sumEl && !sumEl.querySelector(".std-quote-warn")) {
                 const warn = document.createElement("div");
                 warn.className = "meta-text std-quote-warn";
-                warn.style.cssText = "color:var(--accent-amber); font-size:11px; margin-top:4px;";
+                warn.style.cssText = "color:var(--accent-amber); font-size:12px; margin-top:4px;";
                 warn.textContent = "Не удалось обновить расчёт с сервера — показана базовая оценка";
                 sumEl.appendChild(warn);
             }
@@ -398,7 +535,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
         ${allowDeviceChoice ? `
             ${isGraceRenew ? `<div class="notice-box notice-warn"><span>Льготный период: при продлении можно сразу выбрать нужное число устройств.</span></div>` : ""}
             <div class="field">
-                <span id="stdPresetsLabel" style="font-size:12px; color:var(--text-secondary);">Готовые конфигурации</span>
+                <span id="stdPresetsLabel" style="font-size:12px; color:var(--text-secondary);">Быстрый выбор</span>
                 <div class="filter-pills" role="group" aria-labelledby="stdPresetsLabel">
                     <button type="button" class="pill-btn ${devices === 2 ? "active" : ""}" aria-pressed="${devices === 2 ? "true" : "false"}" data-preset="2">Базовый · 2</button>
                     <button type="button" class="pill-btn ${devices === 5 ? "active" : ""}" aria-pressed="${devices === 5 ? "true" : "false"}" data-preset="5">Семейный · 5</button>
@@ -418,6 +555,14 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
                 <span>Текущий лимит: <strong style="color:var(--text-primary);">${devices} устр.</strong></span>
                 <span>+ дни к сроку</span>
             </div>
+            ${std.pending_device_limit ? (() => {
+                const stdPendStr = safeFormatDate ? safeFormatDate(std.pending_from || std.expires_at) : "";
+                return `
+                    <div class="notice-box notice-info notice-compact">
+                        <span>Запланировано снижение до ${Number(std.pending_device_limit)} устр.${stdPendStr ? ` с ${escapeHtml(stdPendStr)}` : ""}. При досрочном продлении на ${devices} устр. дата снижения перенесётся на новый конец срока.</span>
+                    </div>
+                `;
+            })() : ""}
         `}
         <div class="field">
             <span id="stdDurationLabel" style="font-size:12px; color:var(--text-secondary);">Выберите срок</span>
@@ -433,13 +578,15 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
                 }).join("")}
             </div>
         </div>
+        ${availBal > 0 ? `
         <label class="toggle-row" for="modalStdBalChk">
-            <span class="toggle-label">Списать с баланса (доступно ${bal.total} ₽)</span>
+            <span class="toggle-label">Списать с баланса (доступно ${availBal} ₽)</span>
             <span class="switch">
                 <input id="modalStdBalChk" type="checkbox" ${useBalance ? "checked" : ""}>
                 <span class="switch-track"></span>
             </span>
         </label>
+        ` : ""}
         <div id="modalStdSummary" class="quote-box"></div>
         <button id="modalStdPayBtn" type="button" class="btn btn-primary btn-lg"></button>
     `;
@@ -490,11 +637,13 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
     });
 
     const balChk = wrap.querySelector("#modalStdBalChk");
-    balChk.addEventListener("change", () => {
-        useBalance = balChk.checked;
-        idemKey = _newIdempotencyKey();
-        updateSummary();
-    });
+    if (balChk) {
+        balChk.addEventListener("change", () => {
+            useBalance = balChk.checked;
+            idemKey = _newIdempotencyKey();
+            updateSummary();
+        });
+    }
 
     const payBtn = wrap.querySelector("#modalStdPayBtn");
     payBtn.addEventListener("click", async () => {
@@ -538,10 +687,23 @@ function _createDebouncedTask(fn, delayMs = 150) {
 export function openStandardDevicesModal(d, onReload, helpers) {
     const { safeFormatDate, onTabSwitch } = helpers;
     const std = d.standard || {};
-    const bal = d.balance || { real: 0, bonus: 0, total: 0 };
+    const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
+    const availBal = Math.max(0, Number(bal.total || 0));
+    const balDebt = Math.max(0, Number(bal.debt || 0));
+    const minTopup = Number((d.pricing && d.pricing.min_topup_rub) || 20);
     const currentLimit = Math.max(2, Number(std.device_limit || 2));
-    let targetLimit = currentLimit < 10 ? currentLimit + 1 : currentLimit - 1;
-    let useBalance = true;
+    const pendingLimit = std.pending_device_limit ? Number(std.pending_device_limit) : null;
+    const payDisabled = Boolean(d.financial_hold || d.payments_maintenance);
+    const topupBlocked = Boolean(d.topup_blocked);
+    const topupDisabled = Boolean(payDisabled || topupBlocked);
+    const payBlockMsg = d.financial_hold
+        ? "Профиль на проверке, платные изменения временно недоступны."
+        : "Приём платежей временно приостановлен (техработы).";
+    const isPermanent = _isPermanentIso(std.expires_at);
+    let targetLimit = payDisabled && currentLimit > 2
+        ? currentLimit - 1
+        : (currentLimit < 10 ? currentLimit + 1 : currentLimit - 1);
+    let useBalance = availBal > 0;
     let quote = null;
     let quoteError = null;
     let idemKey = _newIdempotencyKey();
@@ -552,12 +714,19 @@ export function openStandardDevicesModal(d, onReload, helpers) {
 
     const close = openModal("Устройства · Стандарт", wrap);
     const expStr = safeFormatDate(std.expires_at);
+    const pendStr = safeFormatDate(std.pending_from || std.expires_at);
 
     wrap.innerHTML = `
         <div class="notice-box">
             <span>Сейчас активно: <strong style="color:var(--text-primary);">${currentLimit} устр.</strong></span>
-            <span>${expStr ? `до ${expStr}` : ""}</span>
+            <span>${isPermanent ? "Бессрочно" : (expStr ? `до ${expStr}` : "")}</span>
         </div>
+        ${pendingLimit ? `
+            <div class="notice-box notice-warn">
+                <span>Снижение до ${pendingLimit} устр.${pendStr ? ` с ${pendStr}` : ""}</span>
+                <button id="modalStdCancelDgBtn" type="button" class="btn btn-sm btn-danger">Отменить</button>
+            </div>
+        ` : ""}
         <div class="field">
             <span id="devStepperLabel" style="font-size:12px; color:var(--text-secondary);">Новый лимит устройств (от 2 до 10)</span>
             <div class="stepper" role="group" aria-labelledby="devStepperLabel">
@@ -567,7 +736,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
             </div>
         </div>
         <label class="toggle-row" id="devBalWrap" for="devBalChk" hidden>
-            <span class="toggle-label">Списать с баланса (доступно ${bal.total} ₽)</span>
+            <span class="toggle-label">Списать с баланса (доступно ${availBal} ₽)</span>
             <span class="switch">
                 <input id="devBalChk" type="checkbox" ${useBalance ? "checked" : ""}>
                 <span class="switch-track"></span>
@@ -589,83 +758,114 @@ export function openStandardDevicesModal(d, onReload, helpers) {
         const isSame = targetLimit === currentLimit;
         const isUpgrade = targetLimit > currentLimit;
         const isDowngrade = targetLimit < currentLimit;
+        const isAlreadyPending = Boolean(isDowngrade && pendingLimit && targetLimit === pendingLimit);
         const price = quote ? Number(quote.due_rub || 0) : 0;
-        const split = calcBalanceSplit(price, bal, useBalance, (d.pricing && d.pricing.min_topup_rub) || 20);
-        const blockedReason = quote && quote.blocked_reason ? quote.blocked_reason : null;
+        const split = calcBalanceSplit(price, bal, useBalance, minTopup);
+        const blockedReason = isUpgrade && quote && quote.blocked_reason ? quote.blocked_reason : null;
+        const quoteNotUpgrade = Boolean(isUpgrade && quote && quote.operation && quote.operation !== "upgrade");
+        const blockedByDebt = isUpgrade && balDebt > 0;
+        const blockedByTopup = isUpgrade && !blockedByDebt && !payDisabled && Boolean(quote) && !quoteNotUpgrade && !blockedReason && topupBlocked && split.cardDue > 0;
 
         devTargetVal.textContent = `${targetLimit} устр.`;
         devMinus.disabled = targetLimit <= 2;
         devPlus.disabled = targetLimit >= 10;
-        devBalWrap.hidden = !isUpgrade;
+        devBalWrap.hidden = !isUpgrade || payDisabled || blockedByDebt || availBal <= 0;
 
-        let infoHtml = `<div class="muted">Выберите новое число устройств, отличное от текущего (${currentLimit} устр.).</div>`;
-        if (!isSame && quoteError) {
+        let infoHtml = `<div class="muted">Сейчас у вас ${currentLimit} устр. Выберите другое число выше.</div>`;
+        if (isUpgrade && payDisabled) {
+            infoHtml = `<div class="notice-box notice-warn">${escapeHtml(payBlockMsg)}</div>`;
+        } else if (blockedByDebt) {
+            infoHtml = `
+                <div class="notice-box notice-warn" style="flex-direction:column; align-items:flex-start; gap:8px;">
+                    <span>На счёте задолженность ${balDebt} ₽ — оформление тарифов приостановлено до погашения.</span>
+                    <button id="devDebtTopupBtn" type="button" class="btn btn-sm" ${topupDisabled ? "disabled" : ""}>Погасить долг</button>
+                </div>
+            `;
+        } else if (isUpgrade && quoteError) {
             infoHtml = `
                 <div class="notice-box notice-warn" style="flex-direction:column; align-items:flex-start; gap:8px;">
                     <span>${escapeHtml(quoteError)}</span>
                     <button id="devRetryQuoteBtn" type="button" class="btn btn-sm">Повторить</button>
                 </div>
             `;
-        } else if (!isSame && !quote) {
+        } else if (isUpgrade && !quote) {
             infoHtml = `<div class="muted">Расчёт условий...</div>`;
+        } else if (isUpgrade && quoteNotUpgrade) {
+            infoHtml = `<div class="notice-box notice-warn"><span>Подписка завершилась. Продлите её на вкладке «Тарифы».</span></div>`;
         } else if (isUpgrade && quote) {
             infoHtml = blockedReason
                 ? `<div class="notice-box notice-warn">${escapeHtml(blockedReason)}</div>`
                 : `
                 <div class="quote-box">
                     <div class="quote-line"><span>Доплата до конца текущего срока (${quote.days_left || 1} дн.)</span><strong>${price} ₽</strong></div>
-                    ${split.balUsed > 0 ? `<div class="quote-line"><span>С баланса</span><strong>-${split.balUsed} ₽</strong></div>` : ""}
-                    <div class="quote-line"><span>К оплате картой / СБП</span><strong>${split.cardDue} ₽</strong></div>
+                    ${_renderSplitQuoteLines(split, minTopup, availBal).join("")}
                 </div>
+                ${blockedByTopup ? `<div class="notice-box notice-warn" style="margin-top:8px;"><span>Новые пополнения временно ограничены. Доступна оплата только с баланса. Напишите в поддержку.</span></div>` : ""}
             `;
-        } else if (isDowngrade && quote) {
-            const tooManyDevices = Boolean(
-                quote.blocked_by_devices
-                || (blockedReason && blockedReason.includes("устройств") && Number(quote.active_hwid_count || 0) > targetLimit)
-            );
-            infoHtml = blockedReason
-                ? `<div class="notice-box notice-warn" style="flex-direction:column; align-items:flex-start; gap:8px;">
-                        <span>${escapeHtml(blockedReason)}</span>
-                        ${tooManyDevices ? `<button id="devGoDevicesBtn" type="button" class="btn btn-sm">Управлять устройствами</button>` : ""}
-                   </div>`
-                : `<div class="quote-box">
-                        ${Number(quote.bonus_credit_rub || 0) > 0
-                            ? `<div class="quote-line"><span>Возврат бонусами (${quote.days_left || 0} полн. дн.)</span><strong style="color:var(--accent-emerald);">+${quote.bonus_credit_rub} ₽</strong></div>`
-                            : `<div class="quote-line"><span>Возврат бонусами</span><strong>0 ₽</strong></div>`}
-                        <div class="quote-line"><span>Следующее снижение</span><strong>через 7 дней</strong></div>
-                   </div>
-                   ${Number(quote.bonus_credit_rub || 0) > 0
-                       ? `<div class="muted" style="font-size:11px; margin-top:6px;">Бонусами можно оплатить до 100% следующих заказов.</div>`
-                       : ""}`;
+        } else if (isDowngrade && isPermanent) {
+            infoHtml = `<div class="notice-box notice-warn">Для бессрочной подписки снижение лимита доступно через поддержку.</div>`;
+        } else if (isDowngrade) {
+            const nextPrice30 = calcStdPrice(d, targetLimit, 30);
+            infoHtml = `
+                <div class="quote-box">
+                    <div class="quote-line"><span>Текущий лимит</span><strong>${currentLimit} устр.${expStr ? ` до ${escapeHtml(expStr)}` : ""}</strong></div>
+                    <div class="quote-line"><span>Со следующего периода</span><strong>${targetLimit} устр.${nextPrice30 != null ? ` (${nextPrice30} ₽ / 30 дн.)` : ""}</strong></div>
+                </div>
+                <div class="muted" style="font-size:12px; margin-top:8px;">До конца оплаченного срока останутся все ${currentLimit} устр. Новый лимит включится со следующего периода.</div>
+            `;
         }
 
         devInfoBox.innerHTML = infoHtml;
 
-        const btnLabel = isSame
-            ? "Выберите другой лимит"
-            : (isUpgrade
-                ? (split.cardDue === 0 ? `Увеличить за ${price} ₽ с баланса` : `Доплатить ${split.cardDue} ₽`)
-                : `Снизить до ${targetLimit} устр.`);
+        const debtBtn = devInfoBox.querySelector("#devDebtTopupBtn");
+        if (debtBtn && !topupDisabled) {
+            debtBtn.addEventListener("click", () => {
+                close();
+                openTopupModal(minTopup, onReload, onTabSwitch, Math.max(minTopup, balDebt));
+            });
+        }
+
+        let btnLabel = "Выберите другой лимит";
+        if (!isSame) {
+            if (isUpgrade) {
+                if (payDisabled) {
+                    btnLabel = "Увеличение временно недоступно";
+                } else if (blockedByDebt) {
+                    btnLabel = "Погасите задолженность";
+                } else if (quoteError || blockedReason || quoteNotUpgrade) {
+                    btnLabel = "Недоступно";
+                } else if (!quote) {
+                    btnLabel = "Расчёт...";
+                } else if (blockedByTopup) {
+                    btnLabel = "Пополнение недоступно";
+                } else {
+                    btnLabel = split.cardDue === 0
+                        ? `Увеличить за ${price} ₽ с баланса`
+                        : `Доплатить ${split.cardDue} ₽`;
+                }
+            } else {
+                btnLabel = isAlreadyPending
+                    ? `Снижение до ${targetLimit} устр. уже запланировано`
+                    : `Снизить до ${targetLimit} устр. со след. периода`;
+            }
+        }
         devApplyBtn.textContent = btnLabel;
-        devApplyBtn.disabled = Boolean(isSame || !quote || blockedReason || quoteError);
+        devApplyBtn.disabled = Boolean(
+            isSame
+            || isAlreadyPending
+            || (isDowngrade && isPermanent)
+            || (isUpgrade && (payDisabled || blockedByDebt || blockedByTopup || !quote || blockedReason || quoteError || quoteNotUpgrade))
+        );
 
         const retryBtn = devInfoBox.querySelector("#devRetryQuoteBtn");
         if (retryBtn) {
             retryBtn.addEventListener("click", () => fetchQuote());
         }
-        const goDevBtn = devInfoBox.querySelector("#devGoDevicesBtn");
-        if (goDevBtn) {
-            goDevBtn.addEventListener("click", () => {
-                close();
-                onTabSwitch("connect");
-                onReload({ tab: "connect" });
-            });
-        }
     };
 
     const fetchQuote = async () => {
         if (!wrap.isConnected) return;
-        if (targetLimit === currentLimit) {
+        if (targetLimit <= currentLimit || payDisabled) {
             quote = null;
             quoteError = null;
             updateView();
@@ -698,7 +898,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
             quote = null;
             quoteError = null;
             updateView();
-            if (targetLimit === currentLimit) debouncedQuote.cancel();
+            if (targetLimit <= currentLimit) debouncedQuote.cancel();
             else debouncedQuote.schedule();
         }
     });
@@ -709,15 +909,34 @@ export function openStandardDevicesModal(d, onReload, helpers) {
             quote = null;
             quoteError = null;
             updateView();
-            if (targetLimit === currentLimit) debouncedQuote.cancel();
+            if (targetLimit <= currentLimit) debouncedQuote.cancel();
             else debouncedQuote.schedule();
         }
     });
-    devBalChk.addEventListener("change", () => {
-        useBalance = devBalChk.checked;
-        idemKey = _newIdempotencyKey();
-        updateView();
-    });
+    if (devBalChk) {
+        devBalChk.addEventListener("change", () => {
+            useBalance = devBalChk.checked;
+            idemKey = _newIdempotencyKey();
+            updateView();
+        });
+    }
+
+    const cancelDgBtn = wrap.querySelector("#modalStdCancelDgBtn");
+    if (cancelDgBtn) {
+        cancelDgBtn.addEventListener("click", async () => {
+            cancelDgBtn.disabled = true;
+            try {
+                await api.cancelStandardDowngrade();
+                close();
+                showToast("Отложенное снижение отменено");
+                onReload();
+            } catch (err) {
+                showToast(err.message || "Ошибка отмены", "error");
+            } finally {
+                cancelDgBtn.disabled = false;
+            }
+        });
+    }
 
     devApplyBtn.addEventListener("click", async () => {
         const isUpgrade = targetLimit > currentLimit;
@@ -734,42 +953,44 @@ export function openStandardDevicesModal(d, onReload, helpers) {
             }
             return;
         }
-        const bonusAmt = Number((quote && quote.bonus_credit_rub) || 0);
-        const bonusMsg = bonusAmt > 0 ? ` На бонусный баланс вернётся ${bonusAmt} ₽.` : "";
         showConfirmModal({
             title: "Снизить лимит устройств?",
-            message: `Лимит уменьшится с ${currentLimit} до ${targetLimit} устр.${bonusMsg} Следующее снижение будет доступно через 7 дней.`,
+            message: `Со следующего периода${expStr ? ` (${expStr})` : ""} лимит уменьшится до ${targetLimit} устр. До конца текущего срока сохранится ${currentLimit} устр.`,
             confirmText: `Снизить до ${targetLimit} устр.`,
             cancelText: "Отмена",
             onConfirm: async () => {
                 devApplyBtn.disabled = true;
                 try {
                     await api.downgradeStandard(targetLimit);
-                    showToast(`Лимит снижен до ${targetLimit} устр.`);
+                    showToast("Снижение запланировано на следующий период");
                     queueMicrotask(() => {
                         close();
                         onReload();
                     });
                 } catch (err) {
                     devApplyBtn.disabled = false;
-                    throw new Error((err && err.message) || "Не удалось изменить лимит");
+                    throw new Error((err && err.message) || "Не удалось запланировать снижение");
                 }
             },
         });
     });
 
     updateView();
-    fetchQuote();
+    if (targetLimit > currentLimit && !payDisabled) fetchQuote();
 }
 
 export function openWiPurchaseModal(d, mode, onReload, helpers) {
     const { serverNowMs, safeFormatDate, onTabSwitch } = helpers;
     const isRenew = mode === "renew";
     const wi = d.wi || {};
-    const bal = d.balance || { real: 0, bonus: 0, total: 0 };
+    const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
+    const availBal = Math.max(0, Number(bal.total || 0));
+    const balDebt = Math.max(0, Number(bal.debt || 0));
     const pricing = d.pricing || {};
     const ref = d.referrals || {};
     const minTopup = Number(pricing.min_topup_rub || 20);
+    const topupBlocked = Boolean(d.topup_blocked);
+    const topupDisabled = Boolean(d.financial_hold || d.payments_maintenance || topupBlocked);
     const base = Number(pricing.wi_base_price_rub || 250);
     const extra = Number(pricing.wi_extra_device_price_rub || 200);
     const curLimit = Math.max(1, Number(wi.device_limit || 1));
@@ -780,12 +1001,12 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
         ? (isActivePeriod ? curLimit : Math.max(1, Number(wi.pending_device_limit || curLimit)))
         : 1;
     let devices = defaultDevices;
-    let useBalance = true;
+    let useBalance = availBal > 0;
     let idemKey = _newIdempotencyKey();
 
     const wiStatus = String(wi.status || "").toUpperCase();
     const isExpiredRebuy = !isRenew && wiStatus === "EXPIRED";
-    const welcomeDiscountEligible = Boolean(!isRenew && wiStatus !== "EXPIRED" && ref.welcome_discount_eligible);
+    const welcomeDiscountEligible = Boolean(!isRenew && ref.welcome_discount_eligible);
     const welcomeDiscountPct = Number(ref.welcome_discount_pct || 25);
 
     const wrap = document.createElement("div");
@@ -808,10 +1029,10 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
                 <span>${wiExpStr ? `до ${wiExpStr}` : ""}</span>
             </div>
             ${wi.pending_device_limit ? `
-                <div class="notice-box notice-info" style="font-size:11px; padding:6px 10px;">
-                    <span>${isActivePeriod
-                        ? `Запланировано снижение до ${wi.pending_device_limit} устр.${wiPendStr ? ` с ${wiPendStr}` : ""}. Переход произойдёт в эту дату (автопродление или продление после окончания срока). Продление сейчас на ${curLimit} устр. отменит запланированное снижение.`
-                        : `Запланировано снижение до ${wi.pending_device_limit} устр. Вы можете продлить на ${wi.pending_device_limit} устр. или выбрать другое число слотов ниже.`
+                <div class="notice-box notice-info notice-compact">
+                    <span id="modalWiPendingNoticeText">${isActivePeriod
+                        ? `Запланировано снижение до ${wi.pending_device_limit} устр.${wiPendStr ? ` с ${wiPendStr}` : ""}. При досрочном продлении на ${curLimit} устр. дата снижения перенесётся на новый конец срока.`
+                        : `Запланировано снижение до ${wi.pending_device_limit} устр. Можно продлить на ${wi.pending_device_limit} устр. или выбрать другое число слотов ниже.`
                     }</span>
                 </div>
             ` : ""}
@@ -819,13 +1040,13 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
             <div class="muted" style="font-size:12px;">
                 ${isExpiredRebuy
                     ? "Срок предыдущего периода завершился. Выберите количество слотов на новый период (+30 дн.) для возобновления доступа."
-                    : "Независимая подписка на 30 дней для мобильной сети при жёстких ограничениях. Работает как отдельно, так и в дополнение к «Стандарту»."}
+                    : "Отдельная подписка на 30 дней для мобильной сети. Работает сама по себе или вместе со «Стандартом»."}
             </div>
             ${d.devices && d.devices.length > 1 ? (() => {
                 const sortedDevs = [...d.devices].sort((a, b) => (a.id || 0) - (b.id || 0));
                 const firstDevName = sortedDevs[0]?.device_name || sortedDevs[0]?.platform || "Устройство";
                 return `
-                <div id="modalWiPrimaryDevNotice" class="notice-box notice-info" style="font-size:11px; padding:6px 10px; margin-top:4px;" ${d.devices.length > devices ? "" : "hidden"}>
+                <div id="modalWiPrimaryDevNotice" class="notice-box notice-info notice-compact" style="margin-top:4px;" ${d.devices.length > devices ? "" : "hidden"}>
                     <span>Слот будет привязан к основному устройству (${escapeHtml(firstDevName)}). Выбрать другое можно в любой момент на вкладке подключения.</span>
                 </div>
                 `;
@@ -846,16 +1067,18 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
                 }).join("")}
             </div>
             ${isActivePeriod && curLimit > 1 ? `
-                <div class="muted" style="font-size:11px;">Снизить число слотов со следующего периода можно в «Слоты и трафик».</div>
+                <div class="muted" style="font-size:12px;">Снизить число слотов со следующего периода можно в «Слоты и трафик».</div>
             ` : ""}
         </div>
+        ${availBal > 0 ? `
         <label class="toggle-row" for="modalWiBalChk">
-            <span class="toggle-label">Списать с баланса (доступно ${bal.total} ₽)</span>
+            <span class="toggle-label">Списать с баланса (доступно ${availBal} ₽)</span>
             <span class="switch switch-wi">
                 <input id="modalWiBalChk" type="checkbox" ${useBalance ? "checked" : ""}>
                 <span class="switch-track"></span>
             </span>
         </label>
+        ` : ""}
         <div id="modalWiQuote" class="quote-box"></div>
         <button id="modalWiPayBtn" type="button" class="btn btn-primary btn-lg"></button>
     `;
@@ -863,10 +1086,16 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
     const quoteEl = wrap.querySelector("#modalWiQuote");
     const payBtn = wrap.querySelector("#modalWiPayBtn");
     const primaryDevNotice = wrap.querySelector("#modalWiPrimaryDevNotice");
+    const pendingNoticeText = wrap.querySelector("#modalWiPendingNoticeText");
 
     const updateView = () => {
         if (primaryDevNotice) {
             primaryDevNotice.hidden = !(d.devices && d.devices.length > devices);
+        }
+        if (pendingNoticeText && isRenew && wi.pending_device_limit && isActivePeriod) {
+            pendingNoticeText.textContent = devices > curLimit
+                ? `Запланировано снижение до ${wi.pending_device_limit} устр.${wiPendStr ? ` с ${wiPendStr}` : ""}. Выбор ${devices} устр. отменит запланированное снижение.`
+                : `Запланировано снижение до ${wi.pending_device_limit} устр.${wiPendStr ? ` с ${wiPendStr}` : ""}. При досрочном продлении на ${curLimit} устр. дата снижения перенесётся на новый конец срока.`;
         }
         const originalPrice = base + Math.max(0, devices - 1) * extra;
         const discount = welcomeDiscountEligible
@@ -874,23 +1103,66 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
             : 0;
         const total = Math.max(1, originalPrice - discount);
         const split = calcBalanceSplit(total, bal, useBalance, minTopup);
+        const blockedByDebt = balDebt > 0;
+        const blockedByTopup = !blockedByDebt && topupBlocked && split.cardDue > 0;
         const verb = isRenew ? "Продлить" : "Подключить";
         const ctaText = split.cardDue === 0
             ? `Оплатить с баланса (${total} ₽)`
-            : (split.balUsed > 0 ? `${verb} · доплата ${split.cardDue} ₽` : `${verb} за ${total} ₽`);
+            : (split.balUsed > 0 ? `${verb} · доплата ${split.cardDue} ₽` : `${verb} за ${split.cardDue} ₽`);
 
         wrap.querySelectorAll("[data-wi-cnt]").forEach((b) => {
             const isSel = Number(b.dataset.wiCnt) === devices;
             b.classList.toggle("active", isSel);
             b.setAttribute("aria-pressed", isSel ? "true" : "false");
         });
-        quoteEl.innerHTML = `
-            <div class="quote-line"><span>${isRenew ? "Продление" : "Подписка"} (${devices} устр. · +30 дн.)</span><strong>${originalPrice} ₽</strong></div>
-            ${discount > 0 ? `<div class="quote-line"><span>Приветственная скидка</span><strong style="color:var(--accent-emerald);">-${discount} ₽</strong></div>` : ""}
-            ${split.balUsed > 0 ? `<div class="quote-line"><span>С баланса</span><strong>-${split.balUsed} ₽</strong></div>` : ""}
-            <div class="quote-line"><span>К оплате картой / СБП</span><strong ${split.cardDue === 0 ? 'style="color:var(--accent-emerald);"' : ""}>${split.cardDue} ₽</strong></div>
-        `;
-        payBtn.textContent = ctaText;
+        const nextWiExpStr = isRenew && safeFormatDate && serverNowMs
+            ? safeFormatDate(_calcProjectedExpiryIso(wi.expires_at, 30, serverNowMs()))
+            : "";
+        const quoteLines = [
+            `<div class="quote-line"><span>${isRenew ? "Продление" : "Подписка"} (${devices} устр. · +30 дн.)</span><strong>${originalPrice} ₽</strong></div>`,
+        ];
+        if (isRenew) {
+            if (nextWiExpStr) {
+                quoteLines.push(`<div class="quote-line"><span>Активно после продления</span><strong>до ${escapeHtml(nextWiExpStr)}</strong></div>`);
+            }
+            quoteLines.push(`<div class="quote-line"><span>Трафик</span><strong>+${devices * 50} ГБ к текущему остатку</strong></div>`);
+        }
+        if (discount > 0) {
+            quoteLines.push(`<div class="quote-line"><span>Приветственная скидка</span><strong style="color:var(--accent-emerald);">-${discount} ₽</strong></div>`);
+        }
+        quoteLines.push(..._renderSplitQuoteLines(split, minTopup, availBal));
+        if (blockedByDebt) {
+            quoteLines.push(`
+                <div class="notice-box notice-warn" style="margin-top:8px; flex-direction:column; align-items:flex-start; gap:8px;">
+                    <span>На счёте задолженность ${balDebt} ₽ — оформление тарифов приостановлено до погашения.</span>
+                    <button id="wiDebtTopupBtn" type="button" class="btn btn-sm" ${topupDisabled ? "disabled" : ""}>Погасить долг</button>
+                </div>
+            `);
+        } else if (blockedByTopup) {
+            quoteLines.push(`
+                <div class="notice-box notice-warn" style="margin-top:8px;">
+                    <span>Новые пополнения временно ограничены. Доступна оплата только с баланса. Напишите в поддержку.</span>
+                </div>
+            `);
+        }
+        quoteEl.innerHTML = quoteLines.join("");
+        const debtBtn = quoteEl.querySelector("#wiDebtTopupBtn");
+        if (debtBtn && !topupDisabled) {
+            debtBtn.addEventListener("click", () => {
+                close();
+                openTopupModal(minTopup, onReload, onTabSwitch, Math.max(minTopup, balDebt));
+            });
+        }
+        if (blockedByDebt) {
+            payBtn.textContent = "Погасите задолженность";
+            payBtn.disabled = true;
+        } else if (blockedByTopup) {
+            payBtn.textContent = "Пополнение недоступно";
+            payBtn.disabled = true;
+        } else {
+            payBtn.textContent = ctaText;
+            payBtn.disabled = false;
+        }
     };
 
     wrap.querySelectorAll("[data-wi-cnt]").forEach((b) => {
@@ -902,11 +1174,13 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
     });
 
     const balChk = wrap.querySelector("#modalWiBalChk");
-    balChk.addEventListener("change", () => {
-        useBalance = balChk.checked;
-        idemKey = _newIdempotencyKey();
-        updateView();
-    });
+    if (balChk) {
+        balChk.addEventListener("change", () => {
+            useBalance = balChk.checked;
+            idemKey = _newIdempotencyKey();
+            updateView();
+        });
+    }
 
     payBtn.addEventListener("click", async () => {
         payBtn.disabled = true;
@@ -937,22 +1211,34 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
 export function openWiManageModal(d, onReload, helpers) {
     const { safeFormatDate, onTabSwitch } = helpers;
     const wi = d.wi || {};
-    const bal = d.balance || { real: 0, bonus: 0, total: 0 };
+    const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
+    const availBal = Math.max(0, Number(bal.total || 0));
+    const balDebt = Math.max(0, Number(bal.debt || 0));
     const pricing = d.pricing || {};
     const minTopup = Number(pricing.min_topup_rub || 20);
     const wiCurLimit = Number(wi.device_limit || 1);
     const wiMaxDevices = pricing.wi_max_devices || 3;
     const wiPacks = pricing.wi_topup_packs || [];
-    const wiUsedGb = formatBytesGb(wi.traffic_used_bytes);
-    const wiTotalGb = formatBytesGb(wi.traffic_limit_bytes);
+    const wiLimitBytes = Math.max(0, Number(wi.traffic_limit_bytes || 0));
+    const wiRemBytes = wi.available_traffic_bytes != null
+        ? Math.max(0, Number(wi.available_traffic_bytes))
+        : Math.max(0, wiLimitBytes - Number(wi.traffic_used_bytes || 0));
+    const wiUsedGb = formatBytesGb(Math.max(0, wiLimitBytes - wiRemBytes));
+    const wiTotalGb = formatBytesGb(wiLimitBytes);
     const canAddSlot = Boolean(wiCurLimit < wiMaxDevices && wi.add_slot_price_rub != null);
     const addSlotPrice = Number(wi.add_slot_price_rub || 0);
     const addSlotGb = Number(wi.add_slot_gb || 50);
+    const payDisabled = Boolean(d.financial_hold || d.payments_maintenance);
+    const topupBlocked = Boolean(d.topup_blocked);
+    const topupDisabled = Boolean(payDisabled || topupBlocked);
+    const payBlockMsg = d.financial_hold
+        ? "Профиль на проверке, платные опции временно недоступны."
+        : "Приём платежей временно приостановлен (техработы).";
 
     let selectedItem = wiPacks.length
         ? { kind: "pack", gb: Number(wiPacks[0].gb), price: Number(wiPacks[0].price_rub) }
         : (canAddSlot ? { kind: "slot" } : null);
-    let useBalance = true;
+    let useBalance = availBal > 0;
     let idemKey = _newIdempotencyKey();
 
     const wrap = document.createElement("div");
@@ -967,7 +1253,7 @@ export function openWiManageModal(d, onReload, helpers) {
         <div class="quote-box">
             <div class="quote-line"><span>Трафик</span><strong>${wiUsedGb} / ${wiTotalGb} ГБ</strong></div>
             <div class="quote-line"><span>Слотов устройств</span><strong>${wiCurLimit}</strong></div>
-            <div class="quote-line"><span>Баланс аккаунта</span><strong>${bal.total} ₽</strong></div>
+            <div class="quote-line"><span>Баланс аккаунта</span><strong>${availBal} ₽</strong></div>
         </div>
         ${canAddSlot ? `
             <div class="field">
@@ -979,7 +1265,7 @@ export function openWiManageModal(d, onReload, helpers) {
             </div>
         ` : (wiCurLimit >= wiMaxDevices ? `
             <div class="notice-box notice-info" style="font-size:12px; margin-top:4px;">
-                <span>Достигнут максимум тарифа (${wiMaxDevices} слота). Больше слотов добавить нельзя.</span>
+                <span>Подключено максимум слотов (${wiMaxDevices} из ${wiMaxDevices}).</span>
             </div>
         ` : "")}
         ${wiPacks.length ? `
@@ -999,15 +1285,18 @@ export function openWiManageModal(d, onReload, helpers) {
             </div>
         ` : ""}
         ${selectedItem ? `
+            ${payDisabled ? `<div class="notice-box notice-warn" style="font-size:12px;">${escapeHtml(payBlockMsg)}</div>` : ""}
+            ${!payDisabled && availBal > 0 ? `
             <label class="toggle-row" for="modalWiManageBalChk">
-                <span class="toggle-label">Списать с баланса (доступно ${bal.total} ₽)</span>
+                <span class="toggle-label">Списать с баланса (доступно ${availBal} ₽)</span>
                 <span class="switch switch-wi">
                     <input id="modalWiManageBalChk" type="checkbox" ${useBalance ? "checked" : ""}>
                     <span class="switch-track"></span>
                 </span>
             </label>
+            ` : ""}
             <div id="modalWiManageQuote" class="quote-box"></div>
-            <button id="modalWiManagePayBtn" type="button" class="btn btn-primary btn-lg"></button>
+            <button id="modalWiManagePayBtn" type="button" class="btn btn-primary btn-lg" ${payDisabled ? "disabled" : ""}></button>
         ` : ""}
         ${wi.pending_device_limit ? `
             <div class="notice-box notice-warn">
@@ -1062,16 +1351,51 @@ export function openWiManageModal(d, onReload, helpers) {
             itemPrice = selectedItem.price;
         }
         const split = calcBalanceSplit(itemPrice, bal, useBalance, minTopup);
+        const blockedByDebt = balDebt > 0;
+        const blockedByTopup = !payDisabled && !blockedByDebt && topupBlocked && split.cardDue > 0;
         const ctaText = split.cardDue === 0
             ? `Оплатить с баланса (${itemPrice} ₽)`
-            : (split.balUsed > 0 ? `Оплатить · доплата ${split.cardDue} ₽` : `Оплатить ${itemPrice} ₽`);
+            : (split.balUsed > 0 ? `Оплатить · доплата ${split.cardDue} ₽` : `Оплатить ${split.cardDue} ₽`);
 
-        quoteEl.innerHTML = `
-            <div class="quote-line"><span>${escapeHtml(itemLabel)}</span><strong>${itemPrice} ₽</strong></div>
-            ${split.balUsed > 0 ? `<div class="quote-line"><span>С баланса</span><strong>-${split.balUsed} ₽</strong></div>` : ""}
-            <div class="quote-line"><span>К оплате картой / СБП</span><strong ${split.cardDue === 0 ? 'style="color:var(--accent-emerald);"' : ""}>${split.cardDue} ₽</strong></div>
-        `;
-        payBtn.textContent = ctaText;
+        const manageLines = [
+            `<div class="quote-line"><span>${escapeHtml(itemLabel)}</span><strong>${itemPrice} ₽</strong></div>`,
+            ..._renderSplitQuoteLines(split, minTopup, availBal),
+        ];
+        if (!payDisabled && blockedByDebt) {
+            manageLines.push(`
+                <div class="notice-box notice-warn" style="margin-top:8px; flex-direction:column; align-items:flex-start; gap:8px;">
+                    <span>На счёте задолженность ${balDebt} ₽ — оформление тарифов приостановлено до погашения.</span>
+                    <button id="wiManageDebtTopupBtn" type="button" class="btn btn-sm" ${topupDisabled ? "disabled" : ""}>Погасить долг</button>
+                </div>
+            `);
+        } else if (blockedByTopup) {
+            manageLines.push(`
+                <div class="notice-box notice-warn" style="margin-top:8px;">
+                    <span>Новые пополнения временно ограничены. Доступна оплата только с баланса. Напишите в поддержку.</span>
+                </div>
+            `);
+        }
+        quoteEl.innerHTML = manageLines.join("");
+        const debtBtn = quoteEl.querySelector("#wiManageDebtTopupBtn");
+        if (debtBtn && !topupDisabled) {
+            debtBtn.addEventListener("click", () => {
+                close();
+                openTopupModal(minTopup, onReload, onTabSwitch, Math.max(minTopup, balDebt));
+            });
+        }
+        if (payDisabled) {
+            payBtn.textContent = "Оплата временно недоступна";
+            payBtn.disabled = true;
+        } else if (blockedByDebt) {
+            payBtn.textContent = "Погасите задолженность";
+            payBtn.disabled = true;
+        } else if (blockedByTopup) {
+            payBtn.textContent = "Пополнение недоступно";
+            payBtn.disabled = true;
+        } else {
+            payBtn.textContent = ctaText;
+            payBtn.disabled = false;
+        }
     };
 
     if (selectSlotBtn) {
@@ -1105,6 +1429,7 @@ export function openWiManageModal(d, onReload, helpers) {
 
     if (payBtn && selectedItem) {
         payBtn.addEventListener("click", async () => {
+            if (payDisabled) return;
             payBtn.disabled = true;
             try {
                 if (selectedItem.kind === "slot") {
@@ -1151,7 +1476,7 @@ export function openWiManageModal(d, onReload, helpers) {
                             onReload();
                         });
                     } catch (err) {
-                        throw new Error((err && err.message) || "Ошибка");
+                        throw new Error((err && err.message) || "Не удалось запланировать снижение. Попробуйте ещё раз.");
                     } finally {
                         b.disabled = false;
                     }
@@ -1183,7 +1508,7 @@ export function openWiManageModal(d, onReload, helpers) {
 export function openSlotReplaceModal(slotTitle, targetDev, activeDevices, applyFn, onReplaced, chipClass = "chip-wi") {
     const wrap = document.createElement("div");
     wrap.className = "field";
-    wrap.style.gap = "10px";
+    wrap.style.gap = "12px";
 
     const targetLabel = targetDev.device_name || targetDev.platform || "Устройство";
     const close = openModal(`Замена слота · ${slotTitle}`, wrap);
@@ -1198,10 +1523,10 @@ export function openSlotReplaceModal(slotTitle, targetDev, activeDevices, applyF
                 const osText = [dev.platform, dev.os_version].filter(Boolean).join(" ");
                 const meta = [osText, dev.app_version].filter(Boolean).join(" · ");
                 return `
-                    <button type="button" class="item-row" data-replace-from="${escapeHtml(dev.hwid)}" style="text-align:left; cursor:pointer; align-items:center; flex-direction:row; justify-content:space-between; gap:10px; padding:10px 12px; border-color:rgba(255,255,255,0.25);">
+                    <button type="button" class="item-row" data-replace-from="${escapeHtml(dev.hwid)}" style="text-align:left; cursor:pointer; align-items:center; flex-direction:row; justify-content:space-between; gap:12px; padding:12px; border-color:rgba(255,255,255,0.25);">
                         <div style="min-width:0; flex:1;">
                             <div style="font-weight:600; font-size:13px; color:var(--text-primary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(label)}</div>
-                            ${meta ? `<div class="muted" style="font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(meta)}</div>` : ""}
+                            ${meta ? `<div class="muted" style="font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(meta)}</div>` : ""}
                         </div>
                         <span class="chip ${chipClass}" style="flex-shrink:0;">Перенести</span>
                     </button>

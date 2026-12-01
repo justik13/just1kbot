@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 import secrets
 import uuid
 
@@ -332,6 +332,137 @@ async def record_vless_traffic_atomic(
         await session.flush()
 
     return total_delta, delta_down, delta_up
+
+
+async def clear_active_pending_revocations(
+    session: AsyncSession,
+    sub: VlessSubscription,
+) -> None:
+    """Remove sub.uuid and assigned Standard device UUIDs from pending_revoked_uuids."""
+    pending = list(getattr(sub, "pending_revoked_uuids", None) or [])
+    if not pending:
+        return
+    live_uuids: set[str] = set()
+    if getattr(sub, "uuid", None):
+        live_uuids.add(str(sub.uuid).strip().lower())
+    if getattr(sub, "user_id", None) is not None:
+        from database.repositories import user_devices_repo
+
+        dev_limit = max(0, int(getattr(sub, "device_limit", 0) or 0))
+        assigned_by_user, _ = await user_devices_repo.partition_std_device_uuids_by_users(
+            session, {int(sub.user_id): dev_limit}
+        )
+        live_uuids.update(assigned_by_user.get(int(sub.user_id), []))
+    if not live_uuids:
+        return
+    new_pending = [u for u in pending if str(u).strip().lower() not in live_uuids]
+    if len(new_pending) != len(pending):
+        sub.pending_revoked_uuids = new_pending
+        flag_modified(sub, "pending_revoked_uuids")
+        await session.flush()
+
+
+async def collect_displaced_std_device_uuids(
+    session: AsyncSession,
+    user_id: int,
+    new_device_limit: int,
+) -> list[str]:
+    """Return Standard-eligible device UUIDs displaced beyond new_device_limit."""
+    from database.repositories import user_devices_repo
+
+    keep_limit = max(0, int(new_device_limit))
+    uid_int = int(user_id)
+    _, displaced_by_user = await user_devices_repo.partition_std_device_uuids_by_users(
+        session, {uid_int: keep_limit}
+    )
+    return displaced_by_user.get(uid_int, [])
+
+
+async def apply_due_standard_downgrades(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Apply deferred Standard downgrades whose pending_from timestamp has arrived."""
+    from config.constants import STANDARD_MAX_DEVICES, STANDARD_MIN_DEVICES
+    from database.connection import savepoint
+    from services.order_service import acquire_user_account_lock
+    from services.vless_subscription_service import VlessSubscriptionService
+
+    ref_now = now or now_utc()
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    candidate_rows = (
+        await session.execute(
+            select(VlessSubscription.id, VlessSubscription.user_id)
+            .where(
+                VlessSubscription.pending_device_limit.is_not(None),
+                VlessSubscription.pending_from.is_not(None),
+                VlessSubscription.pending_from <= ref_now,
+            )
+            .order_by(VlessSubscription.id.asc())
+        )
+    ).all()
+    applied = 0
+    for sub_id, uid in candidate_rows:
+        try:
+            async with savepoint(session):
+                if uid is not None:
+                    await acquire_user_account_lock(session, uid)
+                    locked_uid = await session.scalar(
+                        select(User.id)
+                        .where(User.id == uid)
+                        .with_for_update(skip_locked=True)
+                    )
+                    if locked_uid is None:
+                        continue
+                sub = await session.scalar(
+                    select(VlessSubscription)
+                    .where(
+                        VlessSubscription.id == sub_id,
+                        VlessSubscription.pending_device_limit.is_not(None),
+                        VlessSubscription.pending_from.is_not(None),
+                        VlessSubscription.pending_from <= ref_now,
+                    )
+                    .with_for_update(skip_locked=True)
+                    .execution_options(populate_existing=True)
+                )
+                if sub is None:
+                    continue
+                target = max(
+                    STANDARD_MIN_DEVICES,
+                    min(STANDARD_MAX_DEVICES, int(sub.pending_device_limit)),
+                )
+                prev_limit = int(sub.device_limit or 0)
+                sub.device_limit = target
+                sub.pending_device_limit = None
+                sub.pending_from = None
+                if prev_limit > target:
+                    displaced_uuids = await collect_displaced_std_device_uuids(
+                        session, sub.user_id, target
+                    )
+                    if displaced_uuids:
+                        pending = list(getattr(sub, "pending_revoked_uuids", None) or [])
+                        changed = False
+                        for u in displaced_uuids:
+                            if u and u not in pending:
+                                pending.append(u)
+                                changed = True
+                        if changed:
+                            sub.pending_revoked_uuids = pending
+                            flag_modified(sub, "pending_revoked_uuids")
+                    sub.version = (sub.version or 1) + 1
+                    VlessSubscriptionService.ensure_synced_background(sub.user_id, session=session)
+                await session.flush()
+                applied += 1
+        except Exception as exc:
+            logger.warning(
+                "Failed to apply scheduled Standard downgrade for sub_id=%s (user_id=%s): %s",
+                sub_id,
+                uid,
+                exc,
+            )
+    return applied
 
 
 

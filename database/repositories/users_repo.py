@@ -251,10 +251,6 @@ def _referral_paid_activity_condition(referral) -> object:
             Order.status == "paid",
             Order.amount_rub >= REFERRAL_ACTIVE_MIN_TOPUP_RUB,
             or_(
-                Order.metadata_.is_(None),
-                Order.metadata_["settlement_held"].astext.is_distinct_from("true"),
-            ),
-            or_(
                 Order.service_type == "topup",
                 Order.payment_method != "wallet",
             ),
@@ -362,7 +358,6 @@ async def is_eligible_for_referral_first_discount(
     ):
         return False
 
-    now = now_utc()
     discount_used_cond = or_(
         Order.metadata_["is_referral_discount"].astext == "true",
         Order.metadata_["referral_discount_applied"].astext == "true",
@@ -375,10 +370,6 @@ async def is_eligible_for_referral_first_discount(
                 and_(
                     Order.status == OrderStatus.PAID,
                     Order.amount_rub > 0,
-                    or_(
-                        Order.metadata_.is_(None),
-                        Order.metadata_["mixed_fallback_credited"].astext.is_distinct_from("true"),
-                    ),
                 ),
                 and_(
                     Order.status.in_(
@@ -389,10 +380,6 @@ async def is_eligible_for_referral_first_discount(
                         )
                     ),
                     discount_used_cond,
-                    or_(
-                        Order.metadata_.is_(None),
-                        Order.metadata_["mixed_fallback_credited"].astext.is_distinct_from("true"),
-                    ),
                 ),
             ),
         )
@@ -401,26 +388,7 @@ async def is_eligible_for_referral_first_discount(
         if paid_orders is not None:
             return False
         paid_orders = 0
-    if int(paid_orders) > 0:
-        return False
-
-    pending_discounted = await session.scalar(
-        select(func.count(Order.id)).where(
-            Order.user_id == user_id,
-            Order.status == OrderStatus.PENDING,
-            Order.service_type.in_(("standard", "white_internet")),
-            or_(
-                Order.expires_at > now,
-                and_(
-                    Order.expires_at.is_(None),
-                    Order.created_at > now - timedelta(hours=24),
-                ),
-            ),
-        )
-    )
-    if not isinstance(pending_discounted, (int, float)):
-        return pending_discounted is None
-    return int(pending_discounted) == 0
+    return int(paid_orders) == 0
 
 
 async def mark_user_bot_blocked(session: AsyncSession, telegram_id: int) -> None:

@@ -48,7 +48,7 @@
 - Регистрация маршрутов: `bot/handlers/webhook.py` → `bot/miniapp/routes.py`.
 - Оболочка: `GET /app`, `/app/`, `/app/assets/{asset_path}` (включая виртуальные пути `guides_data.json` и `guides/*`).
 - Авторизация (`bot/miniapp/auth.py`, `services/miniapp_auth_service.py`): проверка HMAC-SHA256 подписи Telegram `initData` по `BOT_TOKEN` из заголовков `X-Telegram-Init-Data` или `Authorization` (`tma`/`bearer`) с проверкой TTL; истёкшая подпись возвращает `401` с `code: "init_data_expired"`. Админ-маршруты дополнительно проверяют `ctx.is_admin` (`ADMIN_IDS`).
-- Пользовательский API (`/api/app/me`, `/api/app/user/*`): дашборд, котировка/покупка/даунгрейд Standard, покупка/продление/доп. слот/докупка ГБ/даунгрейд White Internet, пополнение баланса, ручная проверка статуса заказа, автопродление, удаление/сброс/приоритеты HWID-устройств.
+- Пользовательский API (`/api/app/me`, `/api/app/user/*`): дашборд, котировка/покупка/отложенный даунгрейд и его отмена (`DELETE /api/app/user/standard/downgrade`) для Standard, покупка/продление/доп. слот/докупка ГБ/даунгрейд White Internet, пополнение баланса, ручная проверка статуса заказа, автопродление, удаление/сброс/приоритеты HWID-устройств.
 - Админский API (`/api/app/admin/*`): обзор, CRUD/refresh/toggle/lifecycle нод, глобальные INCY-настройки, поиск/карточка/корректировка/DM/ротация токенов/сброс устройств пользователей, превью/запуск/отмена рассылок, массовые бонусы и продления, финансы и подтверждение ручной проверки заказов, переключатель maintenance платежей, аудит-логи.
 
 ### Подписки и веб-лендинг
@@ -66,21 +66,21 @@
 - Проверка источника вебхуков: `Caddyfile` (`remote_ip`) + проверка в приложении по `YOOKASSA_IP_RANGES` + `YOOKASSA_EXTRA_IPS` через `get_trusted_client_ip`.
 - Идемпотентность: канонический SHA-256 `event_key` в `webhook_inbox` с `SELECT ... FOR UPDATE`; поддерживаются события `payment.waiting_for_capture`, `payment.succeeded`, `payment.canceled`, `refund.succeeded`.
 - Обработка (`services/order_service.py`, `services/fulfillment_service.py`, `services/referral_bonus.py`):
-  - способы оплаты: `wallet`, `yookassa` и mixed (предварительный резерв/списание баланса FIFO: бонусы → реал + доплата через ЮKassa);
-  - при неуспешном fulfillment оплаченного заказа средства компенсируются на баланс, а заказ помечается `requires_manual_review`;
-  - реферальные бонусы начисляются только с реальных денег (пополнения и внешние покупки, но не pure-wallet);
-  - возвраты (`refund.succeeded`) отзывают доступ/баланс, при несовпадениях сумм/ID или возврате по отменённому заказу ставят флаг ручной проверки и шлют алерт админам;
+  - способы оплаты: 100% `wallet` в savepoint (`database/connection.py` `savepoint`) либо внешнее пополнение ЮKassa (`topup`, `>= 20 ₽`, без предрезервов) с опциональной автопокупкой (`auto_purchase`) внутри savepoint после зачисления;
+  - при неуспешной автопокупке savepoint откатывается (включая очередь post-commit задач), а пополненные средства остаются на `real`-балансе пользователя;
+  - реферальные бонусы начисляются только с реальных денег (внешние пополнения ЮKassa, но не pure-wallet);
+  - возвраты (`record_gateway_refund`, owner-first): фиксируют статус `refunded`/`partially_refunded`, ставят флаг `requires_manual_review` и отправляют админу расширенный Telegram-алерт с инструментами ручной обработки в админке, без автоматического отзыва подписок и без автосоздания долга;
   - если заказ ещё не найден при приходе вебхука, строка `webhook_inbox` остаётся `pending`, а хендлер отвечает `503` (чтобы ЮKassa повторила доставку), также её подхватывает `cleanup`-воркер.
 
 ### Фоновые воркеры (`services/workers/__init__.py`)
 Супервизор управляет 7 воркерами с неблокирующим экспоненциальным backoff, cooldown для некритичных воркеров и Telegram-алертами админам:
 1. `traffic` (`traffic.py`) — забирает `/v1/traffic/snapshot`, начисляет дельты Standard/WI, отслеживает порог предупреждения и исчерпание квоты WI, шлёт админ-алерт при аномальном месячном трафике.
-2. `cleanup` (`cleanup.py`) — сверяет зависшие `pending`-заказы в ЮKassa и `pending`-вебхуки; отключает истёкший VLESS (после `VPN_ACCESS_GRACE_HOURS`) и `financial_hold`, докручивает `pending_revoked_uuids`, рассинхронизированные VLESS-подписки и дрейф эпох VLESS-серверов (`vless_synced_epoch != xray_instance_epoch` → `sync_all_active_to_server`), применяет отложенные WI-даунгрейды; чистит устаревшие `audit_logs`, `webhook_inbox` и `device_registration_events`.
+2. `cleanup` (`cleanup.py`) — сверяет зависшие `pending`-заказы в ЮKassa и `pending`-вебхуки; отключает истёкший VLESS (после `VPN_ACCESS_GRACE_HOURS`) и `financial_hold`, докручивает `pending_revoked_uuids`, рассинхронизированные VLESS-подписки и дрейф эпох VLESS-серверов (`vless_synced_epoch != xray_instance_epoch` → `sync_all_active_to_server`), применяет отложенные Standard- и WI-даунгрейды (`apply_due_standard_downgrades`, `apply_due_downgrades`); чистит устаревшие `audit_logs`, `webhook_inbox` и `device_registration_events`.
 3. `notifications` (`notifications.py`) — автопродление Standard/WI и уведомления об истечении.
 4. `credit_notifications` (`credit_notifications.py`) — доотправка отложенных пушей о зачислении и реферальном бонусе (`Order.metadata_`).
 5. `heartbeat` (`heartbeat.py`) — атомарно обновляет `JUST1KBOT_HEARTBEAT_FILE`, проверяемый в `GET /health`.
 6. `node_monitor` (`node_monitor.py`) — параллельно опрашивает `/v1/health` и `/v1/node/status`, ведёт персистентный автомат `ONLINE` → `WAITING_CONFIRMATION` → `PROBLEM` → `ONLINE` / `MANUAL_DISABLED`, контролирует диск, SSL, лимит трафика хостинга, синтетические ingress/CDN/bridge-зонды (с автоисключением сбойных `eu_hub` через `blocked_eu_ids`) и запускает ресинк топологии.
-7. `white_internet_reconciliation` (`white_internet_reconciliation.py`, `critical=True`) — приводит состояние WI-подписок и `device_uuid` к целевому на всех активных WI `ru_hub`, периодически проводит inventory drift check (восстанавливает пропавшие и отключает «лишние» UUID).
+7. `white_internet_reconciliation` (`white_internet_reconciliation.py`, `critical=False`) — приводит состояние WI-подписок и `device_uuid` к целевому на всех активных WI `ru_hub`, периодически проводит inventory drift check (восстанавливает пропавшие и отключает «лишние» UUID).
 
 ### Контракт взаимодействия `just1kbot` ↔ `just1knode`
 Клиент — `services/xray_node_client.py` (`XrayNodeClient`), оркестратор топологии — `services/topology_sync_service.py`, управление нодами — `services/admin_nodes_service.py`:
@@ -110,7 +110,7 @@
   - `orders` — заказы (`standard`, `white_internet`, `topup`), статусы, уникальные partial-индексы на `external_id` и `(user_id, idempotency_key)`, `metadata` JSONB;
   - `account_ledger_entries` (`account_ledger_repo.py`) — append-only леджер в целых рублях с корзинами `real`/`bonus`, строгими CHECK-ограничениями формы записей (`payment_credit`, `purchase_debit`, `refund_debit`, `admin_adjustment`) и уникальными partial-индексами по `order_id` и `idempotency_key`;
   - `webhook_inbox` — идемпотентный приёмник вебхуков (`provider`, `event_key`, `status`, `payload` JSONB);
-  - `vless_subscriptions` (`vless_subscription_repo.py`) — 1:1 с `users`, SSOT Standard-подписки (`token`, `uuid`, `is_active`, `expires_at`, `device_limit`, `downgrade_cooldown_until`, `version`/`last_synced_version`, `pending_revoked_uuids`, трафик/снапшоты, флаги уведомлений);
+  - `vless_subscriptions` (`vless_subscription_repo.py`) — 1:1 с `users`, SSOT Standard-подписки (`token`, `uuid`, `is_active`, `expires_at`, `device_limit`, `pending_device_limit`/`pending_from` из `0050_standard_pending_downgrade`, `version`/`last_synced_version`, `pending_revoked_uuids`, трафик/снапшоты, флаги уведомлений);
   - `white_internet_subscriptions` (`white_internet_repo.py`) — состояние и multi-hub синхронизация WI (`status`, `provisioning_status`, `base_traffic_bytes`/`extra_traffic_bytes`, `device_limit` 1..3, `pending_device_limit`, `desired_version`/`actual_version`, `node_sync_state` JSONB, `pending_revoked_uuids`, partial unique на одну live-подписку на пользователя);
   - `user_devices` и `device_registration_events` (`user_devices_repo.py`) — единый реестр HWID с уникальным `device_uuid`, независимыми `std_priority`/`bi_priority` и скользящим окном анти-churn;
   - `system_settings` (`system_settings_repo.py`) — runtime KV-конфиг (INCY-метаданные, `mtproto_proxy_url`, `payments_maintenance_enabled`, `wi_secret_base_path`);
@@ -140,7 +140,7 @@
   - Для Standard VLESS на v2-нодах для каждой локации `exit_node` генерируется детерминированный `uuid5(device_uuid, loc_code)` и синхронизируется с Xray email `<device_uuid>:<loc_code>:std` (`services/vless_subscription_service.py`): суффикс `:<loc_code>:std` используется нодой `just1knode` и для маршрутизации `:443` на нужный мост, и для обратной агрегации трафика по `<device_uuid>` в `/v1/traffic/snapshot`. При отзыве устройства/подписки `_expand_revocation_uuids` обязан отзывать все производные локационные UUID.
   - В White Internet профиль Yandex Cloud CDN (`CANONICAL_XHTTP_PROFILE` в `config/constants.py`) принудительно использует bodiless `GET` с `uplinkDataPlacement="header"` (edge возвращает `413` на body); Turboflare использует `POST` + `body` (`CANONICAL_XHTTP_TURBOFLARE_PROFILE`).
 - **Инварианты reconciliation, мониторинга и сети:**
-  - `white_internet_reconciliation` — единственный `critical=True` воркер: исчерпание бюджета рестартов останавливает процесс через `shutdown_event` и гасит heartbeat (`/health` → `503`).
+  - Все 7 фоновых воркеров работают в режиме `critical=False` с экспоненциальным backoff, cooldown и Telegram-алертами админам при сбоях (процесс бота не падает из-за транзиентных ошибок воркеров).
   - Синхронизация клиентов защищена epoch fencing (`expected_node_epoch`): на `FENCED` (`409`/`412`) воркер обновляет `servers.xray_instance_epoch` из `/v1/health`; на `ALREADY_NEWER` требуется верификация через `/v1/clients/inventory` и `verified_inbounds`.
   - В `topology_sync_service.py` действует fail-safe для `blocked_eu_ids`: если все `eu_hub` помечены как проблемные, маршруты всё равно сохраняются, чтобы `ru_hub` не остался без мостов.
   - Активные `ru_hub` автоматически добавляются в динамический список доверенных прокси (`utils/http_rate_limiter.py`) для корректного извлечения клиентского IP.

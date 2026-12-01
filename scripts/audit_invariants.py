@@ -32,7 +32,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.constants import VLESS_PROTOCOL, XRAY_PROTOCOL
@@ -105,16 +105,37 @@ async def assert_inv_3_white_internet_subscriptions(session: AsyncSession) -> In
 
 
 async def assert_inv_4_subscription_traffic_pools(session: AsyncSession) -> InvariantResult:
-    """Inv 4: Subscriptions have non-negative base and extra traffic pools within Hard Cap."""
+    """Inv 4: Subscriptions have non-negative base/extra pools and available quota within Hard Cap."""
     from config.constants import WHITE_INTERNET_MAX_QUOTA_BYTES
 
-    max_extra_allowed = func.greatest(1, func.coalesce(WhiteInternetSubscription.device_limit, 1)) * WHITE_INTERNET_MAX_QUOTA_BYTES
+    max_quota_allowed = (
+        func.greatest(1, func.coalesce(WhiteInternetSubscription.device_limit, 1))
+        * WHITE_INTERNET_MAX_QUOTA_BYTES
+    )
+    used_quota = func.greatest(
+        0,
+        func.coalesce(WhiteInternetSubscription.traffic_used_bytes, 0)
+        - func.coalesce(WhiteInternetSubscription.traffic_overage_bytes, 0),
+    )
+    available_bytes = func.greatest(
+        0,
+        func.coalesce(WhiteInternetSubscription.base_traffic_bytes, 0)
+        + func.coalesce(WhiteInternetSubscription.extra_traffic_bytes, 0)
+        - used_quota,
+    )
     violations = await session.scalars(
         select(WhiteInternetSubscription).where(
             or_(
                 WhiteInternetSubscription.base_traffic_bytes < 0,
                 WhiteInternetSubscription.extra_traffic_bytes < 0,
-                WhiteInternetSubscription.extra_traffic_bytes > max_extra_allowed,
+                and_(
+                    WhiteInternetSubscription.status.in_([
+                        WhiteInternetStatus.ACTIVE.value,
+                        WhiteInternetStatus.EXHAUSTED.value,
+                        WhiteInternetStatus.PENDING.value,
+                    ]),
+                    available_bytes > max_quota_allowed,
+                ),
             )
         )
     )

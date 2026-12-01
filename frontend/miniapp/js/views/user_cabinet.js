@@ -69,6 +69,38 @@ function _safeFormatDate(iso) {
     return String(formatted);
 }
 
+function _isPermanentIso(iso) {
+    if (!iso) return false;
+    const dt = new Date(iso);
+    return Number.isFinite(dt.getTime()) && dt.getUTCFullYear() >= 2099;
+}
+
+function _getWiTrafficMetrics(wi) {
+    const limitBytes = Math.max(0, Number((wi && wi.traffic_limit_bytes) || 0));
+    const usedBytes = Math.max(0, Number((wi && wi.traffic_used_bytes) || 0));
+    const remainingBytes = (wi && wi.available_traffic_bytes != null)
+        ? Math.max(0, Number(wi.available_traffic_bytes))
+        : Math.max(0, limitBytes - usedBytes);
+    const effUsedBytes = Math.max(0, limitBytes - remainingBytes);
+    const usedPct = limitBytes > 0
+        ? Math.min(100, Math.max(0, Math.round((effUsedBytes / limitBytes) * 100)))
+        : 0;
+    const remainingPct = limitBytes > 0
+        ? Math.min(100, Math.max(0, Math.round((remainingBytes / limitBytes) * 100)))
+        : 0;
+    const wiStatus = String((wi && wi.status) || "").toUpperCase();
+    const exhausted = Boolean(wiStatus === "EXHAUSTED" || (limitBytes > 0 && remainingBytes <= 0));
+    return {
+        limitBytes,
+        usedBytes,
+        remainingBytes,
+        effUsedBytes,
+        usedPct,
+        remainingPct,
+        exhausted,
+    };
+}
+
 const _ICONS = {
     copy: `<svg class="icon-svg" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
     bolt: `<svg class="icon-svg" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
@@ -179,7 +211,7 @@ export async function loadAndRenderUserCabinet(root, options = {}) {
         const wiActive = _wiHasActivePeriod(d.wi);
         const urlParams = new URLSearchParams(window.location.search);
         const requestedTab = urlParams.get("tab");
-        if (requestedTab && ["connect", "tariffs", "profile"].includes(requestedTab)) {
+        if (requestedTab && ["connect", "tariffs", "profile", "more"].includes(requestedTab)) {
             _state.tab = requestedTab;
         } else {
             _state.tab = (stdActive || wiActive) ? "connect" : "tariffs";
@@ -298,6 +330,7 @@ function _render(root, { preserveScroll = true, loadOptions = _state.loadOptions
     const d = _state.data;
     if (!d) return;
     const prevGuideOpen = Boolean(root.querySelector("#connectGuide")?.open);
+    const prevAddDeviceOpen = Boolean(root.querySelector("#connectAddDeviceDetails")?.open);
     const prevScrollY = preserveScroll ? window.scrollY : 0;
     const stdActive = Boolean(d.standard && d.standard.active);
     const wiActive = _wiHasActivePeriod(d.wi);
@@ -409,6 +442,10 @@ function _render(root, { preserveScroll = true, loadOptions = _state.loadOptions
         animateViewSwap(isFreshShell ? root : body, { direction });
     }
 
+    if (prevAddDeviceOpen) {
+        const nextAddDev = root.querySelector("#connectAddDeviceDetails");
+        if (nextAddDev) nextAddDev.open = true;
+    }
     if (prevGuideOpen) {
         const nextGuide = root.querySelector("#connectGuide");
         if (nextGuide) nextGuide.open = true;
@@ -440,12 +477,12 @@ function _buildGuideHtml() {
                         <button type="button" class="pill-btn pill-btn-with-icon ${_state.platform === key ? "active" : ""}" aria-pressed="${_state.platform === key ? "true" : "false"}" data-platform="${key}">${platformIcons[key] || ""}<span>${label}</span></button>
                     `).join("")}
                 </div>
-                <div class="field" style="gap:6px;">
+                <div class="field" style="gap:8px;">
                     ${clients.map((c) => `
                         <div class="client-row">
                             <div>
                                 <div style="font-weight:600; font-size:13px;">${escapeHtml(c.name)}</div>
-                                <div class="muted" style="font-size:11px;">${escapeHtml(c.sub)}</div>
+                                <div class="muted" style="font-size:12px;">${escapeHtml(c.sub)}</div>
                             </div>
                             <button type="button" class="btn btn-sm" data-download="${escapeHtml(c.url)}">Скачать</button>
                         </div>
@@ -480,8 +517,8 @@ function _renderConnectTab(body, d, reload, root) {
             <section class="hero-section">
                 <div class="hero-title-group">
                     <span class="hero-status err">Ограничение доступа</span>
-                    <h1 class="hero-headline-lg" style="color:var(--accent-red);">Обслуживание приостановлено</h1>
-                    <p class="hero-sub">Доступ к сервису временно ограничен администратором. Если у вас возникли вопросы по оплате или настройке, напишите нам в поддержку.</p>
+                    <h1 class="hero-headline-lg" style="color:var(--accent-red);">Доступ приостановлен</h1>
+                    <p class="hero-sub">Доступ временно ограничен. Напишите в поддержку — поможем разобраться.</p>
                 </div>
                 ${d.support && d.support.support_url ? `
                     <button id="holdContactSupportBtn" type="button" class="btn btn-primary btn-lg">Написать в поддержку</button>
@@ -546,15 +583,15 @@ function _renderConnectTab(body, d, reload, root) {
     }
 
     const { isStdGrace, graceHoursLeft } = _getStdGraceInfo(d, std);
+    const stdIsPermanent = _isPermanentIso(std.expires_at);
 
     const wiStatus = String(wi.status || "").toUpperCase();
     const wiPending = Boolean(wiHasPeriod && wiStatus === "PENDING");
-    const wiLimitBytes = Number(wi.traffic_limit_bytes || 0);
-    const wiUsedBytes = Number(wi.traffic_used_bytes || 0);
-    const wiRemainingBytes = Math.max(0, wiLimitBytes - wiUsedBytes);
+    const wiMetrics = _getWiTrafficMetrics(wi);
+    const wiRemainingBytes = wiMetrics.remainingBytes;
     const wiRemainingGb = formatBytesGb(wiRemainingBytes);
-    const wiRemainingPct = wiLimitBytes > 0 ? Math.min(100, Math.max(0, Math.round((wiRemainingBytes / wiLimitBytes) * 100))) : 0;
-    const wiExhausted = Boolean(wiHasPeriod && (wiStatus === "EXHAUSTED" || (wiLimitBytes > 0 && wiUsedBytes >= wiLimitBytes)));
+    const wiRemainingPct = wiMetrics.remainingPct;
+    const wiExhausted = Boolean(wiHasPeriod && wiMetrics.exhausted);
 
     const _shortDate = (iso) => {
         const dStr = _safeFormatDate(iso);
@@ -577,14 +614,13 @@ function _renderConnectTab(body, d, reload, root) {
                     </div>
                     <div class="channel-meta">
                         <span style="white-space:nowrap;">${Number(std.device_limit || 2)} устр.</span>
-                        <span style="white-space:nowrap;">${isStdGrace ? `~${graceHoursLeft} ч.` : (stdShortDate ? `до ${stdShortDate}` : "")}</span>
+                        <span style="white-space:nowrap;">${isStdGrace ? `~${graceHoursLeft} ч.` : (stdIsPermanent ? "Бессрочно" : (stdShortDate ? `до ${stdShortDate}` : ""))}</span>
                     </div>
-                    <span class="channel-action">Тарифы →</span>
                 </div>
             </button>
         `
         : `
-            <button type="button" class="channel-tile is-inactive" data-jump-tariffs="1">
+            <button type="button" class="channel-tile is-inactive" data-quick-buy="standard">
                 <div class="channel-tile-head">
                     <span class="channel-name">Стандарт</span>
                     <span class="channel-indicator"></span>
@@ -593,7 +629,7 @@ function _renderConnectTab(body, d, reload, root) {
                 <div class="channel-foot">
                     <div class="channel-meta">
                         <span>Не подключён</span>
-                        <span>Подключить</span>
+                        <span class="channel-action">Подключить</span>
                     </div>
                 </div>
             </button>
@@ -615,12 +651,11 @@ function _renderConnectTab(body, d, reload, root) {
                         <span style="white-space:nowrap;">${Number(wi.device_limit || 1)} устр.</span>
                         <span style="white-space:nowrap;">${wiPending ? "Настраивается" : (wiShortDate ? `до ${wiShortDate}` : "")}</span>
                     </div>
-                    <span class="channel-action">Тарифы →</span>
                 </div>
             </button>
         `
         : `
-            <button type="button" class="channel-tile is-wi is-inactive" data-jump-tariffs="1">
+            <button type="button" class="channel-tile is-wi is-inactive" data-quick-buy="wi">
                 <div class="channel-tile-head">
                     <span class="channel-name">Белый интернет</span>
                     <span class="channel-indicator"></span>
@@ -629,7 +664,7 @@ function _renderConnectTab(body, d, reload, root) {
                 <div class="channel-foot">
                     <div class="channel-meta">
                         <span>Не подключён</span>
-                        <span>Подключить</span>
+                        <span class="channel-action">Подключить</span>
                     </div>
                 </div>
             </button>
@@ -638,6 +673,87 @@ function _renderConnectTab(body, d, reload, root) {
     const isWiOnlyExhausted = Boolean(!std.active && wiExhausted);
     const isWiOnlyPending = Boolean(!std.active && wiPending);
     const hasBothActive = Boolean(std.active && wiHasPeriod && !wiExhausted && !wiPending);
+    const hasDevices = Boolean((d.devices || []).length > 0);
+    const payDisabled = Boolean(d.financial_hold || d.payments_maintenance);
+
+    const installStepsHtml = `
+        <div class="connect-flow-step">
+            <div class="connect-flow-head">
+                <span class="connect-step-badge" aria-hidden="true">1</span>
+                <h2 class="connect-step-title">Установите приложение</h2>
+            </div>
+            <p class="connect-step-sub">Скачайте клиент для вашего устройства или откройте пошаговую видеоинструкцию</p>
+
+            ${_buildGuideHtml()}
+
+            <button id="openGuidesFromConnectBtn" type="button" class="guides-trigger-card">
+                <span class="settings-left">
+                    <span class="guides-trigger-icon" aria-hidden="true">${_ICONS.book}</span>
+                    <span>
+                        <span style="display:block; font-weight:600; font-size:14px; color:var(--text-primary);">Пошаговая инструкция</span>
+                        <span style="display:block; font-size:12px; color:var(--text-secondary);">iOS, Android, ПК / Mac, видео и частые вопросы</span>
+                    </span>
+                </span>
+                <span class="node-chevron" style="display:inline-flex; flex-shrink:0;">${_ICONS.chevronRight}</span>
+            </button>
+        </div>
+
+        <div class="connect-flow-step">
+            <div class="connect-flow-head">
+                <span class="connect-step-badge" aria-hidden="true">2</span>
+                <h2 class="connect-step-title">Подключите профиль</h2>
+            </div>
+            <p class="connect-step-sub">После установки нажмите кнопку ниже, и профиль добавится автоматически</p>
+
+            <div class="connect-dock">
+                ${desktopFirst ? `
+                    <button type="button" data-open-client="happ" class="btn btn-primary btn-lg">${_ICONS.bolt} Подключить в Happ</button>
+                    <button type="button" data-open-client="incy" class="btn btn-secondary" style="width:100%;">${_ICONS.globe} Подключить в INCY</button>
+                ` : `
+                    <button type="button" data-open-client="incy" class="btn btn-primary btn-lg">${_ICONS.globe} Подключить в INCY</button>
+                    <button type="button" data-open-client="happ" class="btn btn-secondary" style="width:100%;">${_ICONS.bolt} Подключить в Happ</button>
+                `}
+                ${(subUrl || backupSubUrl) ? `
+                    <div class="connect-dock-divider" aria-hidden="true"></div>
+                    <div class="sub-links-group">
+                        ${subUrl ? `
+                            <button type="button" class="sub-link-row" data-copy-link="${escapeHtml(subUrl)}" data-copy-toast="Основная ссылка скопирована" title="Нажмите, чтобы скопировать основную ссылку">
+                                <span class="sub-link-info">
+                                    <span class="sub-link-label">Основная ссылка</span>
+                                    <span class="sub-link-text">${escapeHtml(subUrl)}</span>
+                                </span>
+                                <span class="sub-link-action">${_ICONS.copy}<span data-copy-label>Копировать</span></span>
+                            </button>
+                        ` : ""}
+                        ${backupSubUrl ? `
+                            <button type="button" class="sub-link-row" data-copy-link="${escapeHtml(backupSubUrl)}" data-copy-toast="Резервная ссылка скопирована" title="Нажмите, чтобы скопировать резервную ссылку">
+                                <span class="sub-link-info">
+                                    <span class="sub-link-label">Резервная (прямая)</span>
+                                    <span class="sub-link-text">${escapeHtml(backupSubUrl)}</span>
+                                </span>
+                                <span class="sub-link-action">${_ICONS.copy}<span data-copy-label>Копировать</span></span>
+                            </button>
+                        ` : ""}
+                    </div>
+                    ${backupSubUrl ? `<div class="sub-links-hint">Если основная ссылка открывается медленно, используйте резервную</div>` : ""}
+                ` : ""}
+            </div>
+        </div>
+    `;
+
+    const troubleshootHtml = `
+        <div class="troubleshoot-box" style="margin-top:0;">
+            <div class="troubleshoot-title">
+                <span class="status-dot warn" style="width:6px; height:6px;"></span>
+                <span>Если нет подключения:</span>
+            </div>
+            <span>• Выберите другую локацию в списке приложения</span>
+            <span>• Обновите подписку (потяните список серверов вниз)</span>
+            ${d.support && d.support.support_url ? `
+                <button id="connectSupportBtn" type="button" class="btn btn-sm" style="margin-top:8px; width:100%;">${_ICONS.message} Написать в поддержку</button>
+            ` : `<span>• Напишите в поддержку (раздел «Ещё»), если ничего не изменилось</span>`}
+        </div>
+    `;
 
     body.innerHTML = `
         <section class="hero-section">
@@ -645,16 +761,26 @@ function _renderConnectTab(body, d, reload, root) {
                 <span class="hero-status ${isStdGrace || isWiOnlyExhausted ? "warn" : (isWiOnlyPending ? "muted" : "")}">${isStdGrace ? `Льготный период · ~${graceHoursLeft} ч.` : (isWiOnlyExhausted ? "Белый интернет" : (isWiOnlyPending ? "Белый интернет" : "Подписка активна"))}</span>
                 <h1 class="hero-headline-lg">${isStdGrace ? "Подписка закончилась" : (isWiOnlyExhausted ? "Трафик закончился" : (isWiOnlyPending ? "Настраивается" : "Подключение готово"))}</h1>
                 <p class="hero-sub">${isStdGrace
-                    ? `Основной срок подписки закончился, но доступ сохранён ещё на ~${graceHoursLeft} ч., чтобы вы успели продлить подписку без отключения.`
+                    ? `Срок подписки истёк, но доступ работает ещё ~${graceHoursLeft} ч. Продлите сейчас, чтобы связь не прервалась.`
                     : (isWiOnlyExhausted
                         ? "Пополните пакет трафика или выберите тариф на вкладке «Тарифы»"
                         : (isWiOnlyPending
-                            ? "Подписка активируется автоматически. Доступ появится сразу после завершения настройки."
+                            ? "Настраиваем подключение. Доступ заработает через пару минут."
                             : (hasBothActive ? "Стандарт и Белый интернет работают по одной ссылке" : "Выберите приложение ниже или скопируйте ссылку")))}</p>
             </div>
 
+            ${d.payments_maintenance && (isStdGrace || wiExhausted) ? `
+                <div class="notice-box notice-warn" style="margin:0;">
+                    <span style="display:flex; align-items:center; gap:8px;">${_ICONS.wrench}<span>Идут техработы — оплата временно на паузе. Активные подписки работают как обычно.</span></span>
+                </div>
+            ` : ""}
+
             ${isStdGrace ? `
-                <button id="graceRenewBtn" type="button" class="btn btn-primary btn-lg">Продлить подписку</button>
+                <button id="graceRenewBtn" type="button" class="btn btn-primary btn-lg" ${payDisabled ? "disabled" : ""}>Продлить подписку</button>
+            ` : ""}
+
+            ${wiExhausted ? `
+                <button id="wiExhaustedTopupBtn" type="button" class="btn btn-primary btn-lg" ${payDisabled || wiPending ? "disabled" : ""}>Докупить трафик</button>
             ` : ""}
 
             <div class="channels-grid">
@@ -662,90 +788,56 @@ function _renderConnectTab(body, d, reload, root) {
                 ${wiTileHtml}
             </div>
 
-            <div class="connect-flow-step">
-                <div class="connect-flow-head">
-                    <span class="connect-step-badge" aria-hidden="true">1</span>
-                    <h2 class="connect-step-title">Установите приложение</h2>
-                </div>
-                <p class="connect-step-sub">Скачайте клиент для вашего устройства или откройте пошаговую видеоинструкцию</p>
-
-                ${_buildGuideHtml()}
-
-                <button id="openGuidesFromConnectBtn" type="button" class="guides-trigger-card">
-                    <span class="settings-left">
-                        <span class="guides-trigger-icon" aria-hidden="true">${_ICONS.book}</span>
-                        <span>
-                            <span style="display:block; font-weight:600; font-size:14px; color:var(--text-primary);">Пошаговая инструкция</span>
-                            <span style="display:block; font-size:12px; color:var(--text-secondary);">iOS, Android, ПК / Mac, видео и частые вопросы</span>
-                        </span>
-                    </span>
-                    <span class="node-chevron" style="display:inline-flex; flex-shrink:0;">${_ICONS.chevronRight}</span>
-                </button>
-            </div>
-
-            <div class="connect-flow-step">
-                <div class="connect-flow-head">
-                    <span class="connect-step-badge" aria-hidden="true">2</span>
-                    <h2 class="connect-step-title">Подключите профиль</h2>
-                </div>
-                <p class="connect-step-sub">После установки нажмите кнопку ниже, и профиль добавится автоматически</p>
-
-                <div class="connect-dock">
-                    ${desktopFirst ? `
-                        <button type="button" data-open-client="happ" class="btn btn-primary btn-lg">${_ICONS.bolt} Подключить в Happ</button>
-                        <button type="button" data-open-client="incy" class="btn btn-secondary" style="width:100%;">${_ICONS.globe} Подключить в INCY</button>
-                    ` : `
-                        <button type="button" data-open-client="incy" class="btn btn-primary btn-lg">${_ICONS.globe} Подключить в INCY</button>
-                        <button type="button" data-open-client="happ" class="btn btn-secondary" style="width:100%;">${_ICONS.bolt} Подключить в Happ</button>
-                    `}
-                    ${(subUrl || backupSubUrl) ? `
-                        <div class="connect-dock-divider" aria-hidden="true"></div>
-                        <div class="sub-links-group">
-                            ${subUrl ? `
-                                <button type="button" class="sub-link-row" data-copy-link="${escapeHtml(subUrl)}" data-copy-toast="Основная ссылка скопирована" title="Нажмите, чтобы скопировать основную ссылку">
-                                    <span class="sub-link-info">
-                                        <span class="sub-link-label">Основная ссылка</span>
-                                        <span class="sub-link-text">${escapeHtml(subUrl)}</span>
-                                    </span>
-                                    <span class="sub-link-action">${_ICONS.copy}<span data-copy-label>Копировать</span></span>
-                                </button>
-                            ` : ""}
-                            ${backupSubUrl ? `
-                                <button type="button" class="sub-link-row" data-copy-link="${escapeHtml(backupSubUrl)}" data-copy-toast="Резервная ссылка скопирована" title="Нажмите, чтобы скопировать резервную ссылку">
-                                    <span class="sub-link-info">
-                                        <span class="sub-link-label">Резервная (прямая)</span>
-                                        <span class="sub-link-text">${escapeHtml(backupSubUrl)}</span>
-                                    </span>
-                                    <span class="sub-link-action">${_ICONS.copy}<span data-copy-label>Копировать</span></span>
-                                </button>
-                            ` : ""}
-                        </div>
-                        ${backupSubUrl ? `<div class="sub-links-hint">Используйте резервную ссылку, если по основной наблюдаются задержки</div>` : ""}
-                    ` : ""}
-                </div>
-            </div>
-
-            <div class="troubleshoot-box" style="margin-top:0;">
-                <div class="troubleshoot-title">
-                    <span class="status-dot warn" style="width:6px; height:6px;"></span>
-                    <span>Если нет подключения:</span>
-                </div>
-                <span>• Выберите другую локацию в списке приложения</span>
-                <span>• Обновите подписку (потяните список серверов вниз)</span>
-                ${d.support && d.support.support_url ? `
-                    <button id="connectSupportBtn" type="button" class="btn btn-sm" style="margin-top:6px; width:100%;">${_ICONS.message} Написать в поддержку</button>
-                ` : `<span>• Напишите в поддержку (раздел «Ещё»), если ничего не изменилось</span>`}
-            </div>
+            ${hasDevices ? "" : `
+                ${installStepsHtml}
+                ${troubleshootHtml}
+            `}
         </section>
 
         ${_buildDevicesSectionHtml(d)}
+
+        ${hasDevices ? `
+            <details class="guide-details" id="connectAddDeviceDetails">
+                <summary class="guide-summary">
+                    <span>Установить приложение / Подключить ещё устройство</span>
+                    <span class="disclosure-pill"><span>Открыть</span>${_ICONS.chevronDown}</span>
+                </summary>
+                <div class="guide-body" style="display:flex; flex-direction:column; gap:12px;">
+                    ${installStepsHtml}
+                </div>
+            </details>
+            ${troubleshootHtml}
+        ` : ""}
     `;
+
+    const connectModalHelpers = {
+        getStdGraceInfo: _getStdGraceInfo,
+        safeFormatDate: _safeFormatDate,
+        serverNowMs: _serverNowMs,
+        onTabSwitch: (tab) => { _state.tab = tab; },
+    };
 
     body.querySelectorAll("[data-jump-tariffs]").forEach((btn) => {
         btn.addEventListener("click", () => {
             _state.tab = "tariffs";
             _render(root, { preserveScroll: false });
             _scrollTopSmooth();
+        });
+    });
+    body.querySelectorAll("[data-quick-buy]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            if (payDisabled) {
+                _state.tab = "tariffs";
+                _render(root, { preserveScroll: false });
+                _scrollTopSmooth();
+                return;
+            }
+            const target = btn.dataset.quickBuy;
+            if (target === "standard") {
+                _openStandardPlanModal(d, "buy", reload, connectModalHelpers);
+            } else if (target === "wi") {
+                _openWiPurchaseModal(d, "buy", reload, connectModalHelpers);
+            }
         });
     });
     body.querySelectorAll("[data-open-client]").forEach((btn) => {
@@ -777,9 +869,15 @@ function _renderConnectTab(body, d, reload, root) {
     const graceBtn = body.querySelector("#graceRenewBtn");
     if (graceBtn) {
         graceBtn.addEventListener("click", () => {
-            _state.tab = "tariffs";
-            _render(root, { preserveScroll: false });
-            _scrollTopSmooth();
+            if (payDisabled) return;
+            _openStandardPlanModal(d, "renew", reload, connectModalHelpers);
+        });
+    }
+    const wiExhaustedBtn = body.querySelector("#wiExhaustedTopupBtn");
+    if (wiExhaustedBtn) {
+        wiExhaustedBtn.addEventListener("click", () => {
+            if (payDisabled || wiPending) return;
+            _openWiManageModal(d, reload, connectModalHelpers);
         });
     }
     _bindGuideEvents(body, root);
@@ -797,13 +895,33 @@ function _renderConnectTab(body, d, reload, root) {
 }
 
 function _renderTariffsTab(body, d, reload) {
-    const bal = d.balance || { real: 0, bonus: 0, total: 0 };
+    const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
+    const balTotal = Math.max(0, Number(bal.total || 0));
+    const balDebt = Math.max(0, Number(bal.debt || 0));
     const std = d.standard || {};
     const wi = d.wi || {};
     const pricing = d.pricing || {};
-    const minTopup = pricing.min_topup_rub || 20;
+    const ref = d.referrals || {};
+    const minTopup = Number(pricing.min_topup_rub || 20);
+    const payDisabled = Boolean(d.financial_hold || d.payments_maintenance);
+    const topupBlocked = Boolean(d.topup_blocked);
+    const topupDisabled = Boolean(payDisabled || topupBlocked);
+    const welcomeDiscountEligible = Boolean(ref.welcome_discount_eligible);
+    const welcomeDiscountPct = Number(ref.welcome_discount_pct || 25);
 
+    const stdIsPermanent = _isPermanentIso(std.expires_at);
     const stdLimit = Number(std.device_limit || 2);
+    const stdPendingLimit = std.pending_device_limit ? Number(std.pending_device_limit) : null;
+    const stdRenewLimit = stdPendingLimit || stdLimit;
+    const stdRenewPrice = std.autorenew_price_rub != null
+        ? Number(std.autorenew_price_rub)
+        : _calcStdPrice(d, stdRenewLimit, 30);
+    const stdAutoRenewShortfall = Boolean(
+        std.active && !stdIsPermanent && std.auto_renew_enabled && stdRenewPrice != null && (balDebt > 0 || balTotal < stdRenewPrice)
+    )
+        ? Math.max(0, balDebt + stdRenewPrice - balTotal)
+        : 0;
+
     const stdMin7 = _calcStdPrice(d, 2, 7);
     const stdMin30 = _calcStdPrice(d, 2, 30);
     const { isStdGrace, graceHoursLeft } = _getStdGraceInfo(d, std);
@@ -811,15 +929,24 @@ function _renderTariffsTab(body, d, reload) {
     const wiExpStr = _safeFormatDate(wi.expires_at);
 
     const wiBase = Number(pricing.wi_base_price_rub || 250);
-    const wiUsedGb = formatBytesGb(wi.traffic_used_bytes);
-    const wiTotalGb = formatBytesGb(wi.traffic_limit_bytes);
-    const wiPct = wi.traffic_limit_bytes > 0
-        ? Math.min(100, Math.round((wi.traffic_used_bytes / wi.traffic_limit_bytes) * 100))
-        : 0;
+    const wiExtra = Number(pricing.wi_extra_device_price_rub || 200);
+    const wiMetrics = _getWiTrafficMetrics(wi);
+    const wiUsedGb = formatBytesGb(wiMetrics.effUsedBytes);
+    const wiTotalGb = formatBytesGb(wiMetrics.limitBytes);
+    const wiPct = wiMetrics.usedPct;
     const wiCurLimit = Number(wi.device_limit || 1);
-    const wiMaxDevices = pricing.wi_max_devices || 3;
+    const wiPendingLimit = wi.pending_device_limit ? Number(wi.pending_device_limit) : null;
+    const wiRenewLimit = wiPendingLimit || wiCurLimit;
+    const wiRenewPrice = wi.autorenew_price_rub != null
+        ? Number(wi.autorenew_price_rub)
+        : (wiBase + Math.max(0, wiRenewLimit - 1) * wiExtra);
+    const wiHasPeriod = _wiHasActivePeriod(wi);
+    const wiAutoRenewShortfall = Boolean(wiHasPeriod && wi.auto_renew_enabled && (balDebt > 0 || balTotal < wiRenewPrice))
+        ? Math.max(0, balDebt + wiRenewPrice - balTotal)
+        : 0;
     const wiStatus = String(wi.status || "").toUpperCase();
     const wiPending = wiStatus === "PENDING";
+    const wiExhausted = Boolean(wiHasPeriod && wiMetrics.exhausted);
 
     body.innerHTML = `
         <section class="hero-title-group">
@@ -829,31 +956,45 @@ function _renderTariffsTab(body, d, reload) {
 
         ${d.financial_hold ? `
             <div class="notice-box notice-warn" style="margin-bottom:8px;">
-                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.alert}<span>Оплата и изменение подписок временно недоступны: профиль находится на проверке. Свяжитесь с поддержкой.</span></span>
+                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.alert}<span>Оплата временно ограничена — профиль на проверке. Напишите в поддержку.</span></span>
             </div>
         ` : (d.payments_maintenance ? `
             <div class="notice-box notice-warn" style="margin-bottom:8px;">
-                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.wrench}<span>Приём платежей временно приостановлен для проведения технических работ. Действующие подписки работают в штатном режиме.</span></span>
+                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.wrench}<span>Идут техработы — оплата временно на паузе. Активные подписки работают как обычно.</span></span>
             </div>
         ` : "")}
+
+        ${topupBlocked && !d.financial_hold ? `
+            <div class="notice-box notice-warn notice-compact" style="margin-bottom:8px;">
+                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.alert}<span>Новые пополнения временно ограничены. Напишите в поддержку.</span></span>
+            </div>
+        ` : ""}
+
+        ${balDebt > 0 ? `
+            <div class="notice-box notice-warn" style="margin-bottom:8px; flex-wrap:wrap;">
+                <span>На счёте задолженность ${balDebt} ₽ — оформление тарифов приостановлено до погашения</span>
+                <button type="button" class="btn btn-sm" data-quick-topup="${Math.max(minTopup, balDebt)}" ${topupDisabled ? "disabled" : ""}>Погасить ${balDebt} ₽</button>
+            </div>
+        ` : ""}
 
         <section class="balance-card">
             <div>
                 <div class="muted" style="font-size:12px;">Баланс аккаунта</div>
-                <div class="balance-value" style="white-space:nowrap;">${bal.total}&nbsp;₽</div>
+                <div class="balance-value" style="white-space:nowrap;">${balTotal}&nbsp;₽</div>
                 <div class="balance-sub">Основной: <span style="white-space:nowrap;">${bal.real}&nbsp;₽</span> · Бонусы: <span style="white-space:nowrap;">${bal.bonus}&nbsp;₽</span></div>
+                ${balDebt > 0 ? `<div class="balance-sub" style="color:var(--accent-red); margin-top:2px;">Задолженность: <span style="white-space:nowrap;">${balDebt}&nbsp;₽</span></div>` : ""}
             </div>
-            <button id="topupBtn" type="button" class="btn btn-secondary btn-sm">${_ICONS.plus} Пополнить</button>
+            <button id="topupBtn" type="button" class="btn btn-secondary btn-sm" ${topupDisabled ? "disabled" : ""}>${_ICONS.plus} Пополнить</button>
         </section>
 
-        <section class="plan-card ${std.active && !isStdGrace ? "plan-active" : ""}" ${isStdGrace ? 'style="border-color: rgba(245, 158, 11, 0.4);"' : ""}>
+        <section class="plan-card ${std.active && !isStdGrace ? "plan-active" : ""} ${isStdGrace ? "plan-warn" : ""}">
             <div class="row">
                 <div>
                     <h2 class="card-title">Стандарт</h2>
                     <div class="muted" style="font-size:12px;">Для дома, Wi-Fi и повседневного использования</div>
                 </div>
                 <span class="chip ${isStdGrace ? "chip-warn" : (std.active ? "chip-ok" : "chip-muted")}">
-                    ${isStdGrace ? `Продлить · ~${graceHoursLeft} ч.` : (std.active ? (stdExpStr ? `до ${stdExpStr}` : "Активен") : "Не подключён")}
+                    ${isStdGrace ? `Продлить · ~${graceHoursLeft} ч.` : (std.active ? (stdIsPermanent ? "Бессрочно" : (stdExpStr ? `до ${stdExpStr}` : "Активен")) : "Не подключён")}
                 </span>
             </div>
             <div class="plan-features">
@@ -861,37 +1002,55 @@ function _renderTariffsTab(body, d, reload) {
                 <span>• Работает через приложение по единой ссылке подключения</span>
             </div>
             ${std.active ? `
-                <label class="toggle-row" for="stdAutoRenewChk">
-                    <span class="toggle-label">Автопродление с баланса (${stdLimit} устр.)</span>
-                    <span class="switch">
-                        <input id="stdAutoRenewChk" type="checkbox" ${std.auto_renew_enabled ? "checked" : ""}>
-                        <span class="switch-track"></span>
-                    </span>
-                </label>
+                ${stdPendingLimit ? `
+                    <div class="notice-box notice-info notice-compact">
+                        <span>Со следующего периода: <strong style="color:var(--text-primary);">${stdPendingLimit} устр.</strong></span>
+                    </div>
+                ` : ""}
+                ${!stdIsPermanent ? `
+                    <label class="toggle-row" for="stdAutoRenewChk">
+                        <span class="toggle-label">Автопродление с баланса${stdRenewPrice != null ? ` · ${stdRenewPrice} ₽ / 30 дн.` : ` (${stdRenewLimit} устр.)`}</span>
+                        <span class="switch">
+                            <input id="stdAutoRenewChk" type="checkbox" ${std.auto_renew_enabled ? "checked" : ""}>
+                            <span class="switch-track"></span>
+                        </span>
+                    </label>
+                    ${stdAutoRenewShortfall > 0 ? `
+                        <div class="notice-box notice-warn notice-compact">
+                            <span>Не хватает ${stdAutoRenewShortfall} ₽ для следующего продления</span>
+                            <button type="button" class="btn btn-sm" data-quick-topup="${Math.max(minTopup, stdAutoRenewShortfall)}" ${topupDisabled ? "disabled" : ""}>Пополнить ${Math.max(minTopup, stdAutoRenewShortfall)} ₽</button>
+                        </div>
+                    ` : ""}
+                ` : ""}
                 ${isStdGrace ? `
-                    <button id="stdRenewBtn" type="button" class="btn btn-primary btn-lg">Продлить подписку</button>
+                    <button id="stdRenewBtn" type="button" class="btn btn-primary btn-lg" ${payDisabled ? "disabled" : ""}>Продлить подписку</button>
+                ` : (stdIsPermanent ? `
+                    <button id="stdDevicesBtn" type="button" class="btn" style="width:100%;">Устройств: ${stdLimit} · Изменить</button>
                 ` : `
                     <div class="connect-pair">
-                        <button id="stdRenewBtn" type="button" class="btn btn-primary">Продлить</button>
+                        <button id="stdRenewBtn" type="button" class="btn btn-primary" ${payDisabled ? "disabled" : ""}>Продлить</button>
                         <button id="stdDevicesBtn" type="button" class="btn">Устройств: ${stdLimit} · Изменить</button>
                     </div>
-                `}
+                `)}
             ` : `
+                ${welcomeDiscountEligible ? `
+                    <div><span class="chip chip-ok">Скидка ${welcomeDiscountPct}% на первый заказ</span></div>
+                ` : ""}
                 <div class="plan-meta-row">
                     <span class="plan-price-tag">${stdMin7 != null ? `от ${stdMin7} ₽ / 7 дн.` : "7 дн."} · ${stdMin30 != null ? `от ${stdMin30} ₽ / 30 дн.` : "30 дн."}</span>
-                    <button id="stdBuyBtn" type="button" class="btn btn-primary">Выбрать</button>
+                    <button id="stdBuyBtn" type="button" class="btn btn-primary" ${payDisabled ? "disabled" : ""}>Подключить</button>
                 </div>
             `}
         </section>
 
-        <section class="plan-card plan-wi ${wi.active && !wiPending ? "plan-active" : ""}">
+        <section class="plan-card plan-wi ${wi.active && !wiPending && !wiExhausted ? "plan-active" : ""}">
             <div class="row">
                 <div>
                     <h2 class="card-title">Белый интернет</h2>
                     <div class="muted" style="font-size:12px;">Для мобильной сети при жёстких ограничениях доступа</div>
                 </div>
                 <span class="chip ${
-                    wiStatus === "EXHAUSTED"
+                    wiExhausted
                         ? "chip-warn"
                         : wiPending
                             ? "chip-muted"
@@ -900,7 +1059,7 @@ function _renderTariffsTab(body, d, reload) {
                                 : "chip-muted"
                 }">
                     ${
-                        wiStatus === "EXHAUSTED"
+                        wiExhausted
                             ? "Трафик исчерпан"
                             : wiPending
                                 ? "Активация..."
@@ -916,7 +1075,7 @@ function _renderTariffsTab(body, d, reload) {
                 <span>• Работает отдельно от «Стандарта» или вместе с ним</span>
                 <span>• 50 ГБ трафика на каждое устройство, срок 30 дней</span>
             </div>
-            ${_wiHasActivePeriod(wi) ? `
+            ${wiHasPeriod ? `
                 <div class="field">
                     <div class="row muted" style="font-size:12px;">
                         <span class="tabular">Трафик: <strong style="color:var(--text-primary);">${wiUsedGb} / ${wiTotalGb} ГБ</strong></span>
@@ -924,22 +1083,36 @@ function _renderTariffsTab(body, d, reload) {
                     </div>
                     <div class="progress-track"><div class="progress-fill" style="transform:scaleX(${(wiPct / 100).toFixed(3)});"></div></div>
                 </div>
+                ${wiPendingLimit ? `
+                    <div class="notice-box notice-info notice-compact">
+                        <span>Со следующего периода: <strong style="color:var(--text-primary);">${wiPendingLimit} устр.</strong></span>
+                    </div>
+                ` : ""}
                 <label class="toggle-row" for="wiAutoRenewChk">
-                    <span class="toggle-label">Автопродление с баланса</span>
+                    <span class="toggle-label">Автопродление с баланса · ${wiRenewPrice} ₽ / 30 дн.</span>
                     <span class="switch switch-wi">
                         <input id="wiAutoRenewChk" type="checkbox" ${wi.auto_renew_enabled ? "checked" : ""}>
                         <span class="switch-track"></span>
                     </span>
                 </label>
+                ${wiAutoRenewShortfall > 0 ? `
+                    <div class="notice-box notice-warn notice-compact">
+                        <span>Не хватает ${wiAutoRenewShortfall} ₽ для следующего продления</span>
+                        <button type="button" class="btn btn-sm" data-quick-topup="${Math.max(minTopup, wiAutoRenewShortfall)}" ${topupDisabled ? "disabled" : ""}>Пополнить ${Math.max(minTopup, wiAutoRenewShortfall)} ₽</button>
+                    </div>
+                ` : ""}
                 <div class="connect-pair">
-                    <button id="wiRenewBtn" type="button" class="btn btn-primary" ${wiPending ? "disabled" : ""}>Продлить +30 дн.</button>
-                    <button id="wiManageBtn" type="button" class="btn" ${wiPending ? "disabled" : ""}>Докупить ГБ / Слоты</button>
+                    <button id="wiRenewBtn" type="button" class="btn btn-primary" ${wiPending || payDisabled ? "disabled" : ""}>Продлить +30 дн.</button>
+                    <button id="wiManageBtn" type="button" class="btn" ${wiPending ? "disabled" : ""}>Слоты и трафик</button>
                 </div>
                 ${wiPending ? `<div class="muted" style="font-size:12px;">Доступно после завершения активации</div>` : ""}
             ` : `
+                ${welcomeDiscountEligible ? `
+                    <div><span class="chip chip-ok">Скидка ${welcomeDiscountPct}% на первый заказ</span></div>
+                ` : ""}
                 <div class="plan-meta-row">
                     <span class="plan-price-tag">от ${wiBase} ₽ / 30 дн.</span>
-                    <button id="wiBuyBtn" type="button" class="btn btn-primary">Выбрать</button>
+                    <button id="wiBuyBtn" type="button" class="btn btn-primary" ${payDisabled ? "disabled" : ""}>Подключить</button>
                 </div>
             `}
         </section>
@@ -951,7 +1124,16 @@ function _renderTariffsTab(body, d, reload) {
             return false;
         }
         if (d.payments_maintenance) {
-            showToast("Приём платежей временно приостановлен (техработы)", "error");
+            showToast("Идут техработы — оплата временно на паузе", "error");
+            return false;
+        }
+        return true;
+    };
+
+    const checkCanTopup = () => {
+        if (!checkCanPay()) return false;
+        if (topupBlocked) {
+            showToast("Новые пополнения временно ограничены. Напишите в поддержку.", "error");
             return false;
         }
         return true;
@@ -965,7 +1147,15 @@ function _renderTariffsTab(body, d, reload) {
     };
 
     body.querySelector("#topupBtn").addEventListener("click", () => {
-        if (checkCanPay()) _openTopupModal(minTopup, reload, modalHelpers.onTabSwitch);
+        if (checkCanTopup()) _openTopupModal(minTopup, reload, modalHelpers.onTabSwitch);
+    });
+
+    body.querySelectorAll("[data-quick-topup]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            if (checkCanTopup()) {
+                _openTopupModal(minTopup, reload, modalHelpers.onTabSwitch, Number(btn.dataset.quickTopup));
+            }
+        });
     });
 
     const stdBuyBtn = body.querySelector("#stdBuyBtn");
@@ -980,17 +1170,18 @@ function _renderTariffsTab(body, d, reload) {
 
     const stdDevBtn = body.querySelector("#stdDevicesBtn");
     if (stdDevBtn) stdDevBtn.addEventListener("click", () => {
-        if (checkCanPay()) _openStandardDevicesModal(d, reload, modalHelpers);
+        _openStandardDevicesModal(d, reload, modalHelpers);
     });
 
-    _bindAutoRenewToggle(body.querySelector("#stdAutoRenewChk"), "standard", "standard");
+    const rerenderTariffs = () => _renderTariffsTab(body, _state.data || d, reload);
+    _bindAutoRenewToggle(body.querySelector("#stdAutoRenewChk"), "standard", "standard", rerenderTariffs);
 
     const wiBuyBtn = body.querySelector("#wiBuyBtn");
     if (wiBuyBtn) wiBuyBtn.addEventListener("click", () => {
         if (checkCanPay()) _openWiPurchaseModal(d, "buy", reload, modalHelpers);
     });
 
-    _bindAutoRenewToggle(body.querySelector("#wiAutoRenewChk"), "wi", "wi");
+    _bindAutoRenewToggle(body.querySelector("#wiAutoRenewChk"), "wi", "wi", rerenderTariffs);
 
     const wiRenewBtn = body.querySelector("#wiRenewBtn");
     if (wiRenewBtn && !wiPending) {
@@ -1002,13 +1193,13 @@ function _renderTariffsTab(body, d, reload) {
     const wiManageBtn = body.querySelector("#wiManageBtn");
     if (wiManageBtn && !wiPending) {
         wiManageBtn.addEventListener("click", () => {
-            if (checkCanPay()) _openWiManageModal(d, reload, modalHelpers);
+            _openWiManageModal(d, reload, modalHelpers);
         });
     }
 }
 
 /** Привязать переключатель автопродления с защитой от двойного нажатия. */
-function _bindAutoRenewToggle(chk, scope, stateKey) {
+function _bindAutoRenewToggle(chk, scope, stateKey, onChanged = null) {
     if (!chk) return;
     let inFlight = false;
     chk.addEventListener("change", async () => {
@@ -1023,6 +1214,7 @@ function _bindAutoRenewToggle(chk, scope, stateKey) {
                 _state.data[stateKey].auto_renew_enabled = nextVal;
             }
             showToast(nextVal ? "Автопродление включено" : "Автопродление выключено");
+            if (typeof onChanged === "function") onChanged();
         } catch (err) {
             chk.checked = !nextVal;
             if (_state.data && _state.data[stateKey]) {
@@ -1040,21 +1232,17 @@ function _bindAutoRenewToggle(chk, scope, stateKey) {
 function _buildDevicesSectionHtml(d) {
     const devices = [...(d.devices || [])].sort((a, b) => (a.id || 0) - (b.id || 0));
     const std = d.standard || {};
-    const stdActive = Boolean(std && std.active);
+    const stdActive = Boolean(!d.financial_hold && std && std.active);
     const wi = d.wi || {};
-    const wiActive = _wiHasActivePeriod(wi);
+    const wiActive = Boolean(!d.financial_hold && _wiHasActivePeriod(wi));
+    const hasActiveSubs = Boolean(stdActive || wiActive);
     const wiLimit = Number(wi.device_limit || 1);
     const stdLimit = Number(std.device_limit || 2);
-    const totalLimit = Math.max((stdActive ? stdLimit : 0) + (wiActive ? wiLimit : 0), 1);
-    const isLimitReached = devices.length >= totalLimit;
+    const totalLimit = hasActiveSubs ? ((stdActive ? stdLimit : 0) + (wiActive ? wiLimit : 0)) : 0;
+    const isLimitReached = Boolean(hasActiveSubs && totalLimit > 0 && devices.length >= totalLimit);
     const stdAssignedCount = stdActive ? devices.filter((dev) => dev.is_std_assigned).length : 0;
     const biAssignedCount = wiActive ? devices.filter((dev) => dev.is_bi_assigned).length : 0;
-    const isWiExhausted = Boolean(
-        wiActive && (
-            String(wi.status || "").toUpperCase() === "EXHAUSTED"
-            || (wi.traffic_limit_bytes > 0 && wi.traffic_used_bytes >= wi.traffic_limit_bytes)
-        )
-    );
+    const isWiExhausted = Boolean(wiActive && _getWiTrafficMetrics(wi).exhausted);
     const needStdToggles = Boolean(
         stdActive && (devices.length > stdLimit || stdAssignedCount < devices.length || (wiActive && devices.length > 1))
     );
@@ -1138,28 +1326,32 @@ function _buildDevicesSectionHtml(d) {
         }).join("")}</div>`;
 
     const headerChips = [];
-    if (stdActive && wiActive) {
+    const bothActive = Boolean(stdActive && wiActive);
+    if (bothActive) {
         headerChips.push(`<span class="chip chip-muted">Стандарт: ${stdAssignedCount} из ${stdLimit}</span>`);
     }
     if (wiActive) {
         if (isWiExhausted) {
             headerChips.push(`<span class="chip chip-warn">Белый интернет: 0 ГБ</span>`);
-        } else if (stdActive || totalLimit !== wiLimit) {
+        } else if (bothActive) {
             headerChips.push(`<span class="chip chip-wi">Белый интернет: ${biAssignedCount} из ${wiLimit}</span>`);
         }
     }
     const headerChipsHtml = headerChips.join("");
+    const singleTariffLimit = stdActive ? stdLimit : (wiActive ? wiLimit : 0);
 
     return `
         <section class="section-block">
             <div class="section-head">
                 <div class="section-title-wrap">
                     <h2 class="section-title">Устройства</h2>
-                    <span class="mono-badge" style="white-space:nowrap;">${devices.length}&nbsp;/&nbsp;${totalLimit}</span>
+                    ${!hasActiveSubs
+                        ? `<span class="mono-badge" style="white-space:nowrap;">${devices.length}</span>`
+                        : (!bothActive ? `<span class="mono-badge" style="white-space:nowrap;">${devices.length}&nbsp;/&nbsp;${singleTariffLimit}</span>` : "")}
                 </div>
                 <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
                     <button type="button" class="btn btn-sm" id="refreshDevicesBtn" aria-label="Обновить список устройств">${_ICONS.refresh} Обновить</button>
-                    ${devices.length > 1 ? `<button type="button" class="btn btn-sm btn-danger" id="resetAllDevicesBtn">Сбросить</button>` : ""}
+                    ${devices.length > 1 ? `<button type="button" class="btn btn-sm btn-danger" id="resetAllDevicesBtn">Отвязать все</button>` : ""}
                 </div>
             </div>
             ${headerChipsHtml ? `<div class="devices-chips-row">${headerChipsHtml}</div>` : ""}
@@ -1168,7 +1360,9 @@ function _buildDevicesSectionHtml(d) {
             ` : ""}
             ${isLimitReached ? `
                 <div class="notice-box notice-warn" style="margin:0;">
-                    <span>Все слоты (${devices.length} из ${totalLimit}) заняты: удалите устройство, чтобы подключить новое.</span>
+                    <span>${bothActive
+                        ? "Все слоты по обоим тарифам заняты: удалите устройство, чтобы подключить новое."
+                        : `Все слоты (${devices.length} из ${singleTariffLimit}) заняты: удалите устройство, чтобы подключить новое.`}</span>
                 </div>
             ` : ""}
             ${rowsHtml}
@@ -1261,10 +1455,13 @@ function _bindDevicesEvents(container, d, reload) {
         applyFn,
         chipClass,
     }) => {
+        let inFlight = false;
         container.querySelectorAll(selector).forEach((chk) => {
-            let inFlight = false;
             chk.addEventListener("change", async () => {
-                if (inFlight) return;
+                if (inFlight) {
+                    chk.checked = !chk.checked;
+                    return;
+                }
                 const hwid = chk.dataset[dataAttr];
                 const wantEnable = chk.checked;
                 const targetDev = devices.find((dev) => dev.hwid === hwid) || { hwid, device_name: chk.dataset.name };
@@ -1518,7 +1715,12 @@ function _renderMoreTab(body, d, root) {
 }
 
 function _renderProfileTab(body, d, reload, onBack) {
-    const bal = d.balance || { real: 0, bonus: 0, total: 0 };
+    const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
+    const balTotal = Math.max(0, Number(bal.total || 0));
+    const balDebt = Math.max(0, Number(bal.debt || 0));
+    const payDisabled = Boolean(d.financial_hold || d.payments_maintenance);
+    const topupBlocked = Boolean(d.topup_blocked);
+    const topupDisabled = Boolean(payDisabled || topupBlocked);
     const minTopup = (d.pricing && d.pricing.min_topup_rub) || 20;
     const items = d.history || [];
     const meta = _getProfileMeta();
@@ -1542,21 +1744,35 @@ function _renderProfileTab(body, d, reload, onBack) {
 
         ${d.financial_hold ? `
             <div class="notice-box notice-warn">
-                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.alert}<span>Оплата и изменение подписок временно недоступны: профиль находится на проверке. Свяжитесь с поддержкой.</span></span>
+                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.alert}<span>Оплата временно ограничена — профиль на проверке. Напишите в поддержку.</span></span>
             </div>
         ` : (d.payments_maintenance ? `
             <div class="notice-box notice-warn">
-                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.wrench}<span>Приём платежей временно приостановлен для проведения технических работ. Действующие подписки работают в штатном режиме.</span></span>
+                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.wrench}<span>Идут техработы — оплата временно на паузе. Активные подписки работают как обычно.</span></span>
             </div>
         ` : "")}
+
+        ${topupBlocked && !d.financial_hold ? `
+            <div class="notice-box notice-warn notice-compact">
+                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.alert}<span>Новые пополнения временно ограничены. Напишите в поддержку.</span></span>
+            </div>
+        ` : ""}
+
+        ${balDebt > 0 ? `
+            <div class="notice-box notice-warn" style="flex-wrap:wrap;">
+                <span>На счёте задолженность ${balDebt} ₽ — оформление тарифов приостановлено до погашения</span>
+                <button type="button" id="profilePayDebtBtn" class="btn btn-sm" ${topupDisabled ? "disabled" : ""}>Погасить ${balDebt} ₽</button>
+            </div>
+        ` : ""}
 
         <section class="balance-card">
             <div>
                 <div class="muted" style="font-size:12px;">Баланс аккаунта</div>
-                <div class="balance-value" style="white-space:nowrap;">${bal.total}&nbsp;₽</div>
+                <div class="balance-value" style="white-space:nowrap;">${balTotal}&nbsp;₽</div>
                 <div class="balance-sub">Основной: <span style="white-space:nowrap;">${bal.real}&nbsp;₽</span> · Бонусы: <span style="white-space:nowrap;">${bal.bonus}&nbsp;₽</span></div>
+                ${balDebt > 0 ? `<div class="balance-sub" style="color:var(--accent-red); margin-top:2px;">Задолженность: <span style="white-space:nowrap;">${balDebt}&nbsp;₽</span></div>` : ""}
             </div>
-            <button id="profileTopupBtn" type="button" class="btn btn-primary btn-sm">${_ICONS.plus} Пополнить</button>
+            <button id="profileTopupBtn" type="button" class="btn btn-primary btn-sm" ${topupDisabled ? "disabled" : ""}>${_ICONS.plus} Пополнить</button>
         </section>
 
         <section class="section-block">
@@ -1573,16 +1789,28 @@ function _renderProfileTab(body, d, reload, onBack) {
         if (typeof onBack === "function") onBack();
     });
 
-    body.querySelector("#profileTopupBtn").addEventListener("click", () => {
+    const openProfileTopup = (initialAmount = null) => {
         if (d.financial_hold) {
             showToast("Профиль на проверке, свяжитесь с поддержкой", "error");
             return;
         }
         if (d.payments_maintenance) {
-            showToast("Приём платежей временно приостановлен (техработы)", "error");
+            showToast("Идут техработы — оплата временно на паузе", "error");
             return;
         }
-        _openTopupModal(minTopup, reload, (tab) => { _state.tab = tab; });
+        if (topupBlocked) {
+            showToast("Новые пополнения временно ограничены. Напишите в поддержку.", "error");
+            return;
+        }
+        _openTopupModal(minTopup, reload, (tab) => { _state.tab = tab; }, initialAmount);
+    };
+
+    body.querySelector("#profileTopupBtn").addEventListener("click", () => {
+        openProfileTopup();
+    });
+
+    body.querySelector("#profilePayDebtBtn")?.addEventListener("click", () => {
+        openProfileTopup(Math.max(minTopup, balDebt));
     });
 
     const list = body.querySelector("#historyList");

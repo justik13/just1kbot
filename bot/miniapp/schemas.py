@@ -141,14 +141,19 @@ class AdminUserAdjustPayload(BaseModel):
         "forgive_debt",
         "grant_standard",
         "grant_wi",
+        "disable_standard",
+        "disable_wi",
         "wi_traffic",
         "restrictions",
+        "refund_debit",
     ]
     amount_rub: int | None = Field(default=None, ge=-100000, le=100000)
     days: int | None = Field(default=None, ge=-3650, le=3650)
     device_limit: int | None = Field(default=None, ge=1, le=20)
-    traffic_action: Literal["add_gb", "reset_used", "set_base_gb"] | None = None
+    traffic_action: Literal["add_gb", "deduct_extra_gb", "reset_used", "set_base_gb"] | None = None
     gb: int | None = Field(default=None, ge=1, le=5000)
+    order_id: str | None = Field(default=None, max_length=64)
+    idempotency_key: str | None = Field(default=None, max_length=64)
     financial_hold: bool | None = None
     topup_blocked: bool | None = None
     notify_user: bool | None = None
@@ -163,6 +168,11 @@ class AdminUserAdjustPayload(BaseModel):
         elif self.action == "forgive_debt":
             if self.amount_rub is not None and self.amount_rub <= 0:
                 raise ValueError("amount_rub must be positive for forgive_debt")
+        elif self.action == "refund_debit":
+            if not (self.order_id or "").strip():
+                raise ValueError("order_id is required for refund_debit")
+            if self.amount_rub is None or self.amount_rub < 1:
+                raise ValueError("amount_rub (>= 1) is required for refund_debit")
         elif self.action == "grant_standard":
             if self.days is None:
                 raise ValueError("days is required for grant_standard")
@@ -180,8 +190,10 @@ class AdminUserAdjustPayload(BaseModel):
         elif self.action == "wi_traffic":
             if self.traffic_action is None:
                 raise ValueError("traffic_action is required for wi_traffic")
-            if self.traffic_action in ("add_gb", "set_base_gb") and (self.gb is None or self.gb < 1):
-                raise ValueError("gb (>= 1) is required for add_gb/set_base_gb")
+            if self.traffic_action in ("add_gb", "deduct_extra_gb", "set_base_gb") and (
+                self.gb is None or self.gb < 1
+            ):
+                raise ValueError("gb (>= 1) is required for add_gb/deduct_extra_gb/set_base_gb")
         elif self.action == "restrictions":
             if self.financial_hold is None and self.topup_blocked is None:
                 raise ValueError("financial_hold or topup_blocked is required for restrictions")

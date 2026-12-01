@@ -1,4 +1,5 @@
 import { api } from "../api.js?v=2.8.0";
+import { openRefundDebitModal } from "./user_detail_history.js?v=2.8.0";
 import {
     formatAuditAction,
     formatAuditTarget,
@@ -128,11 +129,11 @@ export function renderAdminFinancesView(root, state, { forceRefresh = false } = 
                 <h2 class="card-title">Операции и логи</h2>
                 <button type="button" id="finRefreshBtn" class="btn btn-sm">Обновить</button>
             </div>
-            <div class="seg-group" style="overflow-x:auto; flex-wrap:nowrap; scrollbar-width:none; -webkit-overflow-scrolling:touch; gap:6px;">
-                <button type="button" class="seg-btn ${subTab === "orders" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 10px;" data-fintab="orders" aria-pressed="${subTab === "orders" ? "true" : "false"}">Все заказы</button>
-                <button type="button" class="seg-btn ${subTab === "gateway" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 10px;" data-fintab="gateway" aria-pressed="${subTab === "gateway" ? "true" : "false"}">Платёжка (ЮKassa)</button>
-                <button type="button" class="seg-btn ${subTab === "topups" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 10px;" data-fintab="topups" aria-pressed="${subTab === "topups" ? "true" : "false"}">Пополнения</button>
-                <button type="button" class="seg-btn ${subTab === "audit" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 10px;" data-fintab="audit" aria-pressed="${subTab === "audit" ? "true" : "false"}">Аудит</button>
+            <div class="seg-group" style="overflow-x:auto; flex-wrap:nowrap; scrollbar-width:none; -webkit-overflow-scrolling:touch; gap:4px;">
+                <button type="button" class="seg-btn ${subTab === "orders" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 12px;" data-fintab="orders" aria-pressed="${subTab === "orders" ? "true" : "false"}">Все заказы</button>
+                <button type="button" class="seg-btn ${subTab === "gateway" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 12px;" data-fintab="gateway" aria-pressed="${subTab === "gateway" ? "true" : "false"}">Платёжка (ЮKassa)</button>
+                <button type="button" class="seg-btn ${subTab === "topups" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 12px;" data-fintab="topups" aria-pressed="${subTab === "topups" ? "true" : "false"}">Пополнения</button>
+                <button type="button" class="seg-btn ${subTab === "audit" ? "active" : ""}" style="flex:1 0 auto; min-width:max-content; white-space:nowrap; padding:8px 12px;" data-fintab="audit" aria-pressed="${subTab === "audit" ? "true" : "false"}">Аудит</button>
             </div>
 
             ${
@@ -159,7 +160,7 @@ export function renderAdminFinancesView(root, state, { forceRefresh = false } = 
                             state.finQuery || ""
                         )}" placeholder="Telegram ID, username, ID заказа">
                         <label for="finStatusSelect" class="visually-hidden">Статус заказа</label>
-                        <select id="finStatusSelect" class="select" style="max-width:140px;">
+                        <select id="finStatusSelect" class="select" style="flex:1; min-width:140px;">
                             <option value="">Все статусы</option>
                             <option value="paid" ${state.finStatus === "paid" ? "selected" : ""}>Оплачен</option>
                             <option value="pending" ${state.finStatus === "pending" ? "selected" : ""}>Ожидает</option>
@@ -347,6 +348,7 @@ export function renderAdminFinancesView(root, state, { forceRefresh = false } = 
                     const res = await api.setPaymentsMaintenance(nextVal);
                     state.paymentsMaintenance = Boolean(res.enabled);
                     state.paymentsMaintenanceError = false;
+                    state.overviewData = null;
                     showToast(res.enabled ? "Техработы платежей включены" : "Приём платежей возобновлён");
                     syncMaintenanceCard();
                 },
@@ -506,6 +508,19 @@ function _renderFinanceRows(container, items, state, onReload = null) {
         if (item.paid_at) timeDetails.push(`Оплачен: ${formatDate(item.paid_at)}`);
         if (item.refunded_at) timeDetails.push(`Возврат: ${formatDate(item.refunded_at)}`);
 
+        const remCredit = Math.max(0, Number(item.remaining_credit_rub || 0));
+        const refundDebited = Math.max(0, Number(item.refund_debited_rub || 0));
+        const uncollected =
+            item.uncollected_refund_rub != null
+                ? Math.max(0, Number(item.uncollected_refund_rub))
+                : remCredit;
+        const isRefundStatus = item.status === "refunded" || item.status === "partially_refunded";
+        const canRefundDebit = isRefundStatus && uncollected > 0 && remCredit > 0;
+        const showRefundDebitedBadge = isRefundStatus && refundDebited > 0;
+        const defaultRefundDebit = canRefundDebit
+            ? Math.min(remCredit, Math.max(1, uncollected))
+            : 0;
+
         row.innerHTML = `
             <div class="row" style="align-items:flex-start; flex-wrap:nowrap; gap:8px;">
                 <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; flex:1;">
@@ -554,6 +569,16 @@ function _renderFinanceRows(container, items, state, onReload = null) {
                             ? `<button type="button" class="btn btn-sm btn-secondary" data-ack-review="${escapeHtml(item.id)}">Проверено</button>`
                             : ""
                     }
+                    ${
+                        showRefundDebitedBadge
+                            ? `<span class="chip chip-muted">Списано ${refundDebited} ₽</span>`
+                            : ""
+                    }
+                    ${
+                        canRefundDebit
+                            ? `<button type="button" class="btn btn-sm btn-danger" data-refund-debit="${escapeHtml(item.id)}">Списать возврат</button>`
+                            : ""
+                    }
                     ${_financeStatusChip(item.status)}
                 </div>
             </div>
@@ -582,6 +607,21 @@ function _renderFinanceRows(container, items, state, onReload = null) {
                     } catch (err) {
                         showToast(err.message || "Не удалось подтвердить проверку", "error");
                     }
+                });
+            });
+        }
+        const refundDebitBtn = row.querySelector("[data-refund-debit]");
+        if (refundDebitBtn) {
+            refundDebitBtn.addEventListener("click", () => {
+                openRefundDebitModal({
+                    userId: item.user_id,
+                    orderId: item.id,
+                    defaultAmount: defaultRefundDebit,
+                    maxAmount: remCredit,
+                    userLabel: uname,
+                    onSuccess: async () => {
+                        if (onReload) await onReload();
+                    },
                 });
             });
         }

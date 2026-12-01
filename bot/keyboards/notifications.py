@@ -51,7 +51,7 @@ def get_post_expiry_keyboard() -> InlineKeyboardMarkup:
 
 
 def get_autorenew_failed_keyboard() -> InlineKeyboardMarkup:
-    return get_action_notification_keyboard(texts.BTN_TOPUP_BALANCE, tab="profile")
+    return get_action_notification_keyboard(texts.BTN_TOPUP_BALANCE, tab="tariffs")
 
 
 def get_bonus_credited_keyboard() -> InlineKeyboardMarkup:
@@ -63,7 +63,7 @@ def get_referral_bonus_keyboard() -> InlineKeyboardMarkup:
 
 
 def get_referral_onboarding_keyboard() -> InlineKeyboardMarkup:
-    return get_action_notification_keyboard(texts.BTN_OPEN_CABINET, tab="connect")
+    return get_action_notification_keyboard(texts.BTN_OPEN_CABINET, tab="more")
 
 
 def get_broadcast_action_keyboard(
@@ -111,3 +111,30 @@ def get_admin_finances_keyboard(query: str = "") -> InlineKeyboardMarkup:
     if clean_query:
         params["q"] = clean_query
     return _get_admin_deeplink_keyboard("Открыть в Финансах", params)
+
+
+def get_admin_refund_alert_keyboard(
+    user_id: int | None,
+    order_query: str = "",
+) -> InlineKeyboardMarkup:
+    """Admin deep-link keyboard for refund alerts with user + order buttons."""
+    builder = InlineKeyboardBuilder()
+    if user_id is not None:
+        builder.button(
+            text="👤 Открыть пользователя",
+            web_app=WebAppInfo(
+                url=_build_miniapp_url(
+                    {"mode": "admin", "tab": "users", "user_id": int(user_id)}
+                )
+            ),
+        )
+    params: dict[str, str | int] = {"mode": "admin", "tab": "finances"}
+    clean_query = str(order_query).strip() if order_query else ""
+    if clean_query:
+        params["q"] = clean_query
+    builder.button(
+        text="💳 Открыть заказ",
+        web_app=WebAppInfo(url=_build_miniapp_url(params)),
+    )
+    builder.adjust(1)
+    return builder.as_markup()

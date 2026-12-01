@@ -1,7 +1,9 @@
 import { api } from "../api.js?v=2.8.0";
-import { renderHistoryTabContent } from "./user_detail_history.js?v=2.8.0";
+import { openRefundDebitModal, renderHistoryTabContent } from "./user_detail_history.js?v=2.8.0";
 import {
     copyText,
+    escapeHtml,
+    openModal,
     showConfirmModal,
     showToast,
     withButtonLoading,
@@ -101,9 +103,71 @@ export function bindUserDetailActions({
         });
     });
 
+    const openDisableSubModal = ({
+        title,
+        message,
+        confirmText,
+        action,
+        successMsg,
+        restoreFocusSelector,
+    }) => {
+        const box = document.createElement("form");
+        box.className = "field";
+        box.style.gap = "12px";
+        box.innerHTML = `
+            <div class="muted" style="font-size:13px; line-height:1.45;">${escapeHtml(message)}</div>
+            <label for="disableSubNotifyChk" class="toggle-row">
+                <span class="toggle-label">Уведомить пользователя в Telegram</span>
+                <span class="switch">
+                    <input id="disableSubNotifyChk" name="notify_user" type="checkbox">
+                    <span class="switch-track"></span>
+                </span>
+            </label>
+            <div class="actions-row" style="justify-content:flex-end;">
+                <button type="button" id="disableSubCancelBtn" class="btn btn-sm">Отмена</button>
+                <button type="submit" id="disableSubConfirmBtn" class="btn btn-sm btn-danger-filled">${escapeHtml(confirmText)}</button>
+            </div>
+        `;
+        const close = openModal(title, box, { restoreFocusSelector });
+        const cancelBtn = box.querySelector("#disableSubCancelBtn");
+        const confirmBtn = box.querySelector("#disableSubConfirmBtn");
+        cancelBtn?.addEventListener("click", () => close());
+        box.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const notifyUser = Boolean(box.querySelector("#disableSubNotifyChk")?.checked);
+            try {
+                await withButtonLoading(confirmBtn, "Отключение...", async () => {
+                    const res = await api.adjustUser(details.id, {
+                        action,
+                        notify_user: notifyUser,
+                    });
+                    showToast(res.message || successMsg);
+                    close();
+                    await refreshAll();
+                    schedulePostModalFocus(restoreFocusSelector);
+                });
+            } catch (err) {
+                showToast(err.message || "Не удалось отключить подписку", "error");
+            }
+        });
+    };
+
     const stdDaysInput = stdForm.querySelector("input[name='days']");
     const stdLimitInput = stdForm.querySelector("input[name='device_limit']");
     const toggleStdEditBtn = root.querySelector("#toggleStdEditBtn");
+    const disableStdBtn = root.querySelector("#disableStdBtn");
+    if (disableStdBtn) {
+        disableStdBtn.addEventListener("click", () => {
+            openDisableSubModal({
+                title: "Отключить подписку Стандарт?",
+                message: `Доступ по тарифу «Стандарт» для ${uname} будет отключён немедленно.`,
+                confirmText: "Отключить Стандарт",
+                action: "disable_standard",
+                successMsg: "Подписка Стандарт отключена",
+                restoreFocusSelector: "#toggleStdEditBtn",
+            });
+        });
+    }
     stdDaysInput.addEventListener("input", () => stdDaysInput.removeAttribute("aria-invalid"));
     stdLimitInput.addEventListener("input", () => stdLimitInput.removeAttribute("aria-invalid"));
     toggleStdEditBtn.addEventListener("click", () => {
@@ -188,6 +252,19 @@ export function bindUserDetailActions({
     const wiLimitInput = wiForm.querySelector("input[name='device_limit']");
     const toggleWiEditBtn = root.querySelector("#toggleWiEditBtn");
     const toggleWiTrafficBtn = root.querySelector("#toggleWiTrafficBtn");
+    const disableWiBtn = root.querySelector("#disableWiBtn");
+    if (disableWiBtn) {
+        disableWiBtn.addEventListener("click", () => {
+            openDisableSubModal({
+                title: "Отключить Белый интернет?",
+                message: `Подписка «Белый интернет» для ${uname} будет отключена немедленно.`,
+                confirmText: "Отключить БИ",
+                action: "disable_wi",
+                successMsg: "Белый интернет отключён",
+                restoreFocusSelector: "#toggleWiEditBtn",
+            });
+        });
+    }
     wiDaysInput.addEventListener("input", () => wiDaysInput.removeAttribute("aria-invalid"));
     wiLimitInput.addEventListener("input", () => wiLimitInput.removeAttribute("aria-invalid"));
     toggleWiEditBtn.addEventListener("click", () => {
@@ -324,6 +401,18 @@ export function bindUserDetailActions({
             });
             return;
         }
+        if (payload.traffic_action === "deduct_extra_gb") {
+            showConfirmModal({
+                title: "Списать дополнительный трафик?",
+                message: `Списать ${payload.gb} ГБ дополнительного трафика «Белый интернет» у пользователя ${uname}?`,
+                confirmText: `Списать ${payload.gb} ГБ`,
+                cancelText: "Отмена",
+                isDestructive: true,
+                restoreFocusSelector: "#toggleWiTrafficBtn",
+                onConfirm: () => execute(true),
+            });
+            return;
+        }
 
         try {
             await execute(false);
@@ -414,6 +503,32 @@ export function bindUserDetailActions({
         const copyBtnEl = e.target.closest("[data-copy-val]");
         if (copyBtnEl && historyListEl.contains(copyBtnEl)) {
             copyText(copyBtnEl.dataset.copyVal, copyBtnEl.dataset.copyMsg || "Скопировано");
+            return;
+        }
+        const ackBtn = e.target.closest("[data-ack-review]");
+        if (ackBtn && historyListEl.contains(ackBtn)) {
+            const orderId = ackBtn.dataset.ackReview;
+            withButtonLoading(ackBtn, "...", async () => {
+                try {
+                    const res = await api.ackOrderReview(orderId);
+                    showToast(res.message || "Проверка подтверждена");
+                    await refreshAll();
+                } catch (err) {
+                    showToast(err.message || "Не удалось подтвердить проверку", "error");
+                }
+            });
+            return;
+        }
+        const refundDebitBtn = e.target.closest("[data-refund-debit]");
+        if (refundDebitBtn && historyListEl.contains(refundDebitBtn)) {
+            openRefundDebitModal({
+                userId: details.id,
+                orderId: refundDebitBtn.dataset.refundDebit,
+                defaultAmount: Number(refundDebitBtn.dataset.refundDefault || 0),
+                maxAmount: Number(refundDebitBtn.dataset.refundMax || 0),
+                userLabel: uname,
+                onSuccess: () => refreshAll(),
+            });
             return;
         }
         const finBtn = e.target.closest("#detOpenFinancesBtn");
