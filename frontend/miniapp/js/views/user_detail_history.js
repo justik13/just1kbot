@@ -10,10 +10,18 @@ import {
 } from "../admin_labels.js?v=2.8.0";
 import { escapeHtml, formatDate, openModal, showToast, withButtonLoading } from "../ui.js?v=2.8.0";
 
+function _newRefundIdemKey() {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+        return crypto.randomUUID();
+    }
+    return `rd-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function openRefundDebitModal({ userId, orderId, defaultAmount, maxAmount, userLabel = "", onSuccess = null }) {
     const safeMax = Math.max(1, Math.floor(Number(maxAmount || 0)));
     const safeDefault = Math.min(safeMax, Math.max(1, Math.floor(Number(defaultAmount || safeMax))));
     const shortId = String(orderId || "").slice(0, 8);
+    let idemKey = _newRefundIdemKey();
 
     const form = document.createElement("form");
     form.className = "field";
@@ -41,6 +49,7 @@ export function openRefundDebitModal({ userId, orderId, defaultAmount, maxAmount
     const submitBtn = form.querySelector("#refundDebitSubmitBtn");
 
     amtInput.addEventListener("input", () => {
+        idemKey = _newRefundIdemKey();
         amtInput.removeAttribute("aria-invalid");
         const val = Number(amtInput.value);
         if (Number.isInteger(val) && val >= 1 && val <= safeMax) {
@@ -65,6 +74,7 @@ export function openRefundDebitModal({ userId, orderId, defaultAmount, maxAmount
                     action: "refund_debit",
                     order_id: orderId,
                     amount_rub: amount,
+                    idempotency_key: idemKey,
                 };
                 if (note) payload.note = note;
                 const res = await api.adjustUser(userId, payload);
@@ -109,12 +119,16 @@ export function renderHistoryTabContent(tab, details) {
                           .join("");
                       const needsReview = flags.includes("requires_manual_review");
                       const remCredit = Math.max(0, Number(o.remaining_credit_rub || 0));
-                      const isRefundedTopup =
-                          (o.kind === "topup" || o.service_type === "topup") &&
-                          (o.status === "refunded" || o.status === "partially_refunded") &&
-                          remCredit > 0;
-                      const defaultRefundDebit = isRefundedTopup
-                          ? Math.min(remCredit, Math.max(1, Number(o.refunded_amount_rub || remCredit)))
+                      const refundDebited = Math.max(0, Number(o.refund_debited_rub || 0));
+                      const uncollected =
+                          o.uncollected_refund_rub != null
+                              ? Math.max(0, Number(o.uncollected_refund_rub))
+                              : remCredit;
+                      const isRefundStatus = o.status === "refunded" || o.status === "partially_refunded";
+                      const canRefundDebit = isRefundStatus && uncollected > 0 && remCredit > 0;
+                      const showRefundDebitedBadge = isRefundStatus && refundDebited > 0;
+                      const defaultRefundDebit = canRefundDebit
+                          ? Math.min(remCredit, Math.max(1, uncollected))
                           : 0;
                       return `
                     <div class="item-row">
@@ -139,9 +153,14 @@ export function renderHistoryTabContent(tab, details) {
                                     : ""
                             }
                             ${flagsHtml}
+                            ${
+                                showRefundDebitedBadge
+                                    ? `<span class="chip chip-muted">Списано ${refundDebited} ₽</span>`
+                                    : ""
+                            }
                         </div>
                         ${
-                            needsReview || isRefundedTopup
+                            needsReview || canRefundDebit
                                 ? `<div class="actions-row" style="margin-top:6px;">
                                     ${
                                         needsReview
@@ -149,7 +168,7 @@ export function renderHistoryTabContent(tab, details) {
                                             : ""
                                     }
                                     ${
-                                        isRefundedTopup
+                                        canRefundDebit
                                             ? `<button type="button" class="btn btn-sm btn-danger" data-refund-debit="${escapeHtml(o.id)}" data-refund-max="${remCredit}" data-refund-default="${defaultRefundDebit}">Списать возврат</button>`
                                             : ""
                                     }

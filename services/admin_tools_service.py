@@ -493,7 +493,28 @@ async def _revenue_for_period(session: AsyncSession, since: Any) -> Decimal:
             func.coalesce(Order.paid_at, Order.created_at) >= since,
         )
     )
-    return Decimal(str(external_orders_sum or 0))
+    total = Decimal(str(external_orders_sum or 0))
+    partial_rows = (
+        await session.execute(
+            select(Order.amount_rub, Order.metadata_).where(
+                Order.status == OrderStatus.PARTIALLY_REFUNDED,
+                Order.payment_method != "wallet",
+                func.coalesce(Order.paid_at, Order.created_at) >= since,
+            )
+        )
+    ).all()
+    for amt, meta in partial_rows:
+        order_amt = Decimal(str(amt or 0))
+        refunded = Decimal(0)
+        if isinstance(meta, dict):
+            raw_ref = meta.get("refunded_amount_rub") or meta.get("partial_refund_amount_rub")
+            if raw_ref is not None:
+                try:
+                    refunded = Decimal(str(raw_ref))
+                except Exception:
+                    refunded = Decimal(0)
+        total += max(Decimal(0), order_amt - max(Decimal(0), refunded))
+    return total
 
 
 async def get_overview_finances_summary(session: AsyncSession) -> dict[str, Any]:
@@ -585,6 +606,7 @@ async def build_orders_payment_breakdown(
 
         credit_total = credit_by_order.get(order.id, 0.0)
         refund_debited = refund_debit_by_order.get(order.id, 0.0)
+        refund_debited_rub = int(round(refund_debited))
         remaining_credit_rub = max(0, int(round(credit_total - refund_debited)))
 
         meta = order.metadata_ if isinstance(order.metadata_, dict) else {}
@@ -596,6 +618,12 @@ async def build_orders_payment_breakdown(
             except Exception:
                 refunded_amount_rub = None
 
+        uncollected_refund_rub = (
+            max(0, min(remaining_credit_rub, refunded_amount_rub - refund_debited_rub))
+            if refunded_amount_rub is not None
+            else remaining_credit_rub
+        )
+
         result[order.id] = {
             "payment_method": payment_method,
             "external_paid_rub": external_paid_rub,
@@ -605,6 +633,8 @@ async def build_orders_payment_breakdown(
             "total_rub": external_paid_rub + wallet_debit_rub,
             "remaining_credit_rub": remaining_credit_rub,
             "refunded_amount_rub": refunded_amount_rub,
+            "refund_debited_rub": refund_debited_rub,
+            "uncollected_refund_rub": uncollected_refund_rub,
         }
     return result
 
@@ -627,7 +657,10 @@ async def list_finances(
     paid_orders_count = int(
         (
             await session.scalar(
-                select(func.count(Order.id)).where(Order.status == OrderStatus.PAID)
+                select(func.count(Order.id)).where(
+                    Order.status == OrderStatus.PAID,
+                    Order.payment_method != "wallet",
+                )
             )
         )
         or 0
@@ -712,6 +745,21 @@ async def list_finances(
             "external_id": order.external_id,
             "reference": order.external_id or order.description or "",
             "metadata_flags": extract_order_metadata_flags(order.metadata_),
+            "purchase_order_id": (
+                order.metadata_.get("purchase_order_id")
+                if isinstance(order.metadata_, dict)
+                else None
+            ),
+            "source_topup_order_id": (
+                order.metadata_.get("source_topup_order_id")
+                if isinstance(order.metadata_, dict)
+                else None
+            ),
+            "auto_purchase_status": (
+                order.metadata_.get("auto_purchase_status")
+                if isinstance(order.metadata_, dict)
+                else None
+            ),
             "created_at": order.created_at.isoformat() if order.created_at else None,
             "paid_at": order.paid_at.isoformat() if order.paid_at else None,
             "refunded_at": order.refunded_at.isoformat() if order.refunded_at else None,

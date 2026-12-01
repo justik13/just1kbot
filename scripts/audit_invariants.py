@@ -32,7 +32,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.constants import VLESS_PROTOCOL, XRAY_PROTOCOL
@@ -128,7 +128,14 @@ async def assert_inv_4_subscription_traffic_pools(session: AsyncSession) -> Inva
             or_(
                 WhiteInternetSubscription.base_traffic_bytes < 0,
                 WhiteInternetSubscription.extra_traffic_bytes < 0,
-                available_bytes > max_quota_allowed,
+                and_(
+                    WhiteInternetSubscription.status.in_([
+                        WhiteInternetStatus.ACTIVE.value,
+                        WhiteInternetStatus.EXHAUSTED.value,
+                        WhiteInternetStatus.PENDING.value,
+                    ]),
+                    available_bytes > max_quota_allowed,
+                ),
             )
         )
     )

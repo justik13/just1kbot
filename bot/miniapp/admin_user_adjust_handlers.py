@@ -248,7 +248,15 @@ async def _adjust_grant_standard(
             status=400,
         )
 
-    await acquire_user_account_lock(session, user.id)
+    locked_user = await _lock_active_user(session, user.id)
+    if locked_user is None:
+        return web.json_response({"ok": False, "error": "Пользователь не найден"}, status=404)
+    if locked_user.financial_hold and payload.days > 0:
+        return web.json_response(
+            {"ok": False, "error": "На аккаунте установлена финансовая блокировка. Сначала снимите её."},
+            status=400,
+        )
+
     if payload.days < 0:
         try:
             res = await SubscriptionService.reduce_standard_subscription(
@@ -419,6 +427,8 @@ async def _adjust_wi_traffic(
 
     bytes_val = int(payload.gb) * 1024 * 1024 * 1024
     transitioned_to_exhausted = False
+    actual_bytes: int | None = None
+    actual_gb: int | None = None
     try:
         if t_action == "add_gb":
             updated_sub = await white_internet_repo.add_extra_traffic_atomic(
@@ -431,9 +441,19 @@ async def _adjust_wi_traffic(
             updated_sub, transitioned_to_exhausted = await white_internet_repo.deduct_extra_traffic_atomic(
                 session, wi_sub.id, bytes_val
             )
-            audit_act = AdminAuditAction.REDUCE
-            msg_ok = f"Списано −{payload.gb} ГБ доп. трафика"
-            dm_text = f"Параметры трафика вашей подписки «Белый интернет» обновлены (−{payload.gb} ГБ доп. трафика)."
+            actual_bytes = max(0, before_extra - int(updated_sub.extra_traffic_bytes or 0))
+            actual_gb = 0 if actual_bytes == 0 else max(1, round(actual_bytes / (1024**3)))
+            audit_act = AdminAuditAction.WHITE_INTERNET_TRAFFIC_DEDUCTED
+            msg_ok = (
+                f"Списано −{actual_gb} ГБ доп. трафика"
+                if actual_bytes > 0
+                else "Дополнительный трафик отсутствует (списано 0 ГБ)"
+            )
+            dm_text = (
+                f"Параметры трафика вашей подписки «Белый интернет» обновлены (−{actual_gb} ГБ доп. трафика)."
+                if actual_bytes > 0
+                else ""
+            )
         else:
             updated_sub = await white_internet_repo.set_base_traffic_quota_atomic(
                 session, wi_sub.id, bytes_val
@@ -448,27 +468,32 @@ async def _adjust_wi_traffic(
         await queue_wi_deprovision_all(session, user.id, updated_sub, context="admin_deduct_extra_exhausted")
     else:
         await queue_wi_inline_sync(session, updated_sub, "wi_traffic")
+    audit_details: dict[str, object] = {
+        "subscription_id": wi_sub.id,
+        "gb": actual_gb if actual_gb is not None else payload.gb,
+        "before": {
+            "base_traffic_bytes": before_base,
+            "extra_traffic_bytes": before_extra,
+        },
+        "after": {
+            "base_traffic_bytes": int(updated_sub.base_traffic_bytes or 0),
+            "extra_traffic_bytes": int(updated_sub.extra_traffic_bytes or 0),
+        },
+        "note": note,
+    }
+    if actual_bytes is not None:
+        audit_details["requested_gb"] = payload.gb
+        audit_details["actual_gb"] = actual_gb
+        audit_details["actual_bytes"] = actual_bytes
     await AuditService.log_action(
         session,
         admin_id=ctx.telegram_id,
         action=audit_act,
         target_type="user",
         target_id=user.id,
-        details={
-            "subscription_id": wi_sub.id,
-            "gb": payload.gb,
-            "before": {
-                "base_traffic_bytes": before_base,
-                "extra_traffic_bytes": before_extra,
-            },
-            "after": {
-                "base_traffic_bytes": int(updated_sub.base_traffic_bytes or 0),
-                "extra_traffic_bytes": int(updated_sub.extra_traffic_bytes or 0),
-            },
-            "note": note,
-        },
+        details=audit_details,
     )
-    if payload.notify_user is True:
+    if payload.notify_user is True and dm_text:
         queue_user_notification(
             session,
             request.app.get("bot"),
@@ -700,11 +725,23 @@ async def _adjust_grant_wi(
             wi_sub.expires_at = now
             wi_sub.status = WhiteInternetStatus.EXPIRED
             wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_DELETE
+            wi_sub.auto_renew_enabled = False
+            wi_sub.pending_device_limit = None
+            wi_sub.pending_from = None
+            wi_sub.notified_3d = True
+            wi_sub.notified_1d = True
+            wi_sub.notified_2h = True
+            wi_sub.notified_expired = True
             wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
             await session.flush()
             await queue_wi_deprovision_all(session, user.id, wi_sub, context="admin_reduce_expired")
         else:
             wi_sub.expires_at = new_end
+            if devlimit_changed:
+                wi_sub.pending_device_limit = None
+                wi_sub.pending_from = None
+            elif wi_sub.pending_device_limit is not None:
+                wi_sub.pending_from = new_end
             await session.flush()
             if transitioned_to_exhausted:
                 await queue_wi_deprovision_all(session, user.id, wi_sub, context="admin_devlimit_exhausted")
@@ -788,11 +825,22 @@ async def _adjust_disable_standard(
         return web.json_response({"ok": False, "error": "Подписка «Стандарт» не найдена"}, status=404)
 
     now = now_utc()
+    if not vless_sub.is_active and (not vless_sub.expires_at or vless_sub.expires_at <= now):
+        return web.json_response(
+            {"ok": False, "error": "Подписка «Стандарт» уже отключена"},
+            status=400,
+        )
+
     before_end = vless_sub.expires_at.isoformat() if vless_sub.expires_at else None
     vless_sub.expires_at = now - timedelta(hours=constants.VPN_ACCESS_GRACE_HOURS + 1)
     vless_sub.is_active = False
+    vless_sub.auto_renew_enabled = False
     vless_sub.pending_device_limit = None
     vless_sub.pending_from = None
+    vless_sub.notified_3d = True
+    vless_sub.notified_1d = True
+    vless_sub.notified_2h = True
+    vless_sub.notified_expired = True
     vless_sub.version = (getattr(vless_sub, "version", 1) or 1) + 1
     await session.flush()
     VlessSubscriptionService.ensure_synced_background(user.id, is_active=False, session=session)
@@ -800,7 +848,7 @@ async def _adjust_disable_standard(
     await AuditService.log_action(
         session,
         admin_id=ctx.telegram_id,
-        action=AdminAuditAction.REDUCE,
+        action=AdminAuditAction.ADMIN_SUB_DISABLE,
         target_type="user",
         target_id=user.id,
         details={
@@ -842,16 +890,27 @@ async def _adjust_disable_wi(
     if wi_sub is None:
         return web.json_response({"ok": False, "error": "Подписка «Белый интернет» не найдена"}, status=404)
 
+    if wi_sub.status == WhiteInternetStatus.DISABLED:
+        return web.json_response(
+            {"ok": False, "error": "Подписка «Белый интернет» уже отключена"},
+            status=400,
+        )
+
     before_status = str(wi_sub.status)
     await WhiteInternetService.deactivate_user_subscriptions(
         session,
         user.id,
         reason=note or "admin_disabled",
     )
+    wi_sub = await get_subscription_by_user_id(session, user.id) or wi_sub
+    wi_sub.auto_renew_enabled = False
+    wi_sub.pending_device_limit = None
+    wi_sub.pending_from = None
+    await session.flush()
     await AuditService.log_action(
         session,
         admin_id=ctx.telegram_id,
-        action=AdminAuditAction.REDUCE,
+        action=AdminAuditAction.WHITE_INTERNET_DISABLED,
         target_type="user",
         target_id=user.id,
         details={
@@ -900,11 +959,17 @@ async def _adjust_refund_debit(
     )
     if order is None:
         return web.json_response({"ok": False, "error": "Заказ пользователя не найден"}, status=404)
+    if order.status not in ("refunded", "partially_refunded"):
+        return web.json_response(
+            {"ok": False, "error": "Списание возврата доступно только для возвращённых заказов"},
+            status=400,
+        )
 
     bal_before = await get_account_balance(session, user_id=user.id, for_update=True, locked_user=locked_user)
-    refund_ref = f"admin_{ctx.telegram_id}_{uuid4().hex[:12]}"
+    clean_idem = (payload.idempotency_key or "").strip()
+    refund_ref = f"admin_{clean_idem}" if clean_idem else f"admin_{ctx.telegram_id}_{uuid4().hex[:12]}"
     try:
-        await create_order_refund_debit(
+        _entry, created = await create_order_refund_debit(
             session,
             user_id=user.id,
             amount_rub=Decimal(payload.amount_rub),
@@ -920,27 +985,28 @@ async def _adjust_refund_debit(
         return safe_admin_error_response(exc)
 
     bal_after = await get_account_balance(session, user_id=user.id)
-    await AuditService.log_action(
-        session,
-        admin_id=ctx.telegram_id,
-        action=AdminAuditAction.DEDUCT_USER_BALANCE,
-        target_type="user",
-        target_id=user.id,
-        details={
-            "action": "refund_debit",
-            "order_id": str(order.id),
-            "debited_rub": payload.amount_rub,
-            "before": {
-                "real_balance": int(bal_before.real_available),
-                "debt": int(bal_before.debt),
+    if created:
+        await AuditService.log_action(
+            session,
+            admin_id=ctx.telegram_id,
+            action=AdminAuditAction.ADMIN_REFUND_DEBIT,
+            target_type="user",
+            target_id=user.id,
+            details={
+                "action": "refund_debit",
+                "order_id": str(order.id),
+                "debited_rub": payload.amount_rub,
+                "before": {
+                    "real_balance": int(bal_before.real_available),
+                    "debt": int(bal_before.debt),
+                },
+                "after": {
+                    "real_balance": int(bal_after.real_available),
+                    "debt": int(bal_after.debt),
+                },
+                "note": note,
             },
-            "after": {
-                "real_balance": int(bal_after.real_available),
-                "debt": int(bal_after.debt),
-            },
-            "note": note,
-        },
-    )
+        )
     return web.json_response({
         "ok": True,
         "action": "refund_debit",

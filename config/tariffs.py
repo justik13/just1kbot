@@ -15,8 +15,10 @@ from config.constants import (
     WHITE_INTERNET_BASE_TRAFFIC_BYTES,
     WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB,
     WHITE_INTERNET_MAX_DEVICE_LIMIT,
+    WHITE_INTERNET_MAX_EXPIRY_DAYS,
+    WHITE_INTERNET_MAX_QUOTA_BYTES,
 )
-from utils.datetime_helpers import now_utc
+from utils.datetime_helpers import is_permanent_subscription, now_utc
 
 
 def calculate_standard_price(device_limit: int, duration_days: int) -> int:
@@ -85,11 +87,17 @@ def calculate_wi_add_slot_quote(
         if expires_at.tzinfo is not None
         else expires_at.replace(tzinfo=timezone.utc)
     )
-    days_left = max(0.0, (exp - ref_now).total_seconds() / 86400.0)
+    if is_permanent_subscription(exp):
+        return WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB, full_gb
+    days_left = min(
+        float(WHITE_INTERNET_MAX_EXPIRY_DAYS),
+        max(0.0, (exp - ref_now).total_seconds() / 86400.0),
+    )
     period = float(WHITE_INTERNET_BASE_DURATION_DAYS)
     extra_price = float(WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB)
     price = max(1, math.ceil(days_left * extra_price / period))
-    gb_added = max(1, round(days_left * float(full_gb) / period))
+    max_gb = max(1, WHITE_INTERNET_MAX_QUOTA_BYTES // (1024**3))
+    gb_added = min(max_gb, max(1, round(days_left * float(full_gb) / period)))
     return Decimal(price), int(gb_added)
 
 

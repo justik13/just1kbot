@@ -503,6 +503,30 @@ async def _retry_pending_webhooks() -> None:
                         if dead_row is not None:
                             dead_row.status = WebhookInboxStatus.DEAD.value
                     continue
+                if status_res.amount_rub is not None:
+                    from decimal import Decimal, InvalidOperation
+
+                    amount_obj = obj.get("amount") or {}
+                    raw_amt = amount_obj.get("value") if isinstance(amount_obj, dict) else None
+                    raw_cur = amount_obj.get("currency") if isinstance(amount_obj, dict) else None
+                    try:
+                        payload_amt = Decimal(str(raw_amt)) if raw_amt is not None else None
+                    except (InvalidOperation, TypeError, ValueError):
+                        payload_amt = None
+                    if raw_cur != "RUB" or payload_amt != status_res.amount_rub:
+                        logger.warning(
+                            "[%s] YooKassa API amount/currency mismatch on retry for %s (payload=%s %s, api=%s); marking dead",
+                            request_id,
+                            pay_ext_id,
+                            raw_amt,
+                            raw_cur,
+                            status_res.amount_rub,
+                        )
+                        async with session_scope() as dead_session:
+                            dead_row = await dead_session.get(WebhookInbox, wh_id, with_for_update=True)
+                            if dead_row is not None:
+                                dead_row.status = WebhookInboxStatus.DEAD.value
+                        continue
 
             async with session_scope() as session:
                 row = await session.scalar(
@@ -520,7 +544,9 @@ async def _retry_pending_webhooks() -> None:
 
                 prev_status = str(row.status)
                 try:
-                    async with session.begin_nested():
+                    from database.connection import savepoint
+
+                    async with savepoint(session):
                         (
                             order,
                             inbox_status,

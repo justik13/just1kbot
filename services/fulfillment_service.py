@@ -100,6 +100,8 @@ class FulfillmentService:
                             session, vless_sub.id, displaced
                         )
 
+            await vless_subscription_repo.clear_active_pending_revocations(session, vless_sub)
+
             vless_sub.notified_3d = False
             vless_sub.notified_1d = False
             vless_sub.notified_2h = False

@@ -153,6 +153,7 @@ class AdminUserAdjustPayload(BaseModel):
     traffic_action: Literal["add_gb", "deduct_extra_gb", "reset_used", "set_base_gb"] | None = None
     gb: int | None = Field(default=None, ge=1, le=5000)
     order_id: str | None = Field(default=None, max_length=64)
+    idempotency_key: str | None = Field(default=None, max_length=64)
     financial_hold: bool | None = None
     topup_blocked: bool | None = None
     notify_user: bool | None = None

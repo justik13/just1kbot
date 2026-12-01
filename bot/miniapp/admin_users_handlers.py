@@ -425,6 +425,28 @@ async def api_admin_user_details_handler(request: web.Request) -> web.Response:
                         "kind": o.service_type,
                         "amount_rub": float(o.amount_rub),
                         **recent_orders_breakdown[o.id],
+                        "refund_debited_rub": int(recent_orders_breakdown[o.id].get("refund_debited_rub", 0)),
+                        "uncollected_refund_rub": int(
+                            recent_orders_breakdown[o.id].get(
+                                "uncollected_refund_rub",
+                                recent_orders_breakdown[o.id].get("remaining_credit_rub", 0),
+                            )
+                        ),
+                        "purchase_order_id": (
+                            o.metadata_.get("purchase_order_id")
+                            if isinstance(o.metadata_, dict)
+                            else None
+                        ),
+                        "source_topup_order_id": (
+                            o.metadata_.get("source_topup_order_id")
+                            if isinstance(o.metadata_, dict)
+                            else None
+                        ),
+                        "auto_purchase_status": (
+                            o.metadata_.get("auto_purchase_status")
+                            if isinstance(o.metadata_, dict)
+                            else None
+                        ),
                         "description": o.description or "",
                         "external_id": o.external_id,
                         "created_at": o.created_at.isoformat() if o.created_at else None,

@@ -363,11 +363,6 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                     if await _has_active_pending_order(session, user.id, "white_internet", current_time):
                         continue
 
-                    # Do NOT cut paid device slots 24h early when a deferred downgrade is scheduled:
-                    # wait until current_time >= sub.expires_at before running auto-renewal.
-                    if sub.pending_device_limit is not None and sub.expires_at > current_time:
-                        continue
-
                     eff_limit = int(sub.pending_device_limit or sub.device_limit or 1)
                     due_rub = get_white_internet_tier_price(eff_limit)
                     bal = await get_account_balance(
@@ -385,6 +380,10 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                                 available_rub=int(bal.available),
                             )
                             push_kb = get_autorenew_failed_keyboard()
+                    elif sub.pending_device_limit is not None and sub.expires_at > current_time:
+                        # Do NOT cut paid device slots 24h early when a deferred downgrade is scheduled:
+                        # warn about insufficient balance above, but wait until expires_at to charge.
+                        continue
                     else:
                         wi_idem_key = f"wi_autorenew:{user.id}:{int(sub.expires_at.timestamp())}"
                         res = await OrderService.checkout_order(
@@ -438,6 +437,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                         .join(VlessSubscription, VlessSubscription.user_id == User.id)
                         .where(
                             User.id > last_std_id,
+                            VlessSubscription.is_active.is_(True),
                             VlessSubscription.auto_renew_enabled.is_(True),
                             User.is_deleted.is_(False),
                             User.financial_hold.is_(False),
@@ -473,6 +473,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                     if (
                         user is None
                         or vless_sub is None
+                        or not vless_sub.is_active
                         or not vless_sub.auto_renew_enabled
                         or user.is_deleted
                         or user.financial_hold
@@ -493,16 +494,12 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                     if await _has_active_pending_order(session, user.id, "standard", current_time):
                         continue
 
-                    # Do NOT cut paid device slots 24h early when a deferred downgrade is scheduled:
-                    # wait until current_time >= vless_sub.expires_at before running auto-renewal.
-                    if vless_sub.pending_device_limit is not None and vless_sub.expires_at > current_time:
-                        continue
-
+                    has_pending_downgrade = vless_sub.pending_device_limit is not None
                     has_due_downgrade = bool(
-                        vless_sub.pending_device_limit is not None
+                        has_pending_downgrade
                         and vless_sub.expires_at <= current_time
                     )
-                    if has_due_downgrade:
+                    if has_pending_downgrade:
                         std_limit = max(2, int(vless_sub.pending_device_limit))
                     else:
                         std_limit = max(2, await SubscriptionService.get_effective_device_limit(session, user))
@@ -513,7 +510,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                         std_limit,
                         30,
                         operation="renew",
-                        allow_early_downgrade=has_due_downgrade,
+                        allow_early_downgrade=has_pending_downgrade,
                     )
                     if quote.get("blocked_reason"):
                         logger.info(
@@ -538,6 +535,10 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                                 available_rub=int(bal.available),
                             )
                             push_kb = get_autorenew_failed_keyboard()
+                    elif has_pending_downgrade and vless_sub.expires_at > current_time:
+                        # Do NOT cut paid device slots 24h early when a deferred downgrade is scheduled:
+                        # warn about insufficient balance above, but wait until expires_at to charge.
+                        continue
                     else:
                         idem_key = f"std_autorenew:{user.id}:{int(vless_sub.expires_at.timestamp())}"
                         res = await OrderService.checkout_order(

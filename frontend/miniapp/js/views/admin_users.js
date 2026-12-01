@@ -88,7 +88,7 @@ function _renderUsersListContent(listEl, users, onOpenUser) {
         const holdBadge = u.financial_hold
             ? `<span class="chip chip-err">Заморожен</span>`
             : u.topup_blocked
-              ? `<span class="chip chip-warn">Блок оплат</span>`
+              ? `<span class="chip chip-warn">Блок пополнений</span>`
               : "";
 
         card.innerHTML = `

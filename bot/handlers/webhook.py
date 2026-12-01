@@ -167,12 +167,17 @@ async def send_rich_refund_admin_alert(
                         )
 
                     if order_id:
+                        from sqlalchemy import or_
+
                         ref_entry = await session.scalar(
                             select(AccountLedgerEntry)
                             .where(
                                 AccountLedgerEntry.entry_type == "admin_adjustment",
                                 AccountLedgerEntry.metadata_["source"].astext == "referral_bonus",
-                                AccountLedgerEntry.metadata_["order_id"].astext == str(order_id),
+                                or_(
+                                    AccountLedgerEntry.metadata_["topup_order_id"].astext == str(order_id),
+                                    AccountLedgerEntry.metadata_["order_id"].astext == str(order_id),
+                                ),
                             )
                             .limit(1)
                         )
@@ -385,13 +390,23 @@ async def _dispatch_yookassa_notifications(
         n_order_id, n_user_id = notify_order_info
         try:
             from database.models import Order, User
-            from services.order_notifications import mark_notified
+            from services.order_notifications import is_notify_pending, mark_notified
             from services.workers.credit_notifications import notify_order_credited
 
             async with session_scope() as notify_session:
-                loaded_order = await notify_session.get(Order, n_order_id)
-                db_order = loaded_order if isinstance(loaded_order, Order) else order
-                loaded_user = await notify_session.get(User, n_user_id)
+                loaded_order = await notify_session.scalar(
+                    select(Order)
+                    .where(Order.id == n_order_id)
+                    .with_for_update(skip_locked=True)
+                )
+                db_order = loaded_order if isinstance(loaded_order, Order) else None
+                if db_order is not None and not is_notify_pending(db_order):
+                    db_order = None
+                loaded_user = (
+                    await notify_session.get(User, n_user_id)
+                    if db_order is not None
+                    else None
+                )
                 db_user = loaded_user if isinstance(loaded_user, User) else None
                 if db_order and db_user:
                     delivered = await notify_order_credited(

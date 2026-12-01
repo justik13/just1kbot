@@ -9,7 +9,7 @@ import logging
 import secrets
 import urllib.parse
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -280,6 +280,7 @@ class WhiteInternetService:
         if (
             getattr(sub, "provisioning_status", None)
             == WhiteInternetProvisioningStatus.PENDING_DELETE
+            and sub.status != WhiteInternetStatus.EXPIRED
         ):
             return False, texts.WL_DEACTIVATION_PENDING, None
 
@@ -524,6 +525,15 @@ class WhiteInternetService:
     ) -> bool:
         """Best-effort inline sync across all active WI ru_hub nodes."""
         if not target_hubs:
+            return False
+        now = now_utc()
+        sub_exp = sub.expires_at
+        if sub_exp is not None and sub_exp.tzinfo is None:
+            sub_exp = sub_exp.replace(tzinfo=timezone.utc)
+        if (
+            sub.status not in (WhiteInternetStatus.PENDING, WhiteInternetStatus.ACTIVE)
+            or (sub_exp is not None and sub_exp <= now)
+        ):
             return False
         from database.repositories import user_devices_repo
         from sqlalchemy.orm.attributes import flag_modified
@@ -816,6 +826,12 @@ class WhiteInternetService:
         wi_sub.pending_from = None
         wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
 
+        used_quota = max(0, (wi_sub.traffic_used_bytes or 0) - (wi_sub.traffic_overage_bytes or 0))
+        max_quota_allowed = max(1, new_device_limit) * WHITE_INTERNET_MAX_QUOTA_BYTES
+        max_extra = max(0, max_quota_allowed + used_quota - (wi_sub.base_traffic_bytes or 0))
+        if (wi_sub.extra_traffic_bytes or 0) > max_extra:
+            wi_sub.extra_traffic_bytes = max_extra
+
         displaced_uuids: list[str] = []
         if new_device_limit < before_limit:
             displaced_uuids = await white_internet_repo.collect_displaced_wi_device_uuids(
@@ -827,7 +843,6 @@ class WhiteInternetService:
                 )
 
         total_quota = (wi_sub.base_traffic_bytes or 0) + (wi_sub.extra_traffic_bytes or 0)
-        used_quota = max(0, (wi_sub.traffic_used_bytes or 0) - (wi_sub.traffic_overage_bytes or 0))
         transitioned_to_exhausted = False
         if (
             wi_sub.status == WhiteInternetStatus.ACTIVE
@@ -849,6 +864,8 @@ class WhiteInternetService:
             await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
         elif wi_sub.status == WhiteInternetStatus.ACTIVE:
             wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
+            if new_device_limit > before_limit:
+                await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
 
         await session.flush()
         return {

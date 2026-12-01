@@ -2,6 +2,8 @@ import { api } from "../api.js?v=2.8.0";
 import { openRefundDebitModal, renderHistoryTabContent } from "./user_detail_history.js?v=2.8.0";
 import {
     copyText,
+    escapeHtml,
+    openModal,
     showConfirmModal,
     showToast,
     withButtonLoading,
@@ -101,25 +103,68 @@ export function bindUserDetailActions({
         });
     });
 
+    const openDisableSubModal = ({
+        title,
+        message,
+        confirmText,
+        action,
+        successMsg,
+        restoreFocusSelector,
+    }) => {
+        const box = document.createElement("form");
+        box.className = "field";
+        box.style.gap = "12px";
+        box.innerHTML = `
+            <div class="muted" style="font-size:13px; line-height:1.45;">${escapeHtml(message)}</div>
+            <label for="disableSubNotifyChk" class="toggle-row">
+                <span class="toggle-label">Уведомить пользователя в Telegram</span>
+                <span class="switch">
+                    <input id="disableSubNotifyChk" name="notify_user" type="checkbox">
+                    <span class="switch-track"></span>
+                </span>
+            </label>
+            <div class="actions-row" style="justify-content:flex-end;">
+                <button type="button" id="disableSubCancelBtn" class="btn btn-sm">Отмена</button>
+                <button type="submit" id="disableSubConfirmBtn" class="btn btn-sm btn-danger-filled">${escapeHtml(confirmText)}</button>
+            </div>
+        `;
+        const close = openModal(title, box, { restoreFocusSelector });
+        const cancelBtn = box.querySelector("#disableSubCancelBtn");
+        const confirmBtn = box.querySelector("#disableSubConfirmBtn");
+        cancelBtn?.addEventListener("click", () => close());
+        box.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const notifyUser = Boolean(box.querySelector("#disableSubNotifyChk")?.checked);
+            try {
+                await withButtonLoading(confirmBtn, "Отключение...", async () => {
+                    const res = await api.adjustUser(details.id, {
+                        action,
+                        notify_user: notifyUser,
+                    });
+                    showToast(res.message || successMsg);
+                    close();
+                    await refreshAll();
+                    schedulePostModalFocus(restoreFocusSelector);
+                });
+            } catch (err) {
+                showToast(err.message || "Не удалось отключить подписку", "error");
+            }
+        });
+    };
+
     const stdDaysInput = stdForm.querySelector("input[name='days']");
     const stdLimitInput = stdForm.querySelector("input[name='device_limit']");
     const toggleStdEditBtn = root.querySelector("#toggleStdEditBtn");
     const disableStdBtn = root.querySelector("#disableStdBtn");
     if (disableStdBtn) {
         disableStdBtn.addEventListener("click", () => {
-            showConfirmModal({
+            openDisableSubModal({
                 title: "Отключить подписку Стандарт?",
                 message: `Доступ по тарифу «Стандарт» для ${uname} будет отключён немедленно.`,
                 confirmText: "Отключить Стандарт",
-                cancelText: "Отмена",
-                isDestructive: true,
+                action: "disable_standard",
+                successMsg: "Подписка Стандарт отключена",
                 restoreFocusSelector: "#toggleStdEditBtn",
-                onConfirm: async () => {
-                    const res = await api.adjustUser(details.id, { action: "disable_standard" });
-                    showToast(res.message || "Подписка Стандарт отключена");
-                    await refreshAll();
-                    schedulePostModalFocus("#toggleStdEditBtn");
-                },
             });
         });
     }
@@ -210,19 +255,13 @@ export function bindUserDetailActions({
     const disableWiBtn = root.querySelector("#disableWiBtn");
     if (disableWiBtn) {
         disableWiBtn.addEventListener("click", () => {
-            showConfirmModal({
+            openDisableSubModal({
                 title: "Отключить Белый интернет?",
                 message: `Подписка «Белый интернет» для ${uname} будет отключена немедленно.`,
                 confirmText: "Отключить БИ",
-                cancelText: "Отмена",
-                isDestructive: true,
+                action: "disable_wi",
+                successMsg: "Белый интернет отключён",
                 restoreFocusSelector: "#toggleWiEditBtn",
-                onConfirm: async () => {
-                    const res = await api.adjustUser(details.id, { action: "disable_wi" });
-                    showToast(res.message || "Белый интернет отключён");
-                    await refreshAll();
-                    schedulePostModalFocus("#toggleWiEditBtn");
-                },
             });
         });
     }

@@ -348,6 +348,7 @@ export function renderAdminFinancesView(root, state, { forceRefresh = false } = 
                     const res = await api.setPaymentsMaintenance(nextVal);
                     state.paymentsMaintenance = Boolean(res.enabled);
                     state.paymentsMaintenanceError = false;
+                    state.overviewData = null;
                     showToast(res.enabled ? "Техработы платежей включены" : "Приём платежей возобновлён");
                     syncMaintenanceCard();
                 },
@@ -508,12 +509,16 @@ function _renderFinanceRows(container, items, state, onReload = null) {
         if (item.refunded_at) timeDetails.push(`Возврат: ${formatDate(item.refunded_at)}`);
 
         const remCredit = Math.max(0, Number(item.remaining_credit_rub || 0));
-        const canRefundDebit =
-            item.service_type === "topup" &&
-            (item.status === "refunded" || item.status === "partially_refunded") &&
-            remCredit > 0;
+        const refundDebited = Math.max(0, Number(item.refund_debited_rub || 0));
+        const uncollected =
+            item.uncollected_refund_rub != null
+                ? Math.max(0, Number(item.uncollected_refund_rub))
+                : remCredit;
+        const isRefundStatus = item.status === "refunded" || item.status === "partially_refunded";
+        const canRefundDebit = isRefundStatus && uncollected > 0 && remCredit > 0;
+        const showRefundDebitedBadge = isRefundStatus && refundDebited > 0;
         const defaultRefundDebit = canRefundDebit
-            ? Math.min(remCredit, Math.max(1, Number(item.refunded_amount_rub || remCredit)))
+            ? Math.min(remCredit, Math.max(1, uncollected))
             : 0;
 
         row.innerHTML = `
@@ -562,6 +567,11 @@ function _renderFinanceRows(container, items, state, onReload = null) {
                     ${
                         Array.isArray(item.metadata_flags) && item.metadata_flags.includes("requires_manual_review")
                             ? `<button type="button" class="btn btn-sm btn-secondary" data-ack-review="${escapeHtml(item.id)}">Проверено</button>`
+                            : ""
+                    }
+                    ${
+                        showRefundDebitedBadge
+                            ? `<span class="chip chip-muted">Списано ${refundDebited} ₽</span>`
                             : ""
                     }
                     ${

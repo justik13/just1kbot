@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import timedelta
 import logging
 import time
 from typing import Any
@@ -742,17 +743,32 @@ class WhiteInternetReconciliationWorker:
 
             sub_tasks: list[dict] = []
             for sub, is_hold, is_deleted in subs_with_flags:
-                if sub.expires_at is not None and sub.expires_at <= now and sub.status in (
-                    WhiteInternetStatus.PENDING,
-                    WhiteInternetStatus.ACTIVE,
-                    WhiteInternetStatus.EXHAUSTED,
+                # Give WI subscriptions with auto-renew + scheduled downgrade a 2h grace buffer
+                # so the 30-min auto-renewal worker can renew seamlessly without cutting access.
+                autorenew_downgrade_grace = bool(
+                    sub.auto_renew_enabled
+                    and sub.pending_device_limit is not None
+                    and sub.expires_at is not None
+                    and not bool(is_hold)
+                    and not bool(is_deleted)
+                    and now < (sub.expires_at + timedelta(hours=2))
+                )
+                if (
+                    sub.expires_at is not None
+                    and sub.expires_at <= now
+                    and not autorenew_downgrade_grace
+                    and sub.status in (
+                        WhiteInternetStatus.PENDING,
+                        WhiteInternetStatus.ACTIVE,
+                        WhiteInternetStatus.EXHAUSTED,
+                    )
                 ):
                     await white_internet_repo.expire_subscription_atomic(sess, sub.id)
                     await sess.commit()
 
                 desired_active = (
                     sub.status in (WhiteInternetStatus.PENDING, WhiteInternetStatus.ACTIVE)
-                    and (sub.expires_at is None or sub.expires_at > now)
+                    and (sub.expires_at is None or sub.expires_at > now or autorenew_downgrade_grace)
                     and not bool(is_hold)
                     and not bool(is_deleted)
                 )

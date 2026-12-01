@@ -429,6 +429,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                 for days, (base, step) in sorted(STANDARD_PLANS.items())
             },
             "financial_hold": bool(getattr(user, "financial_hold", False)),
+            "topup_blocked": bool(getattr(user, "topup_blocked", False)),
             "payments_maintenance": payments_maintenance,
             "support": {
                 "support_url": support_url,
@@ -831,6 +832,7 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
 
     admin_alert_info = None
     refund_alert_info = None
+    notify_order_info: tuple[uuid.UUID, int] | None = None
     try:
         from bot.handlers.webhook import _build_refund_alert_info_from_order
 
@@ -870,6 +872,12 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
                         paid_amount_rub=status_res.amount_rub,
                     )
                     target_order = paid or locked
+                    if target_order.status == "paid" and getattr(target_order, "_newly_paid", False):
+                        from services.order_notifications import mark_notify_pending
+
+                        mark_notify_pending(target_order)
+                        notify_order_info = (target_order.id, target_order.user_id)
+                        await session.flush()
                     admin_alert_info = order_service.extract_manual_review_alert(target_order)
                     if admin_alert_info is not None:
                         await session.flush()
@@ -899,6 +907,35 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "error": "Внутренняя ошибка сервера"}, status=500)
 
     bot = request.app.get("bot") if hasattr(request, "app") else None
+    if notify_order_info and bot:
+        n_order_id, n_user_id = notify_order_info
+        try:
+            from services.order_notifications import LATE_NOTIFY_PENDING_KEY, mark_notified
+            from services.workers.credit_notifications import notify_order_credited
+
+            async with session_scope() as notify_session:
+                db_order = await notify_session.scalar(
+                    select(Order).where(Order.id == n_order_id).with_for_update()
+                )
+                db_user = await notify_session.get(User, n_user_id)
+                is_pending = bool(
+                    db_order is not None
+                    and isinstance(db_order.metadata_, dict)
+                    and db_order.metadata_.get(LATE_NOTIFY_PENDING_KEY)
+                )
+                if db_order and db_user and is_pending:
+                    delivered = await notify_order_credited(
+                        bot, notify_session, db_order, db_user
+                    )
+                    if delivered:
+                        mark_notified(db_order)
+                        await notify_session.flush()
+        except Exception as exc:
+            logger.warning(
+                "Could not deliver immediate credit notification on order check %s: %s",
+                n_order_id,
+                exc,
+            )
     if refund_alert_info and bot:
         from bot.handlers.webhook import send_rich_refund_admin_alert
 
@@ -986,11 +1023,16 @@ async def api_user_device_delete_handler(request: web.Request) -> web.Response:
             return web.json_response({"ok": False, "error": "Устройство не найдено"}, status=404)
 
         deleted_uuid = getattr(deleted, "device_uuid", None)
+        vless_sub = await vless_subscription_repo.get_subscription_by_user_id(session, user.id)
+        wi_sub = await white_internet_repo.get_subscription_by_user_id(session, user.id)
+        if wi_sub is not None:
+            wi_sub = await white_internet_repo.get_subscription_with_lock(session, wi_sub.id) or wi_sub
+
         if deleted_uuid:
-            vless_sub = await vless_subscription_repo.get_subscription_by_user_id(session, user.id)
             sub_id = vless_sub.id if vless_sub else None
             if vless_sub is not None:
                 await vless_subscription_repo.add_pending_revocation_uuids(session, vless_sub.id, [deleted_uuid])
+                await vless_subscription_repo.clear_active_pending_revocations(session, vless_sub)
             sub_ver = getattr(vless_sub, "version", None) if vless_sub else None
 
             VlessSubscriptionService.deprovision_background(
@@ -1002,10 +1044,9 @@ async def api_user_device_delete_handler(request: web.Request) -> web.Response:
             )
             VlessSubscriptionService.ensure_synced_background(user.id, session=session)
 
-            wi_sub = await white_internet_repo.get_subscription_by_user_id(session, user.id)
             if wi_sub is not None:
-                wi_sub = await white_internet_repo.get_subscription_with_lock(session, wi_sub.id) or wi_sub
                 await white_internet_repo.add_pending_revocation_uuids(session, wi_sub.id, [deleted_uuid])
+                await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
                 wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
                 wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
                 await session.flush()
@@ -1016,6 +1057,11 @@ async def api_user_device_delete_handler(request: web.Request) -> web.Response:
                     session=session,
                     services=("white_internet",),
                 )
+        else:
+            if vless_sub is not None:
+                await vless_subscription_repo.clear_active_pending_revocations(session, vless_sub)
+            if wi_sub is not None:
+                await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
 
         return web.json_response({"ok": True})
 

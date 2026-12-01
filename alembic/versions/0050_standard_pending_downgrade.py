@@ -19,21 +19,30 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "vless_subscriptions",
-        sa.Column("pending_device_limit", sa.Integer(), nullable=True),
-    )
-    op.add_column(
-        "vless_subscriptions",
-        sa.Column("pending_from", sa.DateTime(timezone=True), nullable=True),
-    )
-    op.create_check_constraint(
-        "ck_vless_subs_pending_device_limit",
-        "vless_subscriptions",
-        "pending_device_limit IS NULL OR (pending_device_limit >= 2 AND pending_device_limit <= 10)",
-    )
-
     bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    existing_cols = {col["name"] for col in inspector.get_columns("vless_subscriptions")}
+    existing_checks = {
+        chk["name"] for chk in inspector.get_check_constraints("vless_subscriptions")
+    }
+
+    if "pending_device_limit" not in existing_cols:
+        op.add_column(
+            "vless_subscriptions",
+            sa.Column("pending_device_limit", sa.Integer(), nullable=True),
+        )
+    if "pending_from" not in existing_cols:
+        op.add_column(
+            "vless_subscriptions",
+            sa.Column("pending_from", sa.DateTime(timezone=True), nullable=True),
+        )
+    if "ck_vless_subs_pending_device_limit" not in existing_checks:
+        op.create_check_constraint(
+            "ck_vless_subs_pending_device_limit",
+            "vless_subscriptions",
+            "pending_device_limit IS NULL OR (pending_device_limit >= 2 AND pending_device_limit <= 10)",
+        )
+
     if bind and bind.dialect.name == "postgresql":
         with op.get_context().autocommit_block():
             op.execute("DROP INDEX CONCURRENTLY IF EXISTS ix_orders_user_settlement_held;")
@@ -62,10 +71,18 @@ def downgrade() -> None:
                 "WHERE status = 'paid' AND (metadata ->> 'settlement_held') = 'true';"
             )
 
-    op.drop_constraint(
-        "ck_vless_subs_pending_device_limit",
-        "vless_subscriptions",
-        type_="check",
-    )
-    op.drop_column("vless_subscriptions", "pending_from")
-    op.drop_column("vless_subscriptions", "pending_device_limit")
+    inspector = sa.inspect(bind)
+    existing_cols = {col["name"] for col in inspector.get_columns("vless_subscriptions")}
+    existing_checks = {
+        chk["name"] for chk in inspector.get_check_constraints("vless_subscriptions")
+    }
+    if "ck_vless_subs_pending_device_limit" in existing_checks:
+        op.drop_constraint(
+            "ck_vless_subs_pending_device_limit",
+            "vless_subscriptions",
+            type_="check",
+        )
+    if "pending_from" in existing_cols:
+        op.drop_column("vless_subscriptions", "pending_from")
+    if "pending_device_limit" in existing_cols:
+        op.drop_column("vless_subscriptions", "pending_device_limit")

@@ -35,6 +35,7 @@ from config.tariffs import (
     calculate_wi_add_slot_quote,
     calculate_wi_tier_price,
 )
+from database.connection import savepoint
 from database.models import Order, User
 from database.repositories.account_ledger_repo import (
     InsufficientAccountBalanceError,
@@ -255,6 +256,10 @@ class OrderService:
                 if (
                     getattr(wi_sub, "provisioning_status", None)
                     == WhiteInternetProvisioningStatus.PENDING_DELETE
+                    and not (
+                        op == "renew"
+                        and wi_sub.status == WhiteInternetStatus.EXPIRED
+                    )
                 ):
                     raise ValueError(texts.WL_DEACTIVATION_PENDING)
 
@@ -569,7 +574,7 @@ class OrderService:
 
         if order.status != "refunded":
             try:
-                async with session.begin_nested():
+                async with savepoint(session):
                     await FulfillmentService.fulfill_order(session, order)
             except Exception as exc:
                 logger.error(
@@ -629,7 +634,7 @@ class OrderService:
             return
 
         try:
-            async with session.begin_nested():
+            async with savepoint(session):
                 prepared = await OrderService._prepare_service_purchase(
                     session,
                     user_id=user.id,
@@ -681,10 +686,28 @@ class OrderService:
                 topup_order.user_id,
                 exc,
             )
-            meta["auto_purchase_status"] = "failed"
-            meta["auto_purchase_error"] = str(exc) or (
+            raw_err = str(exc).strip()
+            safe_fallback = (
                 "Не удалось сразу активировать подписку. Попробуйте оформить её с баланса."
             )
+            if (
+                not raw_err
+                or raw_err.startswith(
+                    (
+                        "Unsupported ",
+                        "Use schedule_",
+                        "device_limit must be",
+                        "duration_days must be",
+                    )
+                )
+                or "missing mandatory" in raw_err
+                or "must be " in raw_err
+            ):
+                safe_err = safe_fallback
+            else:
+                safe_err = raw_err
+            meta["auto_purchase_status"] = "failed"
+            meta["auto_purchase_error"] = safe_err
             topup_order.metadata_ = meta
             if hasattr(topup_order, "_sa_instance_state"):
                 flag_modified(topup_order, "metadata_")
@@ -807,7 +830,20 @@ class OrderService:
                     select(Order).where(Order.id == cand_id).with_for_update()
                 )
                 target_order = locked_order if locked_order is not None else cand
-                if target_order.status == OrderStatus.PENDING:
+                target_meta = dict(target_order.metadata_ or {})
+                can_restore = (
+                    target_order.status == OrderStatus.CANCELED
+                    and target_meta.get("cancellation_reason") == "gateway_create_failed"
+                )
+                if target_order.status == OrderStatus.PENDING or can_restore:
+                    if can_restore:
+                        target_order.status = OrderStatus.PENDING
+                        target_meta.pop("cancellation_reason", None)
+                        target_meta.pop("canceled_at", None)
+                        target_meta.pop("gateway_canceled", None)
+                        target_order.metadata_ = target_meta
+                        if hasattr(target_order, "_sa_instance_state"):
+                            flag_modified(target_order, "metadata_")
                     target_order.external_id = invoice.external_id
                     target_order.payment_url = invoice.payment_url
                     if getattr(invoice, "expires_at", None) is not None:
@@ -826,9 +862,39 @@ class OrderService:
                     held_meta = dict(target_order.metadata_ or {})
                     held_meta["payment_creation_ambiguous"] = True
                     target_order.metadata_ = held_meta
+                    if hasattr(target_order, "_sa_instance_state"):
+                        flag_modified(target_order, "metadata_")
                     await session.flush()
                     if hasattr(session, "commit"):
                         await session.commit()
+                raise
+            except Exception as exc:
+                logger.exception(
+                    "Gateway failed to create payment for deduplicated order %s: %s",
+                    cand_id,
+                    exc,
+                )
+                try:
+                    await acquire_user_account_lock(session, user_id)
+                    locked_order = await session.scalar(
+                        select(Order).where(Order.id == cand_id).with_for_update()
+                    )
+                    target_order = locked_order if locked_order is not None else cand
+                    if (
+                        target_order.status == OrderStatus.PENDING
+                        and not target_order.payment_url
+                    ):
+                        OrderService.mark_order_canceled(
+                            target_order, reason="gateway_create_failed"
+                        )
+                        await session.flush()
+                        if hasattr(session, "commit"):
+                            await session.commit()
+                except Exception:
+                    logger.exception(
+                        "Failed to clean up deduplicated order %s after gateway create failure",
+                        cand_id,
+                    )
                 raise
 
         # Gentle rate-limit without canceling existing valid payment tabs
@@ -885,7 +951,20 @@ class OrderService:
                 select(Order).where(Order.id == order_id).with_for_update()
             )
             target_order = locked_order if locked_order is not None else order
-            if target_order.status == OrderStatus.PENDING:
+            target_meta = dict(target_order.metadata_ or {})
+            can_restore = (
+                target_order.status == OrderStatus.CANCELED
+                and target_meta.get("cancellation_reason") == "gateway_create_failed"
+            )
+            if target_order.status == OrderStatus.PENDING or can_restore:
+                if can_restore:
+                    target_order.status = OrderStatus.PENDING
+                    target_meta.pop("cancellation_reason", None)
+                    target_meta.pop("canceled_at", None)
+                    target_meta.pop("gateway_canceled", None)
+                    target_order.metadata_ = target_meta
+                    if hasattr(target_order, "_sa_instance_state"):
+                        flag_modified(target_order, "metadata_")
                 target_order.external_id = invoice.external_id
                 target_order.payment_url = invoice.payment_url
                 if getattr(invoice, "expires_at", None) is not None:
@@ -1061,7 +1140,32 @@ class OrderService:
                 "Settling locally expired order %s on valid payment received", order.id
             )
 
-        if external_id:
+        if external_id and order.external_id != external_id:
+            colliding_order_id = None
+            if hasattr(session, "scalar"):
+                colliding_order_id = await session.scalar(
+                    select(Order.id)
+                    .where(Order.external_id == external_id, Order.id != order.id)
+                    .limit(1)
+                )
+            if colliding_order_id is not None:
+                logger.error(
+                    "Order %s external_id collision with order %s for external_id=%s",
+                    order.id,
+                    colliding_order_id,
+                    external_id,
+                )
+                order_meta = dict(order.metadata_ or {})
+                order_meta["requires_manual_review"] = True
+                order_meta["payment_id_mismatch"] = (
+                    f"external_id {external_id} already bound to order {colliding_order_id}"
+                )
+                order.metadata_ = order_meta
+                if hasattr(order, "_sa_instance_state"):
+                    flag_modified(order, "metadata_")
+                order._newly_paid = False
+                await session.flush()
+                return order
             order.external_id = external_id
 
         if paid_amount_rub is not None and paid_amount_rub < order.amount_rub:
@@ -1084,6 +1188,26 @@ class OrderService:
             order._newly_paid = False
             await session.flush()
             return order
+
+        if paid_amount_rub is not None and paid_amount_rub > order.amount_rub:
+            logger.warning(
+                "Order %s overpaid: expected %s, got %s; settling expected amount and flagging manual review",
+                order.id,
+                order.amount_rub,
+                paid_amount_rub,
+            )
+            order_meta = dict(order.metadata_ or {})
+            order_meta["overpaid"] = True
+            order_meta["overpaid_expected"] = str(order.amount_rub)
+            order_meta["overpaid_received"] = str(paid_amount_rub)
+            order_meta["requires_manual_review"] = True
+            order_meta["manual_review_reason"] = "overpayment"
+            order_meta["payment_amount_mismatch"] = (
+                f"Overpaid: expected {order.amount_rub} RUB, received {paid_amount_rub} RUB"
+            )
+            order.metadata_ = order_meta
+            if hasattr(order, "_sa_instance_state"):
+                flag_modified(order, "metadata_")
 
         order.status = "paid"
         order.paid_at = now_utc()
@@ -1234,7 +1358,11 @@ class OrderService:
             horizon_exceeded = not is_permanent_subscription(sub_end) and (
                 projected_end > max_expiry
             )
-            if renew_blocked_reason is None and horizon_exceeded:
+            if renew_blocked_reason is None and is_permanent_subscription(sub_end):
+                renew_blocked_reason = (
+                    "У вас уже бессрочная подписка — продление не требуется."
+                )
+            elif renew_blocked_reason is None and horizon_exceeded:
                 renew_blocked_reason = (
                     f"Максимальный срок продления — {STANDARD_MAX_EXPIRY_DAYS} дн. вперёд."
                 )
@@ -1608,7 +1736,7 @@ class OrderService:
                     }
 
             try:
-                async with session.begin_nested():
+                async with savepoint(session):
                     order, charged_bonus = await OrderService._execute_wallet_purchase(
                         session,
                         user=user,
@@ -1770,31 +1898,63 @@ class OrderService:
             )
             return order, False
 
-        prev_raw = order_meta.get("refunded_amount_rub")
-        if prev_raw is None:
-            prev_raw = order_meta.get("partial_refund_amount_rub")
-        try:
-            prev_refunded = (
-                Decimal(str(prev_raw)) if prev_raw is not None else Decimal(0)
+        def _parse_nonneg_decimal(raw: object) -> Decimal | None:
+            if raw is None:
+                return None
+            try:
+                val = Decimal(str(raw))
+            except (InvalidOperation, ValueError, TypeError):
+                return None
+            return val if val >= 0 else Decimal(0)
+
+        prev_refunded = _parse_nonneg_decimal(
+            order_meta.get("refunded_amount_rub")
+        )
+        if prev_refunded is None:
+            prev_refunded = _parse_nonneg_decimal(
+                order_meta.get("partial_refund_amount_rub")
             )
-        except (InvalidOperation, ValueError, TypeError):
+        if prev_refunded is None:
             prev_refunded = Decimal(0)
-        if prev_refunded < 0:
-            prev_refunded = Decimal(0)
+
+        prev_webhook_refunded = _parse_nonneg_decimal(
+            order_meta.get("webhook_refunded_amount_rub")
+        )
+        prev_api_refunded = _parse_nonneg_decimal(
+            order_meta.get("api_refunded_amount_rub")
+        )
+        if prev_webhook_refunded is None:
+            if (
+                prev_refunded > 0
+                and prev_api_refunded is None
+                and processed_refund_ids
+            ):
+                prev_webhook_refunded = prev_refunded
+            else:
+                prev_webhook_refunded = Decimal(0)
+        if prev_api_refunded is None:
+            if prev_refunded > 0 and not processed_refund_ids:
+                prev_api_refunded = prev_refunded
+            else:
+                prev_api_refunded = Decimal(0)
 
         was_pending = order.status == OrderStatus.PENDING
         was_canceled = order.status == OrderStatus.CANCELED
+        ext_id_added = False
 
         if refund_external_id:
             order_meta["refund_external_id"] = refund_external_id
             processed_refund_ids.append(refund_external_id)
             order_meta["refund_external_ids"] = processed_refund_ids
+            ext_id_added = True
 
         if was_pending:
             order_meta["refunded_during_pending"] = True
         if was_canceled:
             order_meta["refund_received_on_canceled"] = True
 
+        new_webhook_refunded = prev_webhook_refunded
+        new_api_refunded = prev_api_refunded
         if refunded_amount_rub is None or refunded_amount_rub <= 0:
             effective_cumulative = (
                 prev_refunded
@@ -1806,9 +1966,18 @@ class OrderService:
                     f"Missing or invalid refund amount: {refunded_amount_rub}"
                 )
         elif cumulative_absolute:
-            effective_cumulative = max(prev_refunded, refunded_amount_rub)
+            new_api_refunded = max(prev_api_refunded, refunded_amount_rub)
+            effective_cumulative = max(
+                prev_refunded, new_api_refunded, new_webhook_refunded
+            )
         else:
-            effective_cumulative = prev_refunded + refunded_amount_rub
+            new_webhook_refunded = prev_webhook_refunded + refunded_amount_rub
+            effective_cumulative = max(
+                prev_refunded, new_api_refunded, new_webhook_refunded
+            )
+
+        order_meta["webhook_refunded_amount_rub"] = str(new_webhook_refunded)
+        order_meta["api_refunded_amount_rub"] = str(new_api_refunded)
 
         if effective_cumulative > order.amount_rub:
             order_meta["refund_amount_mismatch"] = (
@@ -1826,11 +1995,20 @@ class OrderService:
 
         already_same_final = (
             order.status == OrderStatus.REFUNDED
-            and not refund_external_id
             and effective_cumulative <= prev_refunded
             and bool(order_meta.get("refund_alert_sent"))
         )
         if already_same_final:
+            if (
+                ext_id_added
+                or new_webhook_refunded != prev_webhook_refunded
+                or new_api_refunded != prev_api_refunded
+            ):
+                order_meta.pop("partial_refund_amount_rub", None)
+                order.metadata_ = order_meta
+                if hasattr(order, "_sa_instance_state"):
+                    flag_modified(order, "metadata_")
+                await session.flush()
             return order, False
 
         order.status = (
@@ -1842,6 +2020,8 @@ class OrderService:
         order_meta["refunded_amount_rub"] = str(effective_cumulative)
         if resolved_partial:
             order_meta["partial_refund_amount_rub"] = str(effective_cumulative)
+        else:
+            order_meta.pop("partial_refund_amount_rub", None)
         order_meta["requires_manual_review"] = True
         order_meta["refund_source"] = source
         order_meta["refund_alert_sent"] = True

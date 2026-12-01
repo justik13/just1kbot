@@ -16,6 +16,7 @@ from config.enums import WhiteInternetProvisioningStatus, WhiteInternetStatus
 from database.connection import queue_post_commit_task, session_scope
 from database.models import User, UserDevice, WhiteInternetSubscription
 from database.repositories import servers_repo, white_internet_repo
+from database.repositories.account_ledger_repo import AccountLedgerError
 from services.admin_nodes_service import AdminNodeServiceError
 from services.white_internet_service import WhiteInternetService
 from utils.telegram import safe_send_message
@@ -102,6 +103,13 @@ def service_error_response(exc: AdminNodeServiceError) -> web.Response:
     return web.json_response({"ok": False, "error": exc.message}, status=exc.status_code)
 
 
+_LEDGER_ERROR_MESSAGES: dict[str, str] = {
+    "refund_debit_exceeds_credit": "Сумма превышает доступный остаток зачисления по заказу",
+    "account_ledger_idempotency_conflict": "Конфликт повторного запроса",
+    "insufficient_bonus_balance": "Недостаточно бонусных средств на балансе",
+}
+
+
 def safe_admin_error_response(
     exc: Exception,
     *,
@@ -111,6 +119,10 @@ def safe_admin_error_response(
     """Return safe error JSON exposing only domain/validation errors."""
     if isinstance(exc, AdminNodeServiceError):
         return web.json_response({"ok": False, "error": exc.message}, status=exc.status_code)
+    if isinstance(exc, AccountLedgerError):
+        raw = str(exc).strip()
+        msg = _LEDGER_ERROR_MESSAGES.get(raw) or raw or default_msg
+        return web.json_response({"ok": False, "error": msg}, status=status)
     if isinstance(exc, (white_internet_repo.WhiteInternetError, ValueError, LookupError)):
         msg = str(exc).strip() or default_msg
         return web.json_response({"ok": False, "error": msg}, status=status)
