@@ -148,7 +148,15 @@ async def _build_start_profile_context(session, db_user) -> dict:
         ref_next_line = ""
         if tier.needed_for_next and tier.next_rate is not None:
             next_pct = int(tier.next_rate * 100)
-            ref_next_line = f" До ставки <b>{next_pct}%</b> осталось <b>{tier.needed_for_next}</b> акт. реф."
+            n = int(tier.needed_for_next)
+            rem10, rem100 = n % 10, n % 100
+            if rem10 == 1 and rem100 != 11:
+                friends_lbl = f"{n} активный друг"
+            elif 2 <= rem10 <= 4 and not (10 <= rem100 <= 20):
+                friends_lbl = f"{n} активных друга"
+            else:
+                friends_lbl = f"{n} активных друзей"
+            ref_next_line = f" До ставки <b>{next_pct}%</b> — ещё <b>{friends_lbl}</b>."
         referral_block = (
             f"<b>Партнёрская программа:</b> ваша ставка <b>{ref_rate_pct}%</b> ({safe(tier.name)}). "
             f"Друг получает скидку <b>{welcome_pct}%</b> на первый заказ, "

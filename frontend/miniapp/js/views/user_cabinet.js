@@ -485,8 +485,8 @@ function _renderConnectTab(body, d, reload, root) {
             <section class="hero-section">
                 <div class="hero-title-group">
                     <span class="hero-status err">Ограничение доступа</span>
-                    <h1 class="hero-headline-lg" style="color:var(--accent-red);">Обслуживание приостановлено</h1>
-                    <p class="hero-sub">Доступ к сервису временно ограничен администратором. Если у вас возникли вопросы по оплате или настройке, напишите нам в поддержку.</p>
+                    <h1 class="hero-headline-lg" style="color:var(--accent-red);">Доступ приостановлен</h1>
+                    <p class="hero-sub">Доступ временно ограничен. Напишите в поддержку — поможем разобраться.</p>
                 </div>
                 ${d.support && d.support.support_url ? `
                     <button id="holdContactSupportBtn" type="button" class="btn btn-primary btn-lg">Написать в поддержку</button>
@@ -703,7 +703,7 @@ function _renderConnectTab(body, d, reload, root) {
                             </button>
                         ` : ""}
                     </div>
-                    ${backupSubUrl ? `<div class="sub-links-hint">Используйте резервную ссылку, если по основной наблюдаются задержки</div>` : ""}
+                    ${backupSubUrl ? `<div class="sub-links-hint">Если основная ссылка открывается медленно, используйте резервную</div>` : ""}
                 ` : ""}
             </div>
         </div>
@@ -729,11 +729,11 @@ function _renderConnectTab(body, d, reload, root) {
                 <span class="hero-status ${isStdGrace || isWiOnlyExhausted ? "warn" : (isWiOnlyPending ? "muted" : "")}">${isStdGrace ? `Льготный период · ~${graceHoursLeft} ч.` : (isWiOnlyExhausted ? "Белый интернет" : (isWiOnlyPending ? "Белый интернет" : "Подписка активна"))}</span>
                 <h1 class="hero-headline-lg">${isStdGrace ? "Подписка закончилась" : (isWiOnlyExhausted ? "Трафик закончился" : (isWiOnlyPending ? "Настраивается" : "Подключение готово"))}</h1>
                 <p class="hero-sub">${isStdGrace
-                    ? `Основной срок подписки закончился, но доступ сохранён ещё на ~${graceHoursLeft} ч., чтобы вы успели продлить подписку без отключения.`
+                    ? `Срок подписки истёк, но доступ работает ещё ~${graceHoursLeft} ч. Продлите сейчас, чтобы связь не прервалась.`
                     : (isWiOnlyExhausted
                         ? "Пополните пакет трафика или выберите тариф на вкладке «Тарифы»"
                         : (isWiOnlyPending
-                            ? "Подписка активируется автоматически. Доступ появится сразу после завершения настройки."
+                            ? "Настраиваем подключение. Доступ заработает через пару минут."
                             : (hasBothActive ? "Стандарт и Белый интернет работают по одной ссылке" : "Выберите приложение ниже или скопируйте ссылку")))}</p>
             </div>
 
@@ -894,11 +894,11 @@ function _renderTariffsTab(body, d, reload) {
 
         ${d.financial_hold ? `
             <div class="notice-box notice-warn" style="margin-bottom:8px;">
-                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.alert}<span>Оплата и изменение подписок временно недоступны: профиль находится на проверке. Свяжитесь с поддержкой.</span></span>
+                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.alert}<span>Оплата временно ограничена — профиль на проверке. Напишите в поддержку.</span></span>
             </div>
         ` : (d.payments_maintenance ? `
             <div class="notice-box notice-warn" style="margin-bottom:8px;">
-                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.wrench}<span>Приём платежей временно приостановлен для проведения технических работ. Действующие подписки работают в штатном режиме.</span></span>
+                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.wrench}<span>Идут техработы — оплата временно на паузе. Активные подписки работают как обычно.</span></span>
             </div>
         ` : "")}
 
@@ -1644,11 +1644,11 @@ function _renderProfileTab(body, d, reload, onBack) {
 
         ${d.financial_hold ? `
             <div class="notice-box notice-warn">
-                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.alert}<span>Оплата и изменение подписок временно недоступны: профиль находится на проверке. Свяжитесь с поддержкой.</span></span>
+                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.alert}<span>Оплата временно ограничена — профиль на проверке. Напишите в поддержку.</span></span>
             </div>
         ` : (d.payments_maintenance ? `
             <div class="notice-box notice-warn">
-                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.wrench}<span>Приём платежей временно приостановлен для проведения технических работ. Действующие подписки работают в штатном режиме.</span></span>
+                <span style="display:flex; align-items:center; gap:8px;">${_ICONS.wrench}<span>Идут техработы — оплата временно на паузе. Активные подписки работают как обычно.</span></span>
             </div>
         ` : "")}
 

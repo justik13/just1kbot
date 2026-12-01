@@ -565,7 +565,7 @@ async def api_user_standard_checkout_handler(request: web.Request) -> web.Respon
                 return web.json_response(
                     {
                         "ok": False,
-                        "error": "Платежный шлюз долго отвечает. Если средства списались, заказ зачислится автоматически.",
+                        "error": "Платёжный шлюз долго отвечает. Если деньги списались, они зачислятся на баланс автоматически.",
                     },
                     status=503,
                 )
@@ -655,7 +655,7 @@ async def api_user_wi_checkout_handler(request: web.Request) -> web.Response:
                 return web.json_response(
                     {
                         "ok": False,
-                        "error": "Платежный шлюз долго отвечает. Если средства списались, заказ зачислится автоматически.",
+                        "error": "Платёжный шлюз долго отвечает. Если деньги списались, они зачислятся на баланс автоматически.",
                     },
                     status=503,
                 )
@@ -730,7 +730,7 @@ async def api_user_topup_handler(request: web.Request) -> web.Response:
                 return web.json_response(
                     {
                         "ok": False,
-                        "error": "Платежный шлюз долго отвечает. Если средства списались, пополнение зачислится автоматически.",
+                        "error": "Платёжный шлюз долго отвечает. Если деньги списались, они зачислятся на баланс автоматически.",
                     },
                     status=503,
                 )

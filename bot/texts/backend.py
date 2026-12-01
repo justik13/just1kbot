@@ -20,7 +20,7 @@ NOTIFY_AUTORENEW_INSUFFICIENT_FUNDS = """⚠️ <b>Автопродление н
 # Errors & statuses
 ALERT_COPY_TEXT_TOO_LONG = (
     "Текст слишком длинный для кнопки копирования. "
-    "Нажмите на текст в сообщении выше — он скопируется одним нажатием."
+    "Коснитесь текста в сообщении выше — он сразу скопируется."
 )
 ERROR_ACCESS_DENIED = "⛔️ Нет доступа"
 ERROR_TECHNICAL_ALERT = "⚠️ Ведутся технические работы. Попробуйте через минуту."
@@ -52,10 +52,10 @@ TARIFF_DISPLAY_PRO = "Pro"
 
 # Admin alerts
 ADMIN_ALERT_ORDER_REQUIRES_MANUAL_REVIEW = (
-    "⚠️ <b>Внимание: требуется ручная проверка заказа</b>\n\n"
+    "⚠️ <b>Требуется ручная проверка заказа</b>\n\n"
     "Заказ: <code>{order_id}</code>\n"
     "Сумма заказа: {amount_rub} ₽\n"
-    "Причина: частичный возврат или несовпадение суммы ({mismatch})"
+    "Причина: {mismatch}"
 )
 ADMIN_WI_SUB_NOT_FOUND = "❌ Подписка Белый интернет не найдена"
 ADMIN_ALERT_EMERGENCY_SUPPORT = (
@@ -81,8 +81,8 @@ LANDING_INACTIVE_BADGE_PAUSED = "Доступ приостановлен"
 LANDING_INACTIVE_TITLE_DEFAULT = "Подписка не активна"
 LANDING_INACTIVE_DESC_DEFAULT = "Срок действия доступа истёк или подписка приостановлена. Для возобновления перейдите в бота."
 LANDING_INACTIVE_BADGE_DISABLED = "Отключено"
-LANDING_INACTIVE_TITLE_DISABLED = "Доступ отключен"
-LANDING_INACTIVE_DESC_DISABLED = "Доступ отключён администратором. Для уточнения обратитесь в поддержку в боте."
+LANDING_INACTIVE_TITLE_DISABLED = "Доступ отключён"
+LANDING_INACTIVE_DESC_DISABLED = "Доступ отключён администратором. Напишите в поддержку в боте."
 LANDING_INACTIVE_BADGE_EXPIRED = "Срок истёк"
 LANDING_INACTIVE_TITLE_EXPIRED = "Срок действия истёк"
 LANDING_INACTIVE_DESC_EXPIRED = "Срок действия доступа подошёл к концу. Для продления перейдите в бота."
@@ -104,7 +104,7 @@ LANDING_REPORT_MESSAGE_LENGTH_ERROR = "Опишите проблему подр�
 LANDING_REPORT_DELIVERY_FAILED = "Не удалось доставить сообщение. Попробуйте позже."
 
 # White Internet backend, feeds & traffic notifications
-WL_RENEWAL_HORIZON_EXCEEDED = "Подписка уже продлена на максимальный срок (до 2 месяцев вперед)."
+WL_RENEWAL_HORIZON_EXCEEDED = "Подписка уже продлена на максимальный срок (до 2 месяцев вперёд)."
 WL_ADMIN_ONLY_ALERT = "Операция доступна только администраторам."
 WL_DEVICE_LIMIT_MAX_REACHED = "Достигнут максимум устройств (3 устройства)."
 WL_ADD_DEVICE_SUCCESS = "Устройство добавлено. Доступно слотов: {limit}."
@@ -129,7 +129,7 @@ WL_INSUFFICIENT_BALANCE_ADD_DEVICE = (
 )
 WL_USER_NOT_FOUND = "Пользователь не найден."
 WL_SUB_NOT_FOUND = "Подписка «Белый интернет» не найдена."
-WL_ALREADY_ACTIVE = "У вас уже есть активная подписка «Белый интернет». Вы можете продлить ее или докупить трафик."
+WL_ALREADY_ACTIVE = "У вас уже есть активная подписка «Белый интернет». Вы можете продлить её или докупить трафик."
 WL_NO_SUB = "У вас нет подписки «Белый интернет». Сначала оформите подписку."
 WL_SUB_EXPIRED = "Срок действия вашей подписки истёк. Сначала продлите подписку, чтобы докупить трафик."
 WL_SUB_DISABLED = "Подписка отключена администратором. Обратитесь в поддержку."
@@ -137,7 +137,7 @@ WL_SUB_NOT_READY = "Подписка ещё настраивается. Повт
 WL_BUY_SUCCESS = "Подписка оформлена."
 WL_RENEW_SUCCESS = "Подписка продлена на 30 дней."
 WL_TOPUP_SUCCESS = "Пакет +{gb} ГБ добавлен к вашей подписке."
-WL_CAP_EXCEEDED = "Докупка {gb} ГБ превысит максимальный лимит накопления (150 ГБ). У вас доступно {available} ГБ."
+WL_CAP_EXCEEDED = "Докупка {gb} ГБ превысит максимум ({limit} ГБ). Сейчас доступно {available} ГБ."
 WL_INVALID_TOPUP_PACK = "Недопустимый пакет трафика: {gb} ГБ."
 WL_DEBIT_FAILED = "Ошибка списания средств."
 WL_NO_SERVERS_AVAILABLE = "Сейчас нет свободных шлюзов для подключения. Напишите в поддержку или попробуйте позже."
@@ -148,22 +148,22 @@ WL_AUTO_PUSH_READY = (
 )
 
 WL_TRAFFIC_EXHAUSTED_ALERT = (
-    "<b>Белый интернет: Лимит трафика исчерпан</b>\n\n"
-    "Включённый пакет трафика закончился. Докупите дополнительный пакет "
-    "(+10, +25 или +50 ГБ) в разделе «Тарифы» личного кабинета."
+    "<b>Белый интернет: трафик закончился</b>\n\n"
+    "Трафик по подписке закончился. Докупите пакет "
+    "(+10, +25 или +50 ГБ) в разделе «Тарифы»."
 )
 WL_TRAFFIC_90P_ALERT = (
-    "<b>Белый интернет: Осталось 10% трафика</b>\n\n"
-    "Вы израсходовали 90% пакета трафика. "
-    "Чтобы доступ не прерывался, докупите пакет в разделе «Тарифы» личного кабинета."
+    "<b>Белый интернет: осталось 10% трафика</b>\n\n"
+    "Вы израсходовали 90% трафика. "
+    "Чтобы доступ не прервался, докупите пакет в разделе «Тарифы»."
 )
 
 WL_WEB_PENDING = "Шлюз настраивается, повторите через несколько секунд."
 
 WL_FEED_EXHAUSTED_TITLE = "⚠️ Трафик исчерпан"
 WL_FEED_EXHAUSTED_NOTICE = "⚠️ Трафик исчерпан. Докупите пакет в @{bot_username}"
-WL_FEED_DISABLED_TITLE = "🚫 Доступ отключен"
-WL_FEED_DISABLED_NOTICE = "🚫 Доступ отключен администратором. Обратитесь в поддержку: @{bot_username}"
+WL_FEED_DISABLED_TITLE = "🚫 Доступ отключён"
+WL_FEED_DISABLED_NOTICE = "🚫 Доступ отключён администратором. Напишите в поддержку: @{bot_username}"
 
 FEED_STUB_STD_DEVICE_LIMIT = "⚠️ Стандарт: лимит ({limit}/{limit})"
 FEED_STUB_STD_EXPIRED = "⛔ Стандарт: истёк"
@@ -184,7 +184,7 @@ TOS_AGREEMENT_URL = "https://telegra.ph/Polzovatelskoe-soglashenie-07-23-48"
 PRIVACY_POLICY_URL = "https://telegra.ph/Politika-konfidencialnosti-07-23-84"
 BTN_MINIAPP_CONNECT = "Подключить"
 START_REFERRAL_DISCOUNT_LINE = (
-    "\n<b>Приветственная скидка {discount_pct}%</b> по приглашению активна для вашего первого заказа.\n"
+    "\nУ вас скидка <b>{discount_pct}%</b> на первый заказ по приглашению.\n"
 )
 START_HUB_MESSAGE = (
     "{greeting_line}\n"

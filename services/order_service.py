@@ -299,7 +299,9 @@ class OrderService:
                 if current_available + pack_bytes > max_quota_allowed:
                     raise ValueError(
                         texts.WL_CAP_EXCEEDED.format(
-                            gb=pack_gb, available=current_available // (1024**3)
+                            gb=pack_gb,
+                            limit=max_quota_allowed // (1024**3),
+                            available=current_available // (1024**3),
                         )
                     )
                 total_cost = WHITE_INTERNET_TOPUP_PACKS[pack_gb]
@@ -435,7 +437,7 @@ class OrderService:
         )
         if bal.debt > 0:
             raise AccountDebtBlockedError(
-                "Имеется задолженность на балансе. Покупки заблокированы до погашения."
+                "На счёте есть долг. Пополните баланс или напишите в поддержку."
             )
         if use_bonus:
             if bal.available < total_cost:
@@ -619,7 +621,7 @@ class OrderService:
         if getattr(user, "financial_hold", False):
             meta["auto_purchase_status"] = "failed"
             meta["auto_purchase_error"] = (
-                "На аккаунте действует финансовое ограничение. Пополнение сохранено на балансе."
+                "Профиль на проверке — оформите тариф после снятия ограничения."
             )
             topup_order.metadata_ = meta
             if hasattr(topup_order, "_sa_instance_state"):
@@ -660,7 +662,7 @@ class OrderService:
             )
             meta["auto_purchase_status"] = "insufficient_balance"
             meta["auto_purchase_error"] = (
-                "Недостаточно средств на балансе для автоматического оформления. Средства сохранены на балансе."
+                "На счёте не хватило средств для автооформления. Оформите тариф вручную с баланса."
             )
             topup_order.metadata_ = meta
             if hasattr(topup_order, "_sa_instance_state"):
@@ -681,7 +683,7 @@ class OrderService:
             )
             meta["auto_purchase_status"] = "failed"
             meta["auto_purchase_error"] = str(exc) or (
-                "Не удалось автоматически активировать подписку. Средства сохранены на балансе."
+                "Не удалось сразу активировать подписку. Попробуйте оформить её с баланса."
             )
             topup_order.metadata_ = meta
             if hasattr(topup_order, "_sa_instance_state"):
@@ -696,7 +698,7 @@ class OrderService:
             )
             meta["auto_purchase_status"] = "failed"
             meta["auto_purchase_error"] = (
-                "Не удалось автоматически активировать подписку. Средства сохранены на балансе."
+                "Не удалось сразу активировать подписку. Попробуйте оформить её с баланса."
             )
             topup_order.metadata_ = meta
             if hasattr(topup_order, "_sa_instance_state"):
@@ -1205,7 +1207,7 @@ class OrderService:
             ):
                 if getattr(user_obj, "financial_hold", False):
                     renew_blocked_reason = (
-                        "На аккаунте действует финансовое ограничение. Обратитесь в поддержку."
+                        "Профиль на проверке, оплата временно недоступна. Напишите в поддержку."
                     )
                 elif slot_usage is not None:
                     from services.subscription import SubscriptionService
@@ -1498,8 +1500,7 @@ class OrderService:
         )
         if str(maint_val or "").strip().lower() in ("true", "1", "yes"):
             raise ServiceUnavailableError(
-                "Платежи и оформление заказов временно приостановлены в связи с техническими работами. "
-                "Попробуйте позже."
+                "Идут техработы — оплата временно на паузе. Попробуйте через пару минут."
             )
 
         if service_type == "topup":
@@ -1558,7 +1559,7 @@ class OrderService:
         )
         if bal.debt > 0:
             raise AccountDebtBlockedError(
-                "Имеется задолженность на балансе. Покупки заблокированы до погашения."
+                "На счёте есть долг. Пополните баланс или напишите в поддержку."
             )
 
         # Branch A: 100% wallet checkout inside atomic savepoint

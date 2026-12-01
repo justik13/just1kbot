@@ -434,7 +434,11 @@ class WhiteInternetService:
         if current_available + pack_bytes > max_quota_allowed:
             return (
                 False,
-                texts.WL_CAP_EXCEEDED.format(gb=pack_gb, available=current_available // (1024**3)),
+                texts.WL_CAP_EXCEEDED.format(
+                    gb=pack_gb,
+                    limit=max_quota_allowed // (1024**3),
+                    available=current_available // (1024**3),
+                ),
                 None,
             )
 

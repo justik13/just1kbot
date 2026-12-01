@@ -121,7 +121,7 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
     wrap.style.gap = "12px";
     wrap.innerHTML = `
         <div class="hint" id="modalPayHint">
-            Страница оплаты открыта. После завершения платежа статус обновится автоматически, или нажмите «Проверить оплату».
+            Страница оплаты открыта. После оплаты статус обновится сам — или нажмите «Проверить оплату».
         </div>
         <button id="modalPayCheckBtn" type="button" class="btn btn-primary btn-lg">Проверить оплату</button>
         <button id="modalPayReopenBtn" type="button" class="btn btn-secondary">Открыть оплату снова</button>
@@ -171,8 +171,8 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
                 if (autoStatus === "insufficient_balance" || autoStatus === "failed") {
                     const creditedRub = Number(st.amount_rub || res.to_pay_rub || 0);
                     const honestMsg = creditedRub > 0
-                        ? `Баланс пополнен на ${creditedRub} ₽. Средства сохранены на балансе — оформите тариф с баланса.`
-                        : "Баланс пополнен. Средства сохранены на балансе — оформите тариф с баланса.";
+                        ? `Зачислено ${creditedRub} ₽. Деньги на счёте — оформите тариф с баланса.`
+                        : "Деньги зачислены на счёт. Оформите тариф с баланса.";
                     wrap.innerHTML = `
                         <div class="notice-box notice-warn">
                             <span>${escapeHtml(honestMsg)}</span>
@@ -208,7 +208,7 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
             }
             if (st.status === "refunded") {
                 cleanup();
-                hintEl.textContent = "Платёж был возвращён. При необходимости оформите заказ заново.";
+                hintEl.textContent = "Платёж возвращён. Если нужно, оформите заказ заново.";
                 checkBtn.disabled = true;
                 checkBtn.textContent = "Платёж возвращён";
                 onReload();
@@ -460,7 +460,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
         ${allowDeviceChoice ? `
             ${isGraceRenew ? `<div class="notice-box notice-warn"><span>Льготный период: при продлении можно сразу выбрать нужное число устройств.</span></div>` : ""}
             <div class="field">
-                <span id="stdPresetsLabel" style="font-size:12px; color:var(--text-secondary);">Готовые конфигурации</span>
+                <span id="stdPresetsLabel" style="font-size:12px; color:var(--text-secondary);">Быстрый выбор</span>
                 <div class="filter-pills" role="group" aria-labelledby="stdPresetsLabel">
                     <button type="button" class="pill-btn ${devices === 2 ? "active" : ""}" aria-pressed="${devices === 2 ? "true" : "false"}" data-preset="2">Базовый · 2</button>
                     <button type="button" class="pill-btn ${devices === 5 ? "active" : ""}" aria-pressed="${devices === 5 ? "true" : "false"}" data-preset="5">Семейный · 5</button>
@@ -685,7 +685,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
         devPlus.disabled = targetLimit >= 10;
         devBalWrap.hidden = !isUpgrade || payDisabled || availBal <= 0;
 
-        let infoHtml = `<div class="muted">Выберите новое число устройств, отличное от текущего (${currentLimit} устр.).</div>`;
+        let infoHtml = `<div class="muted">Сейчас у вас ${currentLimit} устр. Выберите другое число выше.</div>`;
         if (isUpgrade && payDisabled) {
             infoHtml = `<div class="notice-box notice-warn">${escapeHtml(payBlockMsg)}</div>`;
         } else if (isUpgrade && quoteError) {
@@ -715,7 +715,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
                     <div class="quote-line"><span>Текущий лимит</span><strong>${currentLimit} устр.${expStr ? ` до ${escapeHtml(expStr)}` : ""}</strong></div>
                     <div class="quote-line"><span>Со следующего периода</span><strong>${targetLimit} устр.${nextPrice30 != null ? ` (${nextPrice30} ₽ / 30 дн.)` : ""}</strong></div>
                 </div>
-                <div class="muted" style="font-size:11px; margin-top:6px;">Текущие устройства останутся активны до конца оплаченного срока. Новый лимит применится при следующем продлении.</div>
+                <div class="muted" style="font-size:11px; margin-top:6px;">До конца оплаченного срока останутся все ${currentLimit} устр. Новый лимит включится со следующего периода.</div>
             `;
         }
 
@@ -909,8 +909,8 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
             ${wi.pending_device_limit ? `
                 <div class="notice-box notice-info" style="font-size:11px; padding:6px 10px;">
                     <span>${isActivePeriod
-                        ? `Запланировано снижение до ${wi.pending_device_limit} устр.${wiPendStr ? ` с ${wiPendStr}` : ""}. Переход произойдёт в эту дату (автопродление или продление после окончания срока). Продление сейчас на ${curLimit} устр. отменит запланированное снижение.`
-                        : `Запланировано снижение до ${wi.pending_device_limit} устр. Вы можете продлить на ${wi.pending_device_limit} устр. или выбрать другое число слотов ниже.`
+                        ? `Запланировано снижение до ${wi.pending_device_limit} устр.${wiPendStr ? ` с ${wiPendStr}` : ""}. При досрочном продлении на ${curLimit} устр. дата снижения перенесётся на новый конец срока.`
+                        : `Запланировано снижение до ${wi.pending_device_limit} устр. Можно продлить на ${wi.pending_device_limit} устр. или выбрать другое число слотов ниже.`
                     }</span>
                 </div>
             ` : ""}
@@ -918,7 +918,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
             <div class="muted" style="font-size:12px;">
                 ${isExpiredRebuy
                     ? "Срок предыдущего периода завершился. Выберите количество слотов на новый период (+30 дн.) для возобновления доступа."
-                    : "Независимая подписка на 30 дней для мобильной сети при жёстких ограничениях. Работает как отдельно, так и в дополнение к «Стандарту»."}
+                    : "Отдельная подписка на 30 дней для мобильной сети. Работает сама по себе или вместе со «Стандартом»."}
             </div>
             ${d.devices && d.devices.length > 1 ? (() => {
                 const sortedDevs = [...d.devices].sort((a, b) => (a.id || 0) - (b.id || 0));
@@ -1098,7 +1098,7 @@ export function openWiManageModal(d, onReload, helpers) {
             </div>
         ` : (wiCurLimit >= wiMaxDevices ? `
             <div class="notice-box notice-info" style="font-size:12px; margin-top:4px;">
-                <span>Достигнут максимум тарифа (${wiMaxDevices} слота). Больше слотов добавить нельзя.</span>
+                <span>Подключено максимум слотов (${wiMaxDevices} из ${wiMaxDevices}).</span>
             </div>
         ` : "")}
         ${wiPacks.length ? `
@@ -1274,7 +1274,7 @@ export function openWiManageModal(d, onReload, helpers) {
                             onReload();
                         });
                     } catch (err) {
-                        throw new Error((err && err.message) || "Ошибка");
+                        throw new Error((err && err.message) || "Не удалось запланировать снижение. Попробуйте ещё раз.");
                     } finally {
                         b.disabled = false;
                     }

@@ -177,7 +177,7 @@ def _format_credit_push_text(
             )
             return (
                 f"✅ Баланс пополнен на <b>{int(amount_rub)} ₽</b>.\n\n"
-                f"Автоматическое оформление не выполнено — средства сохранены на балансе.{err_line}\n\n"
+                f"Деньги на счёте, но тариф не активировался автоматически.{err_line}\n\n"
                 + texts.BALANCE_BALANCE.format(
                     int_snapshot_real_available=real_available
                 )
