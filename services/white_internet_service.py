@@ -21,6 +21,8 @@ from config.constants import (
     CANONICAL_XHTTP_PROFILE,
     CANONICAL_XHTTP_TURBOFLARE_PROFILE,
     DEFAULT_WHITE_INTERNET_PATH,
+    VALID_VLESS_TLS_FINGERPRINTS,
+    VALID_WI_ALPN_OPTIONS,
     WHITE_INTERNET_BASE_DURATION_DAYS,
     WHITE_INTERNET_BASE_TRAFFIC_BYTES,
     WHITE_INTERNET_MAX_DEVICE_LIMIT,
@@ -30,6 +32,8 @@ from config.constants import (
     WHITE_INTERNET_TOPUP_PACKS,
     VLESS_PROTOCOL,
     XRAY_PROTOCOL,
+    normalize_int_or_range,
+    parse_int_or_range_for_json,
 )
 from config.enums import (
     WhiteInternetProvisioningStatus,
@@ -941,6 +945,101 @@ class WhiteInternetService:
         return quoted_tag
 
     @staticmethod
+    def resolve_xhttp_client_params(
+        cdn_type: str = "cdn_yandex",
+        node_extra: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], str, list[str]]:
+        """Build XHTTP extra dict, TLS fingerprint, and ALPN list with per-node client overrides."""
+        profile = (
+            CANONICAL_XHTTP_TURBOFLARE_PROFILE
+            if str(cdn_type or "").strip().lower() == "cdn_turboflare"
+            else CANONICAL_XHTTP_PROFILE
+        )
+        xmux_cfg: dict[str, Any] = dict(profile["xmux"])
+        extra_dict: dict[str, Any] = {
+            "mode": profile["mode"],
+            "uplinkHTTPMethod": profile["uplinkHTTPMethod"],
+            "uplinkDataPlacement": profile["uplinkDataPlacement"],
+            "uplinkDataKey": profile["uplinkDataKey"],
+            "scMaxEachPostBytes": profile["scMaxEachPostBytes"],
+            "scMaxConcurrentPosts": profile["scMaxConcurrentPosts"],
+            "scMinPostsIntervalMs": profile["scMinPostsIntervalMs"],
+            "xPaddingObfsMode": profile["xPaddingObfsMode"],
+            "xPaddingKey": profile["xPaddingKey"],
+            "xPaddingHeader": profile["xPaddingHeader"],
+            "xPaddingMethod": profile["xPaddingMethod"],
+            "xPaddingPlacement": profile["xPaddingPlacement"],
+            "xPaddingBytes": profile.get("xPaddingBytes", "100-1000"),
+            "xmux": xmux_cfg,
+        }
+        fp = str(profile.get("fp", WHITE_INTERNET_TLS_FINGERPRINT)).strip().lower()
+        alpn_list = [
+            str(proto).strip()
+            for proto in (profile.get("alpn") or ("h2", "http/1.1"))
+            if str(proto).strip()
+        ] or ["h2", "http/1.1"]
+
+        if isinstance(node_extra, dict):
+            raw_fp = str(node_extra.get("wi_fp") or "").strip().lower()
+            if raw_fp in VALID_VLESS_TLS_FINGERPRINTS:
+                fp = raw_fp
+
+            raw_alpn = str(node_extra.get("wi_alpn") or "").strip().lower()
+            if raw_alpn in VALID_WI_ALPN_OPTIONS:
+                alpn_list = [p.strip() for p in raw_alpn.split(",") if p.strip()]
+
+            raw_post_bytes = node_extra.get("wi_sc_max_each_post_bytes")
+            if raw_post_bytes is not None:
+                try:
+                    post_bytes = int(raw_post_bytes)
+                    if 1024 <= post_bytes <= 65536:
+                        extra_dict["scMaxEachPostBytes"] = post_bytes
+                except (TypeError, ValueError):
+                    pass
+
+            try:
+                norm_interval = normalize_int_or_range(
+                    node_extra.get("wi_sc_min_posts_interval_ms"), min_val=0, max_val=1000
+                )
+                if norm_interval:
+                    extra_dict["scMinPostsIntervalMs"] = parse_int_or_range_for_json(norm_interval)
+            except ValueError:
+                pass
+
+            try:
+                norm_pad = normalize_int_or_range(
+                    node_extra.get("wi_xpadding_bytes"), min_val=100, max_val=1000
+                )
+                if norm_pad:
+                    extra_dict["xPaddingBytes"] = norm_pad
+            except ValueError:
+                pass
+
+            raw_max_conn = node_extra.get("wi_xmux_max_connections")
+            if raw_max_conn is not None:
+                try:
+                    max_conn = int(raw_max_conn)
+                    if 1 <= max_conn <= 8:
+                        xmux_cfg["maxConnections"] = max_conn
+                except (TypeError, ValueError):
+                    pass
+
+            for extra_key, xmux_key, max_bound in (
+                ("wi_xmux_c_max_reuse_times", "cMaxReuseTimes", 10000),
+                ("wi_xmux_h_max_request_times", "hMaxRequestTimes", 100000),
+            ):
+                try:
+                    norm_x = normalize_int_or_range(
+                        node_extra.get(extra_key), min_val=0, max_val=max_bound
+                    )
+                    if norm_x:
+                        xmux_cfg[xmux_key] = parse_int_or_range_for_json(norm_x)
+                except ValueError:
+                    pass
+
+        return extra_dict, fp, alpn_list
+
+    @staticmethod
     def generate_xhttp_links(
         subscription: WhiteInternetSubscription,
         cdn_domain: str,
@@ -956,6 +1055,7 @@ class WhiteInternetService:
         cdn_type: str = "cdn_yandex",
         direct_hub_path: str | None = None,
         client_uuid: str | None = None,
+        node_extra: dict[str, Any] | None = None,
         *,
         # Backward compatibility aliases
         include_origin: bool | None = None,
@@ -969,30 +1069,11 @@ class WhiteInternetService:
         effective_badge = direct_hub_badge or origin_badge
         effective_path = direct_hub_path or origin_path
 
-        profile = (
-            CANONICAL_XHTTP_TURBOFLARE_PROFILE
-            if str(cdn_type or "").strip().lower() == "cdn_turboflare"
-            else CANONICAL_XHTTP_PROFILE
+        extra_dict, fp, alpn_list = WhiteInternetService.resolve_xhttp_client_params(
+            cdn_type=cdn_type, node_extra=node_extra
         )
-        extra_dict = {
-            "mode": profile["mode"],
-            "uplinkHTTPMethod": profile["uplinkHTTPMethod"],
-            "uplinkDataPlacement": profile["uplinkDataPlacement"],
-            "uplinkDataKey": profile["uplinkDataKey"],
-            "scMaxEachPostBytes": profile["scMaxEachPostBytes"],
-            "scMaxConcurrentPosts": profile["scMaxConcurrentPosts"],
-            "scMinPostsIntervalMs": profile["scMinPostsIntervalMs"],
-            "xPaddingObfsMode": profile["xPaddingObfsMode"],
-            "xPaddingKey": profile["xPaddingKey"],
-            "xPaddingHeader": profile["xPaddingHeader"],
-            "xPaddingMethod": profile["xPaddingMethod"],
-            "xPaddingPlacement": profile["xPaddingPlacement"],
-            "xPaddingBytes": profile.get("xPaddingBytes", "100-1000"),
-            "xmux": profile["xmux"],
-        }
         extra_param = urllib.parse.quote(json.dumps(extra_dict, separators=(",", ":")))
-        fp = profile.get("fp", WHITE_INTERNET_TLS_FINGERPRINT)
-        alpn_param = ",".join(str(proto).strip() for proto in (profile.get("alpn") or ("h2", "http/1.1")) if str(proto).strip()) or "h2,http/1.1"
+        alpn_param = ",".join(alpn_list) or "h2,http/1.1"
         base = _normalize_base_path(path)
         eff_uuid = client_uuid or subscription.uuid
 

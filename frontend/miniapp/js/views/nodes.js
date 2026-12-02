@@ -319,6 +319,24 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
                     </div>
                 </div>
 
+                <hr style="border:none; border-top:1px solid var(--border-subtle); margin:4px 0;">
+                <div class="grid-2">
+                    <div class="field">
+                        <label for="subAutoMode">Карточка «Авто» (INCY / Happ)</label>
+                        <select id="subAutoMode" name="auto_mode" class="input">
+                            <option value="off" ${(current.auto_mode || "off") === "off" ? "selected" : ""}>Выключена (обычный список)</option>
+                            <option value="admins" ${current.auto_mode === "admins" ? "selected" : ""}>Только админам (тест)</option>
+                            <option value="all" ${current.auto_mode === "all" ? "selected" : ""}>Всем пользователям</option>
+                        </select>
+                        <div class="meta-text">Объединяет активные RU-хабы в одну кнопку «⚡ Авто» с приоритетом резервного узла.</div>
+                    </div>
+                    <div class="field">
+                        <label for="subAutoPingUrl">URL проверки «Авто» (generate_204)</label>
+                        <input id="subAutoPingUrl" name="auto_ping_url" class="input mono" maxlength="300" value="${escapeHtml(current.auto_ping_url || "https://www.gstatic.com/generate_204")}" placeholder="https://www.gstatic.com/generate_204">
+                        <div class="meta-text">Запрос идёт внутри туннеля каждые 45с (sampling: 1).</div>
+                    </div>
+                </div>
+
                 <button type="submit" class="btn btn-primary">Сохранить настройки</button>
             </form>
         </section>
@@ -380,6 +398,8 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
                     cdn_label_mode: String(fd.get("cdn_label_mode") || "name"),
                     cdn_yandex_label: String(fd.get("cdn_yandex_label") || "").trim(),
                     cdn_turboflare_label: String(fd.get("cdn_turboflare_label") || "").trim(),
+                    auto_mode: String(fd.get("auto_mode") || "off"),
+                    auto_ping_url: String(fd.get("auto_ping_url") || "").trim(),
                 });
                 showToast("Настройки подписки сохранены");
             } catch (err) {
@@ -407,8 +427,11 @@ function _nodeScopeBadges(node) {
     const hasStd = caps.includes("vless") || caps.includes("standard") || Boolean(links.standard && Object.keys(links.standard).length);
     const hasBi = caps.includes("white_internet") || Boolean(links.bi && Object.keys(links.bi).length);
     const badges = [];
+    if (node.test_only) badges.push(`<span class="chip chip-warn">Тест</span>`);
     if (hasStd) badges.push(`<span class="chip chip-muted">Стандарт</span>`);
     if (hasBi) badges.push(`<span class="chip chip-wi">БИ</span>`);
+    if (node.std_fp) badges.push(`<span class="chip chip-muted">FP: ${escapeHtml(node.std_fp)}</span>`);
+    if (node.fragment_enabled) badges.push(`<span class="chip chip-muted">Фрагм.</span>`);
     return badges.join("");
 }
 
