@@ -210,7 +210,8 @@ class UpdateNodePayload(BaseModel):
         if not clean:
             return ""
         if clean not in constants.VALID_VLESS_TLS_FINGERPRINTS:
-            raise ValueError(f"Неизвестный uTLS fingerprint: {clean}")
+            allowed = ", ".join(sorted(constants.VALID_VLESS_TLS_FINGERPRINTS))
+            raise ValueError(f"uTLS fingerprint '{clean}' не поддерживается (допустимо: {allowed})")
         return clean
 
     @field_validator("fragment_packets")

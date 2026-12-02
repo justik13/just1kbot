@@ -1172,6 +1172,7 @@ async def serve_unified_subscription_feed(
                     client_type=client_type,
                     remarks=str(std_cfg.get("title") or "").strip() or None,
                     server_description=std_cfg.get("badge"),
+                    custom_order=custom_order,
                 )
                 if std_auto is not None:
                     auto_entries.append(("auto:standard", std_auto))
@@ -1190,6 +1191,7 @@ async def serve_unified_subscription_feed(
                     client_type=client_type,
                     remarks=str(bi_cfg.get("title") or "").strip() or None,
                     server_description=bi_cfg.get("badge"),
+                    custom_order=custom_order,
                 )
                 if bi_auto is not None:
                     auto_entries.append(("auto:bi", bi_auto))

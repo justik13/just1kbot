@@ -396,22 +396,8 @@ function _openEditModal(node, onDone) {
 
 const _UTLS_FINGERPRINT_OPTIONS = [
     ["", "По умолчанию (firefox)"],
-    ["firefox", "firefox"],
-    ["chrome", "chrome"],
-    ["hellochrome_155", "hellochrome_155 (INCY 4.0+ · для Happ -> 133)"],
-    ["hellofirefox_148", "hellofirefox_148"],
-    ["hellofirefox_120", "hellofirefox_120 (без ML-KEM, 1 пакет)"],
-    ["hellochrome_133", "hellochrome_133"],
-    ["hellochrome_131", "hellochrome_131"],
-    ["hellochrome_120", "hellochrome_120"],
-    ["hellosafari_26_3", "hellosafari_26_3"],
-    ["edge", "edge"],
-    ["ios", "ios"],
-    ["safari", "safari"],
-    ["android", "android"],
-    ["random", "random"],
-    ["randomized", "randomized"],
-    ["randomizednoalpn", "randomizednoalpn"],
+    ["firefox", "firefox (актуальный Firefox 148+)"],
+    ["hellochrome_155", "hellochrome_155 (INCY 4.0+ · для Happ -> firefox)"],
 ];
 
 function _fpOptionsHtml(currentVal) {

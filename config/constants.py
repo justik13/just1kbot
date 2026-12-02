@@ -111,24 +111,8 @@ DEFAULT_WHITE_INTERNET_PADDING_KEY = os.getenv("WHITE_INTERNET_PADDING_KEY", "dc
 WHITE_INTERNET_TLS_FINGERPRINT = os.getenv("WHITE_INTERNET_TLS_FINGERPRINT", "firefox")
 DEFAULT_VLESS_TLS_FINGERPRINT = "firefox"
 VALID_VLESS_TLS_FINGERPRINTS = frozenset({
-    "chrome",
     "firefox",
-    "safari",
-    "ios",
-    "android",
-    "edge",
-    "360",
-    "qq",
-    "random",
-    "randomized",
-    "randomizednoalpn",
-    "hellochrome_120",
-    "hellochrome_131",
-    "hellochrome_133",
     "hellochrome_155",
-    "hellofirefox_120",
-    "hellofirefox_148",
-    "hellosafari_26_3",
 })
 VALID_FRAGMENT_PACKETS = frozenset({"tlshello", "1-3", "1", "all"})
 VALID_WI_ALPN_OPTIONS = frozenset({"h2,http/1.1", "h2", "http/1.1"})
@@ -184,11 +168,13 @@ def resolve_client_fingerprint(
     default: str = DEFAULT_VLESS_TLS_FINGERPRINT,
 ) -> str:
     """Resolve uTLS fingerprint safely for target client core (Happ uses Xray 26.10.31)."""
+    eff_default = default if default in VALID_VLESS_TLS_FINGERPRINTS else DEFAULT_VLESS_TLS_FINGERPRINT
     clean = str(fp or "").strip().lower()
-    eff = clean if clean in VALID_VLESS_TLS_FINGERPRINTS else default
-    # Happ Desktop 4.8.x embeds Xray 26.10.31 where hellochrome_155 is unsupported (fatal error).
+    eff = clean if clean in VALID_VLESS_TLS_FINGERPRINTS else eff_default
+    # Happ Desktop/iOS embeds Xray 26.10.31 where hellochrome_155 is unsupported (fatal error);
+    # fall back to latest Firefox rather than legacy Chrome fingerprints detected by TSPU.
     if str(client_type or "").strip().lower() == "happ" and eff == "hellochrome_155":
-        return "hellochrome_133"
+        return "firefox"
     return eff
 _vless_fp_env = os.getenv("VLESS_TLS_FINGERPRINT", DEFAULT_VLESS_TLS_FINGERPRINT).strip().lower()
 VLESS_TLS_FINGERPRINT = (
