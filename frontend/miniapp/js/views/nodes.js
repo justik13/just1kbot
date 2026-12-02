@@ -14,10 +14,13 @@ import {
 } from "../ui.js?v=2.8.0";
 
 const _REFRESH_ICON = `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
+const _DRAG_ICON = `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="9" x2="18" y2="9"/><line x1="6" y1="15" x2="18" y2="15"/></svg>`;
+const _CHEVRON_ICON = `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>`;
 const _ROLE_ORDER = { ru_hub: 0, eu_hub: 1, exit_node: 2 };
 
 let currentFilter = "all";
 let _subSettingsReqId = 0;
+let _subViewAbortCtrl = null;
 
 function _isLastApplyFailed(node) {
     const la = node && node.last_apply && typeof node.last_apply === "object" ? node.last_apply : null;
@@ -182,59 +185,207 @@ export function openLocationSubModal(node, onDone) {
     });
 }
 
-function _renderSubLocationsList(locListEl, exitNodes, onLocationSaved) {
-    if (!locListEl) return;
-    locListEl.innerHTML = "";
-    if (!exitNodes.length) {
-        locListEl.innerHTML = `<div class="muted" style="text-align:center; padding:16px;">Нет exit-нод. Добавьте их во вкладке «Ноды».</div>`;
-        return;
-    }
-    exitNodes.forEach((node) => {
-        const inStd = node.in_standard !== false;
-        const inWi = Boolean(node.in_white_internet);
-        const row = document.createElement("button");
-        row.type = "button";
-        row.className = "node-card node-card-compact card-btn";
-        row.innerHTML = `
-            <span class="row" style="align-items:center;">
-                <span class="node-compact-title">
-                    ${renderFlagHtml(node.country_flag || node.location_code || "", 20)}
-                    <span style="font-weight:600; font-size:14px;">${escapeHtml(node.vless_name || node.name)}</span>
-                </span>
-                <span class="btn btn-sm" aria-hidden="true">Настроить</span>
-            </span>
-            <span class="filter-pills">
-                <span class="chip ${inStd ? "chip-ok" : "chip-muted"}">Стандарт: ${inStd ? "да" : "нет"}</span>
-                <span class="chip ${inWi ? "chip-wi" : "chip-muted"}">БИ: ${inWi ? "да" : "нет"}</span>
-            </span>
-        `;
-        row.addEventListener("click", () => {
-            openLocationSubModal(node, onLocationSaved);
+function _prefersReducedMotion() {
+    return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function _detectActiveBiCdns(nodes) {
+    const ruHubs = (nodes || []).filter((n) => n.role === "ru_hub" && n.is_active);
+    const cdns = new Set();
+    ruHubs.forEach((hub) => {
+        const cdnDomains = hub.cdn_domains && typeof hub.cdn_domains === "object" ? hub.cdn_domains : {};
+        if (cdnDomains.cdn_yandex || cdnDomains.yandex || hub.cdn_domain) {
+            cdns.add("cdn_yandex");
+        }
+        if (cdnDomains.cdn_turboflare || cdnDomains.turboflare) {
+            cdns.add("cdn_turboflare");
+        }
+        const xlocs = Array.isArray(hub.xhttp_locations) ? hub.xhttp_locations : [];
+        xlocs.forEach((loc) => {
+            if (!loc || typeof loc !== "object") return;
+            const hint = String(loc.cdn || loc.cdn_type || "").trim().toLowerCase();
+            if (hint === "cdn_turboflare") cdns.add("cdn_turboflare");
+            else if (hint) cdns.add("cdn_yandex");
         });
-        locListEl.appendChild(row);
+    });
+    if (!cdns.size) {
+        cdns.add("cdn_yandex");
+        cdns.add("cdn_turboflare");
+    }
+    return ["cdn_yandex", "cdn_turboflare"].filter((c) => cdns.has(c));
+}
+
+function _formatBiRouteMeta(node, cdnType, settings) {
+    const isTf = cdnType === "cdn_turboflare";
+    const mode = String(settings.cdn_label_mode || "name");
+    const cdnLabel = (
+        isTf
+            ? String(settings.cdn_turboflare_label || "Turboflare")
+            : String(settings.cdn_yandex_label || "Yandex")
+    ).trim() || (isTf ? "Turboflare" : "Yandex");
+
+    const baseName = String(node.vless_name || node.name || "").trim();
+    const customName = String(
+        isTf ? (node.wi_turboflare_name || "") : (node.wi_yandex_name || "")
+    ).trim();
+    let title = customName || baseName;
+    if (!customName && mode === "name" && cdnLabel) {
+        title = title ? `${title} ${cdnLabel}`.trim() : cdnLabel;
+    }
+
+    const customBadge = String(
+        isTf ? (node.wi_turboflare_badge || "") : (node.wi_yandex_badge || "")
+    ).trim();
+    let badge = customBadge;
+    if (!badge && mode === "badge" && cdnLabel) {
+        badge = cdnLabel;
+    }
+
+    return {
+        title: title || node.name || `#${node.id}`,
+        badge: badge.slice(0, 30),
+        tierLabel: `БИ · ${cdnLabel}`,
+        tierClass: "chip-wi",
+    };
+}
+
+function _buildSubscriptionRouteItems(nodes, savedOrder, draftOrder, settings) {
+    const exitNodes = (nodes || [])
+        .filter((n) => n.role === "exit_node")
+        .slice()
+        .sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
+    const biCdns = _detectActiveBiCdns(nodes);
+    const itemsMap = new Map();
+    const naturalKeys = [];
+
+    // Collect standard routes first, then BI routes by CDN to match default feed order
+    exitNodes.forEach((node) => {
+        if (node.in_standard === false) return;
+        const key = `exit:${node.id}:standard`;
+        const flag = node.country_flag || node.location_code || "";
+        itemsMap.set(key, {
+            key,
+            node,
+            contour: "standard",
+            cdn: null,
+            flag,
+            title: String(node.vless_name || node.name || `#${node.id}`).trim(),
+            badge: String(node.server_description || "").trim().slice(0, 30),
+            tierLabel: "Стандарт",
+            tierClass: "chip-standard",
+        });
+        naturalKeys.push(key);
+    });
+
+    biCdns.forEach((cdn) => {
+        exitNodes.forEach((node) => {
+            if (!node.in_white_internet) return;
+            const key = `exit:${node.id}:${cdn}`;
+            const flag = node.country_flag || node.location_code || "";
+            const meta = _formatBiRouteMeta(node, cdn, settings);
+            itemsMap.set(key, {
+                key,
+                node,
+                contour: "bi",
+                cdn,
+                flag,
+                title: meta.title,
+                badge: meta.badge,
+                tierLabel: meta.tierLabel,
+                tierClass: meta.tierClass,
+            });
+            naturalKeys.push(key);
+        });
+    });
+
+    const normalizeOrder = (src) => {
+        const list = Array.isArray(src) ? src : [];
+        const kept = [];
+        const seen = new Set();
+        list.forEach((k) => {
+            if (itemsMap.has(k) && !seen.has(k)) {
+                seen.add(k);
+                kept.push(k);
+            }
+        });
+        naturalKeys.forEach((k) => {
+            if (!seen.has(k)) {
+                seen.add(k);
+                kept.push(k);
+            }
+        });
+        return kept;
+    };
+
+    const normalizedSaved = normalizeOrder(savedOrder);
+    const activeOrder = draftOrder ? normalizeOrder(draftOrder) : [...normalizedSaved];
+    const hiddenNodes = exitNodes.filter(
+        (n) => n.in_standard === false && !n.in_white_internet
+    );
+    return { itemsMap, activeOrder, normalizedSaved, hiddenNodes };
+}
+
+function _moveNodeAtomically(container, node, referenceNode) {
+    if (typeof container.moveBefore === "function") {
+        container.moveBefore(node, referenceNode);
+    } else if (referenceNode) {
+        referenceNode.before(node);
+    } else {
+        container.append(node);
+    }
+}
+
+function _flipAnimateOrder(container, mutateDomFn) {
+    const children = [...container.children];
+    const prevRects = new Map(
+        children.map((el) => {
+            if (typeof el.getAnimations === "function") {
+                el.getAnimations().forEach((anim) => anim.finish());
+            }
+            return [el, el.getBoundingClientRect()];
+        })
+    );
+    mutateDomFn();
+    if (_prefersReducedMotion()) return;
+    [...container.children].forEach((el) => {
+        const prev = prevRects.get(el);
+        if (!prev) return;
+        const dy = prev.top - el.getBoundingClientRect().top;
+        if (dy !== 0 && typeof el.animate === "function") {
+            el.animate(
+                [{ transform: `translateY(${dy}px)` }, { transform: "translateY(0px)" }],
+                { duration: 200, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+            );
+        }
     });
 }
 
 export async function renderSubscriptionSettingsView(body, state = null, onReloadNodes = null) {
     const reqId = ++_subSettingsReqId;
+    if (_subViewAbortCtrl) {
+        _subViewAbortCtrl.abort();
+        _subViewAbortCtrl = null;
+    }
+    document.getElementById("subOrderMoveMenu")?.remove();
+
     body.innerHTML = `<section class="card card-center"><div class="muted">Загрузка настроек подписки...</div></section>`;
-    let current;
-    try {
-        const res = await api.getIncySettings();
-        if (reqId !== _subSettingsReqId || !body.isConnected || (state && (state.adminTab !== "subscription" || state.mode !== "admin"))) {
-            return;
-        }
-        current = res.settings || {};
-    } catch (err) {
-        if (reqId !== _subSettingsReqId || !body.isConnected || (state && (state.adminTab !== "subscription" || state.mode !== "admin"))) {
-            return;
-        }
+
+    const [incyResult, orderResult] = await Promise.allSettled([
+        api.getIncySettings(),
+        api.getSubscriptionOrder(),
+    ]);
+    if (reqId !== _subSettingsReqId || !body.isConnected || (state && (state.adminTab !== "subscription" || state.mode !== "admin"))) {
+        return;
+    }
+
+    if (incyResult.status !== "fulfilled") {
+        const err = incyResult.reason;
         if (err && err.code === "init_data_expired") return;
-        showToast(err.message || "Не удалось загрузить настройки подписки", "error");
+        showToast((err && err.message) || "Не удалось загрузить настройки подписки", "error");
         body.innerHTML = `
             <section class="card card-center">
                 <h2 class="card-title">Не удалось загрузить настройки подписки</h2>
-                <p class="muted">${escapeHtml(err.message || "Ошибка запроса")}</p>
+                <p class="muted">${escapeHtml((err && err.message) || "Ошибка запроса")}</p>
                 <button id="subSettingsRetryBtn" type="button" class="btn btn-primary btn-sm">Повторить</button>
             </section>
         `;
@@ -244,19 +395,20 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         return;
     }
 
-    const getExitNodes = () =>
-        (state && Array.isArray(state.nodes) ? state.nodes : []).filter((n) => n.role === "exit_node");
-    const exitNodes = getExitNodes();
+    let current = (incyResult.value && incyResult.value.settings) || {};
+    let savedOrder = [];
+    if (orderResult.status === "fulfilled") {
+        savedOrder = Array.isArray(orderResult.value?.order) ? [...orderResult.value.order] : [];
+    } else {
+        const orderErr = orderResult.reason;
+        if (orderErr && orderErr.code === "init_data_expired") return;
+        showToast("Не удалось загрузить сохранённый порядок серверов", "error");
+    }
+    let draftOrder = null;
+
+    const getAllNodes = () => (state && Array.isArray(state.nodes) ? state.nodes : []);
 
     body.innerHTML = `
-        <section class="card">
-            <div class="row">
-                <h2 class="card-title">Локации в подписке (Exit Nodes)</h2>
-                <span id="subLocationsCount" class="chip chip-muted">${exitNodes.length}</span>
-            </div>
-            <div id="subLocationsList" class="nodes-list"></div>
-        </section>
-
         <section class="card">
             <h2 class="card-title">Оформление подписки (INCY / Happ)</h2>
             <div class="notice-box" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;">
@@ -340,23 +492,508 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
                 <button type="submit" class="btn btn-primary">Сохранить настройки</button>
             </form>
         </section>
+
+        <section class="card" aria-labelledby="subOrderCardTitle">
+            <div class="row">
+                <h2 id="subOrderCardTitle" class="card-title">Сервера в подписке</h2>
+                <span id="subOrderTotalChip" class="chip chip-muted tabular">0 поз.</span>
+            </div>
+            <div class="meta-text">Тап по строке — настройка локации, ручка слева — перетаскивание или сдвиг</div>
+            <div class="sub-order-presets-row" role="group" aria-label="Быстрые шаблоны сортировки">
+                <span class="meta-text">Собрать:</span>
+                <button type="button" class="pill-btn" data-sub-preset="std_first">Стандарт, затем БИ</button>
+                <button type="button" class="pill-btn" data-sub-preset="bi_first">БИ, затем Стандарт</button>
+                <button type="button" class="pill-btn" data-sub-preset="by_country">По странам</button>
+            </div>
+            <p id="subOrderLiveStatus" role="status" class="visually-hidden" aria-live="polite"></p>
+            <div id="subOrderList" class="sub-order-list" role="list" aria-label="Порядок серверов в подписке"></div>
+            <div id="subHiddenNodesBlock" class="sub-hidden-nodes-block" hidden></div>
+            <div id="subOrderSaveBar" class="sub-save-bar" hidden>
+                <span class="sub-save-bar-status">Порядок изменён</span>
+                <div class="sub-save-bar-actions">
+                    <button id="subOrderResetBtn" type="button" class="btn btn-sm">Сбросить</button>
+                    <button id="subOrderSaveBtn" type="button" class="btn btn-sm btn-primary">Сохранить порядок</button>
+                </div>
+            </div>
+        </section>
     `;
 
-    const locListEl = body.querySelector("#subLocationsList");
-    const locCountEl = body.querySelector("#subLocationsCount");
-    const handleLocationSaved = async () => {
-        // Re-render only #subLocationsList so unsaved edits in #subSettingsForm stay intact
-        _renderSubLocationsList(locListEl, getExitNodes(), handleLocationSaved);
+    const abortCtrl = new AbortController();
+    _subViewAbortCtrl = abortCtrl;
+    const { signal } = abortCtrl;
+
+    const orderListEl = body.querySelector("#subOrderList");
+    const hiddenNodesEl = body.querySelector("#subHiddenNodesBlock");
+    const saveBarEl = body.querySelector("#subOrderSaveBar");
+    const saveOrderBtn = body.querySelector("#subOrderSaveBtn");
+    const resetOrderBtn = body.querySelector("#subOrderResetBtn");
+    const totalChipEl = body.querySelector("#subOrderTotalChip");
+    const liveStatusEl = body.querySelector("#subOrderLiveStatus");
+
+    const moveMenuEl = document.createElement("div");
+    moveMenuEl.id = "subOrderMoveMenu";
+    moveMenuEl.className = "sub-move-menu";
+    moveMenuEl.setAttribute("role", "menu");
+    moveMenuEl.hidden = true;
+    moveMenuEl.innerHTML = `
+        <button type="button" class="sub-move-menu-btn" data-sub-menu-move="top">В начало списка</button>
+        <button type="button" class="sub-move-menu-btn" data-sub-menu-move="up">Поднять выше</button>
+        <button type="button" class="sub-move-menu-btn" data-sub-menu-move="down">Опустить ниже</button>
+        <button type="button" class="sub-move-menu-btn" data-sub-menu-move="bottom">В конец списка</button>
+    `;
+    document.body.appendChild(moveMenuEl);
+
+    let currentItemsMap = new Map();
+    let baselineOrder = [];
+    let activeDrag = null;
+    let autoScrollRaf = null;
+    let announceTimer = null;
+    let menuTargetRow = null;
+    let menuTriggerHandle = null;
+    let menuHideTimer = null;
+
+    const getOrderRows = () => [...orderListEl.children].filter((el) => el.dataset && el.dataset.key);
+    const getCurrentKeys = () => getOrderRows().map((el) => el.dataset.key);
+    const isOrderDirty = () => {
+        const cur = getCurrentKeys();
+        return (
+            cur.length !== baselineOrder.length ||
+            cur.some((k, idx) => k !== baselineOrder[idx])
+        );
+    };
+
+    const syncPositionsAndControls = () => {
+        const rows = getOrderRows();
+        rows.forEach((row, idx) => {
+            const posEl = row.querySelector(".sub-order-pos");
+            if (posEl) posEl.textContent = String(idx + 1);
+        });
+        const dirty = isOrderDirty();
+        draftOrder = dirty ? getCurrentKeys() : null;
+        saveBarEl.hidden = !dirty;
+        totalChipEl.textContent = `${rows.length} поз.`;
+        body.querySelectorAll("[data-sub-preset]").forEach((btn) => {
+            btn.disabled = rows.length < 2;
+        });
+    };
+
+    const announce = (text) => {
+        clearTimeout(announceTimer);
+        liveStatusEl.textContent = "";
+        announceTimer = setTimeout(() => {
+            if (liveStatusEl.isConnected) liveStatusEl.textContent = text;
+        }, 60);
+    };
+
+    const moveRowToIndex = (row, targetIdx, { animate = true } = {}) => {
+        const rows = getOrderRows();
+        const idx = rows.indexOf(row);
+        const clamped = Math.max(0, Math.min(rows.length - 1, targetIdx));
+        if (idx < 0 || clamped === idx) return false;
+        const refNode = clamped < idx ? rows[clamped] : rows[clamped].nextElementSibling;
+        if (animate) {
+            _flipAnimateOrder(orderListEl, () => _moveNodeAtomically(orderListEl, row, refNode));
+        } else {
+            _moveNodeAtomically(orderListEl, row, refNode);
+        }
+        syncPositionsAndControls();
+        row.scrollIntoView({ block: "nearest", inline: "nearest" });
+        const item = currentItemsMap.get(row.dataset.key);
+        announce(`${item ? item.title : "Сервер"} на позиции ${clamped + 1}`);
+        return true;
+    };
+
+    const closeMoveMenu = ({ restoreFocus = false } = {}) => {
+        clearTimeout(menuHideTimer);
+        const handleToFocus = restoreFocus ? menuTriggerHandle : null;
+        moveMenuEl.classList.remove("is-open");
+        menuTargetRow = null;
+        menuTriggerHandle = null;
+        if (handleToFocus && handleToFocus.isConnected) {
+            handleToFocus.focus({ preventScroll: true });
+        }
+        menuHideTimer = setTimeout(() => {
+            if (!moveMenuEl.classList.contains("is-open")) moveMenuEl.hidden = true;
+        }, 160);
+    };
+
+    const openMoveMenu = (handle, row) => {
+        clearTimeout(menuHideTimer);
+        const rows = getOrderRows();
+        const idx = rows.indexOf(row);
+        menuTargetRow = row;
+        menuTriggerHandle = handle;
+        moveMenuEl.querySelector('[data-sub-menu-move="top"]').disabled = idx === 0;
+        moveMenuEl.querySelector('[data-sub-menu-move="up"]').disabled = idx === 0;
+        moveMenuEl.querySelector('[data-sub-menu-move="down"]').disabled = idx === rows.length - 1;
+        moveMenuEl.querySelector('[data-sub-menu-move="bottom"]').disabled = idx === rows.length - 1;
+        moveMenuEl.hidden = false;
+        const rect = handle.getBoundingClientRect();
+        const menuRect = moveMenuEl.getBoundingClientRect();
+        moveMenuEl.style.left = `${Math.min(rect.left, Math.max(8, window.innerWidth - menuRect.width - 8))}px`;
+        moveMenuEl.style.top = `${Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - menuRect.height - 8))}px`;
+        requestAnimationFrame(() => {
+            if (!orderListEl.isConnected) return;
+            moveMenuEl.classList.add("is-open");
+            const firstEnabled = [...moveMenuEl.querySelectorAll(".sub-move-menu-btn")].find((b) => !b.disabled);
+            firstEnabled?.focus({ preventScroll: true });
+        });
+    };
+
+    moveMenuEl.addEventListener("keydown", (e) => {
+        const btns = [...moveMenuEl.querySelectorAll(".sub-move-menu-btn")].filter((b) => !b.disabled);
+        if (!btns.length) return;
+        const curIdx = btns.indexOf(document.activeElement);
+        if (e.key === "ArrowDown") {
+            e.preventDefault();
+            btns[(curIdx + 1) % btns.length].focus({ preventScroll: true });
+        } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            btns[(curIdx - 1 + btns.length) % btns.length].focus({ preventScroll: true });
+        } else if (e.key === "Tab" || e.key === "Escape") {
+            e.preventDefault();
+            closeMoveMenu({ restoreFocus: e.key === "Escape" });
+        }
+    }, { signal });
+
+    moveMenuEl.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-sub-menu-move]");
+        if (!btn || !menuTargetRow || !orderListEl.contains(menuTargetRow)) return;
+        const rows = getOrderRows();
+        const idx = rows.indexOf(menuTargetRow);
+        const action = btn.dataset.subMenuMove;
+        if (action === "top") moveRowToIndex(menuTargetRow, 0);
+        else if (action === "up") moveRowToIndex(menuTargetRow, idx - 1);
+        else if (action === "down") moveRowToIndex(menuTargetRow, idx + 1);
+        else if (action === "bottom") moveRowToIndex(menuTargetRow, rows.length - 1);
+        closeMoveMenu({ restoreFocus: true });
+    }, { signal });
+
+    document.addEventListener("pointerdown", (e) => {
+        if (!orderListEl.isConnected) {
+            abortCtrl.abort();
+            moveMenuEl.remove();
+            return;
+        }
+        if (!moveMenuEl.hidden && !moveMenuEl.contains(e.target) && !e.target.closest(".sub-drag-handle")) {
+            closeMoveMenu();
+        }
+    }, { signal });
+
+    const DRAG_THRESHOLD_PX = 5;
+    const computeDropReferenceByLayout = (clientY) => {
+        const listRect = orderListEl.getBoundingClientRect();
+        const pointerInListY = clientY - listRect.top - orderListEl.clientTop;
+        const rows = getOrderRows().filter((el) => el !== activeDrag.row);
+        for (const sibling of rows) {
+            if (pointerInListY < sibling.offsetTop + sibling.offsetHeight / 2) {
+                return sibling;
+            }
+        }
+        return null;
+    };
+
+    const updateDropMarker = (refNode) => {
+        const rows = getOrderRows();
+        const dragged = activeDrag.row;
+        if (refNode === dragged || refNode === dragged.nextElementSibling) {
+            orderListEl.removeAttribute("data-drop");
+            return;
+        }
+        const listRect = orderListEl.getBoundingClientRect();
+        let markerY;
+        if (refNode) {
+            const prev = refNode.previousElementSibling === dragged
+                ? dragged.previousElementSibling
+                : refNode.previousElementSibling;
+            const refRect = refNode.getBoundingClientRect();
+            markerY = prev
+                ? (prev.getBoundingClientRect().bottom + refRect.top) / 2
+                : refRect.top - 4;
+        } else {
+            const last = rows[rows.length - 1] === dragged
+                ? dragged.previousElementSibling
+                : rows[rows.length - 1];
+            markerY = last ? last.getBoundingClientRect().bottom + 4 : listRect.bottom;
+        }
+        orderListEl.setAttribute("data-drop", "");
+        orderListEl.style.setProperty("--drop-x", `${listRect.left + 8}px`);
+        orderListEl.style.setProperty("--drop-w", `${Math.max(40, listRect.width - 16)}px`);
+        orderListEl.style.setProperty("--drop-y", `${markerY}px`);
+    };
+
+    const stopAutoScroll = () => {
+        if (autoScrollRaf !== null) {
+            cancelAnimationFrame(autoScrollRaf);
+            autoScrollRaf = null;
+        }
+    };
+
+    const tickAutoScroll = () => {
+        if (!activeDrag || !activeDrag.started || !orderListEl.isConnected) {
+            autoScrollRaf = null;
+            return;
+        }
+        const zone = 56;
+        const y = activeDrag.lastY;
+        const vh = window.innerHeight;
+        let delta = 0;
+        if (y < zone) delta = -Math.ceil(((zone - y) / zone) * 10);
+        else if (y > vh - zone) delta = Math.ceil(((y - (vh - zone)) / zone) * 10);
+        if (delta !== 0) {
+            window.scrollBy(0, delta);
+            const scrollDelta = window.scrollY - activeDrag.startScrollY;
+            activeDrag.row.style.transform = `translateY(${activeDrag.lastY - activeDrag.startY + scrollDelta}px) scale(1.01)`;
+            activeDrag.refNode = computeDropReferenceByLayout(activeDrag.lastY);
+            updateDropMarker(activeDrag.refNode);
+        }
+        autoScrollRaf = requestAnimationFrame(tickAutoScroll);
+    };
+
+    const endPointerDrag = (commit) => {
+        if (!activeDrag) return;
+        const { row, handle, started, startY, lastY, startScrollY, refNode, pointerId } = activeDrag;
+        activeDrag = null;
+        stopAutoScroll();
+        document.body.classList.remove("is-reordering");
+        orderListEl.removeAttribute("data-drop");
+        row.classList.remove("is-dragging");
+        if (handle.hasPointerCapture && handle.hasPointerCapture(pointerId)) {
+            handle.releasePointerCapture(pointerId);
+        }
+        if (!started) {
+            if (commit) openMoveMenu(handle, row);
+            return;
+        }
+        const movedY = lastY - startY + (window.scrollY - startScrollY);
+        const currentRect = row.getBoundingClientRect();
+        row.style.transform = "";
+        if (commit && refNode !== row && refNode !== row.nextElementSibling) {
+            const prevRects = new Map(getOrderRows().map((el) => [el, el.getBoundingClientRect()]));
+            _moveNodeAtomically(orderListEl, row, refNode);
+            syncPositionsAndControls();
+            if (!_prefersReducedMotion()) {
+                getOrderRows().forEach((el) => {
+                    const prev = el === row ? currentRect : prevRects.get(el);
+                    if (!prev) return;
+                    const dy = prev.top - el.getBoundingClientRect().top;
+                    if (dy !== 0 && typeof el.animate === "function") {
+                        el.animate(
+                            [{ transform: `translateY(${dy}px)` }, { transform: "translateY(0px)" }],
+                            { duration: 200, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+                        );
+                    }
+                });
+            }
+        } else if (!_prefersReducedMotion() && Math.abs(movedY) > 1 && typeof row.animate === "function") {
+            row.animate(
+                [{ transform: `translateY(${movedY}px)` }, { transform: "translateY(0px)" }],
+                { duration: 180, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+            );
+        }
+    };
+
+    window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+            if (activeDrag) {
+                e.preventDefault();
+                endPointerDrag(false);
+                announce("Перетаскивание отменено");
+            } else if (!moveMenuEl.hidden) {
+                e.preventDefault();
+                closeMoveMenu({ restoreFocus: true });
+            }
+        }
+    }, { signal });
+
+    const buildOrderRow = (item) => {
+        const row = document.createElement("div");
+        row.className = `sub-order-item${item.node.is_active ? "" : " is-disabled-node"}`;
+        row.setAttribute("role", "listitem");
+        row.dataset.key = item.key;
+
+        const handleBtn = document.createElement("button");
+        handleBtn.type = "button";
+        handleBtn.className = "sub-drag-handle";
+        handleBtn.setAttribute("aria-label", `Переместить ${item.title} (${item.tierLabel})`);
+        handleBtn.setAttribute("aria-pressed", "false");
+        handleBtn.innerHTML = _DRAG_ICON;
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "sub-order-edit-btn";
+        editBtn.setAttribute("aria-label", `Настроить локацию ${item.title}`);
+        editBtn.innerHTML = `
+            <span class="sub-order-main-col">
+                <span class="sub-order-title-group">
+                    <span class="sub-order-pos">1</span>
+                    ${renderFlagHtml(item.flag, 18)}
+                    <span class="sub-order-title">${escapeHtml(item.title)}</span>
+                </span>
+                <span class="sub-order-meta">
+                    <span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span>
+                    ${!item.node.is_active ? `<span class="chip chip-warn">Выкл</span>` : ""}
+                    ${item.badge ? `<span class="sub-order-badge-note" title="${escapeHtml(item.badge)}">${escapeHtml(item.badge)}</span>` : ""}
+                </span>
+                <span class="sub-order-kbd-hint" aria-hidden="true">Space — захватить · ↑↓ — сдвиг · Esc — отмена</span>
+            </span>
+            <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
+        `;
+        editBtn.addEventListener("click", () => openLocationSubModal(item.node, handleLocationSaved));
+
+        handleBtn.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0 || activeDrag) return;
+            e.preventDefault();
+            closeMoveMenu();
+            handleBtn.setPointerCapture(e.pointerId);
+            activeDrag = {
+                pointerId: e.pointerId,
+                row,
+                handle: handleBtn,
+                started: false,
+                startX: e.clientX,
+                startY: e.clientY,
+                lastY: e.clientY,
+                startScrollY: window.scrollY,
+                refNode: row.nextElementSibling,
+            };
+        });
+        handleBtn.addEventListener("pointermove", (e) => {
+            if (!activeDrag || e.pointerId !== activeDrag.pointerId) return;
+            activeDrag.lastY = e.clientY;
+            if (!activeDrag.started) {
+                if (Math.hypot(e.clientX - activeDrag.startX, e.clientY - activeDrag.startY) < DRAG_THRESHOLD_PX) return;
+                activeDrag.started = true;
+                document.body.classList.add("is-reordering");
+                row.classList.add("is-dragging");
+                autoScrollRaf = requestAnimationFrame(tickAutoScroll);
+            }
+            const dy = e.clientY - activeDrag.startY + (window.scrollY - activeDrag.startScrollY);
+            activeDrag.row.style.transform = `translateY(${dy}px) scale(1.01)`;
+            activeDrag.refNode = computeDropReferenceByLayout(e.clientY);
+            updateDropMarker(activeDrag.refNode);
+        });
+        handleBtn.addEventListener("pointerup", (e) => {
+            if (activeDrag && e.pointerId === activeDrag.pointerId) endPointerDrag(true);
+        });
+        handleBtn.addEventListener("pointercancel", (e) => {
+            if (activeDrag && e.pointerId === activeDrag.pointerId) endPointerDrag(false);
+        });
+        handleBtn.addEventListener("lostpointercapture", (e) => {
+            if (activeDrag && e.pointerId === activeDrag.pointerId) endPointerDrag(false);
+        });
+
+        let grabbed = false;
+        let originRef = null;
+        const setGrabbed = (val) => {
+            grabbed = val;
+            handleBtn.setAttribute("aria-pressed", val ? "true" : "false");
+            const hint = row.querySelector(".sub-order-kbd-hint");
+            if (hint) {
+                hint.textContent = val
+                    ? "↑↓ — переместить · Space — поставить · Esc — отмена"
+                    : "Space — захватить · ↑↓ — сдвиг · Esc — отмена";
+            }
+        };
+        handleBtn.addEventListener("keydown", (e) => {
+            if (e.key === " " || e.key === "Enter") {
+                e.preventDefault();
+                if (!grabbed) {
+                    originRef = row.nextElementSibling;
+                    setGrabbed(true);
+                    announce(`${item.title} захвачен`);
+                } else {
+                    setGrabbed(false);
+                    announce(`Позиция ${getOrderRows().indexOf(row) + 1} зафиксирована`);
+                }
+                return;
+            }
+            if (!grabbed) return;
+            if (e.key === "ArrowUp") {
+                e.preventDefault();
+                moveRowToIndex(row, getOrderRows().indexOf(row) - 1, { animate: false });
+                handleBtn.focus({ preventScroll: true });
+            } else if (e.key === "ArrowDown") {
+                e.preventDefault();
+                moveRowToIndex(row, getOrderRows().indexOf(row) + 1, { animate: false });
+                handleBtn.focus({ preventScroll: true });
+            } else if (e.key === "Escape") {
+                e.preventDefault();
+                _moveNodeAtomically(orderListEl, row, originRef);
+                syncPositionsAndControls();
+                setGrabbed(false);
+                handleBtn.focus({ preventScroll: true });
+                announce("Перемещение отменено");
+            }
+        });
+        handleBtn.addEventListener("blur", () => {
+            if (grabbed) setGrabbed(false);
+        });
+
+        row.append(handleBtn, editBtn);
+        return row;
+    };
+
+    const renderOrderSection = () => {
+        if (!orderListEl.isConnected) return;
+        closeMoveMenu();
+        const { itemsMap, activeOrder, normalizedSaved, hiddenNodes } = _buildSubscriptionRouteItems(
+            getAllNodes(),
+            savedOrder,
+            draftOrder,
+            current
+        );
+        currentItemsMap = itemsMap;
+        baselineOrder = normalizedSaved;
+        orderListEl.innerHTML = "";
+        if (!activeOrder.length) {
+            orderListEl.innerHTML = `<div class="muted" style="text-align:center; padding:16px;">Нет маршрутов для подписки. Включите Стандарт или БИ в настройках локации (или добавьте exit-ноду во вкладке «Ноды»).</div>`;
+        } else {
+            activeOrder.forEach((key) => {
+                const item = itemsMap.get(key);
+                if (item) orderListEl.appendChild(buildOrderRow(item));
+            });
+        }
+
+        if (hiddenNodes.length) {
+            hiddenNodesEl.hidden = false;
+            hiddenNodesEl.innerHTML = `<div class="meta-text">Отключены в обоих тарифах</div>`;
+            hiddenNodes.forEach((node) => {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "sub-hidden-node-row";
+                btn.innerHTML = `
+                    <span style="display:flex; align-items:center; gap:8px; min-width:0;">
+                        ${renderFlagHtml(node.country_flag || node.location_code || "", 18)}
+                        <span style="font-weight:600; color:var(--text-primary);">${escapeHtml(node.vless_name || node.name)}</span>
+                        <span class="chip chip-muted" style="padding:2px 8px; font-size:11px;">Скрыта</span>
+                    </span>
+                    <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
+                `;
+                btn.addEventListener("click", () => openLocationSubModal(node, handleLocationSaved));
+                hiddenNodesEl.appendChild(btn);
+            });
+        } else {
+            hiddenNodesEl.hidden = true;
+            hiddenNodesEl.innerHTML = "";
+        }
+
+        syncPositionsAndControls();
+    };
+
+    async function handleLocationSaved() {
+        // Re-render only the server order card so unsaved edits in #subSettingsForm stay intact
+        renderOrderSection();
         if (state && Array.isArray(state.nodes)) {
             try {
                 const res = await api.listNodes();
-                if (!body.isConnected || state.adminTab !== "subscription" || state.mode !== "admin") return;
+                if (reqId !== _subSettingsReqId || !body.isConnected || state.adminTab !== "subscription" || state.mode !== "admin") {
+                    return;
+                }
                 if (res && Array.isArray(res.nodes)) {
                     state.nodes = res.nodes;
                     state.nodesLoaded = true;
-                    const updatedExitNodes = getExitNodes();
-                    if (locCountEl) locCountEl.textContent = String(updatedExitNodes.length);
-                    _renderSubLocationsList(locListEl, updatedExitNodes, handleLocationSaved);
+                    renderOrderSection();
                 }
             } catch {
                 // Local updated node fields are already rendered above
@@ -364,8 +1001,64 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         } else if (typeof onReloadNodes === "function") {
             await onReloadNodes({ skipRender: true });
         }
+    }
+
+    const applySortedOrder = (newKeys) => {
+        const rowByKey = new Map(getOrderRows().map((el) => [el.dataset.key, el]));
+        _flipAnimateOrder(orderListEl, () => {
+            newKeys.forEach((k) => {
+                const row = rowByKey.get(k);
+                if (row) _moveNodeAtomically(orderListEl, row, null);
+            });
+        });
+        syncPositionsAndControls();
     };
-    _renderSubLocationsList(locListEl, exitNodes, handleLocationSaved);
+
+    body.querySelectorAll("[data-sub-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const cur = getCurrentKeys().map((k) => currentItemsMap.get(k)).filter(Boolean);
+            const preset = btn.dataset.subPreset;
+            const rankByPreset = (item) => {
+                if (preset === "std_first") {
+                    return item.contour === "standard" ? 0 : item.cdn === "cdn_yandex" ? 1 : 2;
+                }
+                if (preset === "bi_first") {
+                    return item.cdn === "cdn_yandex" ? 0 : item.cdn === "cdn_turboflare" ? 1 : 2;
+                }
+                return item.contour === "standard" ? 0 : item.cdn === "cdn_yandex" ? 1 : 2;
+            };
+            const sorted = [...cur].sort((a, b) => {
+                if (preset === "by_country") {
+                    return Number(a.node.id) - Number(b.node.id) || rankByPreset(a) - rankByPreset(b);
+                }
+                return rankByPreset(a) - rankByPreset(b) || Number(a.node.id) - Number(b.node.id);
+            });
+            applySortedOrder(sorted.map((x) => x.key));
+        });
+    });
+
+    saveOrderBtn.addEventListener("click", async () => {
+        const orderToSave = getCurrentKeys();
+        await withButtonLoading(saveOrderBtn, "Сохранение...", async () => {
+            try {
+                const res = await api.updateSubscriptionOrder(orderToSave);
+                savedOrder = Array.isArray(res?.order) ? [...res.order] : [...orderToSave];
+                draftOrder = null;
+                renderOrderSection();
+                showToast("Порядок серверов сохранён");
+            } catch (err) {
+                showToast((err && err.message) || "Ошибка сохранения порядка", "error");
+            }
+        });
+    });
+
+    resetOrderBtn.addEventListener("click", () => {
+        draftOrder = null;
+        applySortedOrder(baselineOrder);
+        showToast("Изменения порядка сброшены");
+    });
+
+    renderOrderSection();
 
     const form = body.querySelector("#subSettingsForm");
     form.addEventListener("submit", async (e) => {
@@ -384,23 +1077,26 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             intervalInput?.focus();
             return;
         }
+        const payload = {
+            profile_title: String(fd.get("profile_title") || "").trim(),
+            profile_update_interval: intervalVal,
+            profile_show_devices: Boolean(fd.get("profile_show_devices")),
+            announce: String(fd.get("announce") || "").trim(),
+            announce_url: String(fd.get("announce_url") || "").trim(),
+            support_url: String(fd.get("support_url") || "").trim(),
+            web_page_url: String(fd.get("web_page_url") || "").trim(),
+            cdn_label_mode: String(fd.get("cdn_label_mode") || "name"),
+            cdn_yandex_label: String(fd.get("cdn_yandex_label") || "").trim(),
+            cdn_turboflare_label: String(fd.get("cdn_turboflare_label") || "").trim(),
+            auto_mode: String(fd.get("auto_mode") || "off"),
+            auto_ping_url: String(fd.get("auto_ping_url") || "").trim(),
+        };
         const btn = form.querySelector("button[type='submit']");
         await withButtonLoading(btn, "Сохранение...", async () => {
             try {
-                await api.updateIncySettings({
-                    profile_title: String(fd.get("profile_title") || "").trim(),
-                    profile_update_interval: intervalVal,
-                    profile_show_devices: Boolean(fd.get("profile_show_devices")),
-                    announce: String(fd.get("announce") || "").trim(),
-                    announce_url: String(fd.get("announce_url") || "").trim(),
-                    support_url: String(fd.get("support_url") || "").trim(),
-                    web_page_url: String(fd.get("web_page_url") || "").trim(),
-                    cdn_label_mode: String(fd.get("cdn_label_mode") || "name"),
-                    cdn_yandex_label: String(fd.get("cdn_yandex_label") || "").trim(),
-                    cdn_turboflare_label: String(fd.get("cdn_turboflare_label") || "").trim(),
-                    auto_mode: String(fd.get("auto_mode") || "off"),
-                    auto_ping_url: String(fd.get("auto_ping_url") || "").trim(),
-                });
+                const res = await api.updateIncySettings(payload);
+                current = (res && res.settings) || { ...current, ...payload };
+                renderOrderSection();
                 showToast("Настройки подписки сохранены");
             } catch (err) {
                 showToast(err.message || "Ошибка сохранения", "error");

@@ -175,6 +175,21 @@ def parse_int_or_range_for_json(val: object) -> int | str:
     if clean.isdigit():
         return int(clean)
     return clean
+
+
+def resolve_client_fingerprint(
+    fp: str | None,
+    *,
+    client_type: str = "incy",
+    default: str = DEFAULT_VLESS_TLS_FINGERPRINT,
+) -> str:
+    """Resolve uTLS fingerprint safely for target client core (Happ uses Xray 26.10.31)."""
+    clean = str(fp or "").strip().lower()
+    eff = clean if clean in VALID_VLESS_TLS_FINGERPRINTS else default
+    # Happ Desktop 4.8.x embeds Xray 26.10.31 where hellochrome_155 is unsupported (fatal error).
+    if str(client_type or "").strip().lower() == "happ" and eff == "hellochrome_155":
+        return "hellochrome_133"
+    return eff
 _vless_fp_env = os.getenv("VLESS_TLS_FINGERPRINT", DEFAULT_VLESS_TLS_FINGERPRINT).strip().lower()
 VLESS_TLS_FINGERPRINT = (
     _vless_fp_env if _vless_fp_env in VALID_VLESS_TLS_FINGERPRINTS else DEFAULT_VLESS_TLS_FINGERPRINT
@@ -326,6 +341,7 @@ __all__ = [
     "DEFAULT_WHITE_INTERNET_SUPPORT_URL",
     "normalize_int_or_range",
     "parse_int_or_range_for_json",
+    "resolve_client_fingerprint",
     "OrderServiceType",
     "OrderStatus",
     "MIN_TOPUP_RUB",

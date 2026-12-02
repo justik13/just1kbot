@@ -19,11 +19,11 @@ from config.constants import (
     DEFAULT_VLESS_TLS_FINGERPRINT,
     DEFAULT_WHITE_INTERNET_PATH,
     VALID_FRAGMENT_PACKETS,
-    VALID_VLESS_TLS_FINGERPRINTS,
     VLESS_PROTOCOL,
     VLESS_TLS_FINGERPRINT,
     XRAY_PROTOCOL,
     normalize_int_or_range,
+    resolve_client_fingerprint,
 )
 from config.enums import ServerHealthState, ServerLifecycleStatus
 from database.models import Server, VlessSubscription, WhiteInternetSubscription
@@ -71,12 +71,15 @@ _LOCAL_BYPASS_CIDRS: tuple[str, ...] = (
 def _fragment_finalmask(frag_cfg: dict[str, str] | None) -> dict[str, Any] | None:
     if not frag_cfg:
         return None
+    raw_pkt = str(frag_cfg.get("packets") or "").strip().lower()
+    # Xray FragmentMask.Build() accepts "tlshello", "" (all packets), or numeric range; "all" errors out.
+    packets = "" if raw_pkt == "all" else raw_pkt
     return {
         "tcp": [
             {
                 "type": "fragment",
                 "settings": {
-                    "packets": frag_cfg["packets"],
+                    "packets": packets,
                     "length": frag_cfg["length"],
                     "delay": frag_cfg["interval"],
                 },
@@ -188,14 +191,14 @@ def _build_auto_full_config(
 
     costs: list[dict[str, Any]] = []
     if primary_tag and prim_outbounds:
-        # Variant A: push the user's already-issued primary hub to last priority.
-        costs.append({"match": primary_tag, "value": 100, "regexp": False})
+        # Variant A: weight 10000 (100x RTTDeviation) + no baselines with expected=1 ensures
+        # leastLoad deterministically picks alt hubs first and keeps the primary hub strictly last.
+        costs.append({"match": primary_tag, "value": 10000, "regexp": False})
 
     strategy_settings: dict[str, Any] = {
         "expected": 1,
         "maxRTT": "3s",
         "tolerance": 0.2,
-        "baselines": ["500ms", "1s", "2s"],
     }
     if costs:
         strategy_settings["costs"] = costs
@@ -250,6 +253,7 @@ def build_standard_auto_card(
     client_uuid: str | None = None,
     include_test_nodes: bool = False,
     ping_url: str = DEFAULT_AUTO_PING_URL,
+    client_type: str = "incy",
 ) -> dict[str, Any] | None:
     """Build Full Xray JSON Auto card across eligible Standard ru_hubs."""
     ru_hubs: list[Server] = []
@@ -316,7 +320,7 @@ def build_standard_auto_card(
         domain = str(hub_extra.get("domain") or hub_extra.get("vless_domain") or "").strip().lower()
         if not domain or not _FQDN_REGEX.match(domain):
             continue
-        port, fp = VlessSubscriptionService._resolve_port_and_fp(hub_extra)
+        port, fp = VlessSubscriptionService._resolve_port_and_fp(hub_extra, client_type=client_type)
         frag_cfg = VlessSubscriptionService._resolve_fragment_settings(hub_extra)
         sni_routes = VlessSubscriptionService._extract_sni_routes(hub_extra)
         route_by_code = {r["bridge_code"]: r["sni"] for r in sni_routes}
@@ -351,6 +355,7 @@ def build_bi_auto_card(
     *,
     client_uuid: str | None = None,
     ping_url: str = DEFAULT_AUTO_PING_URL,
+    client_type: str = "incy",
 ) -> dict[str, Any] | None:
     """Build Full Xray JSON Auto card across ready BI ru_hubs x active CDNs."""
     if not ready_hubs:
@@ -371,9 +376,11 @@ def build_bi_auto_card(
                 if preferred_loc:
                     break
 
-    primary_hub_id = ready_hubs[0].id
-    # Place non-primary hubs first so Variant A puts the already-issued primary hub last.
-    hub_order = [*ready_hubs[1:], ready_hubs[0]]
+    prod_ready = [h for h in ready_hubs if not bool((h.extra_data or {}).get("test_only"))]
+    primary_hub = prod_ready[0] if prod_ready else ready_hubs[0]
+    primary_hub_id = primary_hub.id
+    # Place non-primary (including test_only) hubs first so Variant A puts the primary prod hub last.
+    hub_order = [*[h for h in ready_hubs if h.id != primary_hub_id], primary_hub]
 
     outbounds: list[dict[str, Any]] = []
     primary_tag: str | None = None
@@ -389,6 +396,7 @@ def build_bi_auto_card(
             base_path = f"/{base_path}"
 
         chosen_per_cdn: dict[str, tuple[str, str]] = {}
+        fallback_per_cdn: dict[str, tuple[str, str]] = {}
         xhttp_locations = extra.get("xhttp_locations")
         if isinstance(xhttp_locations, list):
             for loc in xhttp_locations:
@@ -403,16 +411,21 @@ def build_bi_auto_card(
                 loc_path = str(loc["path"])
                 if preferred_loc and loc_code == preferred_loc:
                     chosen_per_cdn[cdn_type] = (cdn_dom, loc_path)
-                elif cdn_type not in chosen_per_cdn and not preferred_loc and not loc_code:
-                    chosen_per_cdn[cdn_type] = (cdn_dom, loc_path)
-                elif cdn_type not in chosen_per_cdn and not preferred_loc:
-                    chosen_per_cdn[cdn_type] = (cdn_dom, loc_path)
+                elif not loc_code and cdn_type not in fallback_per_cdn:
+                    fallback_per_cdn[cdn_type] = (cdn_dom, loc_path)
+                elif cdn_type not in fallback_per_cdn:
+                    fallback_per_cdn[cdn_type] = (cdn_dom, loc_path)
 
-        if not chosen_per_cdn and not preferred_loc:
-            if default_cdn:
-                chosen_per_cdn["cdn_yandex"] = (default_cdn, f"{base_path}/default")
-            if turboflare_cdn:
-                chosen_per_cdn["cdn_turboflare"] = (turboflare_cdn, f"{base_path}/turboflare")
+        for cdn_type, cdn_dom, fb_subpath in (
+            ("cdn_yandex", default_cdn, "default"),
+            ("cdn_turboflare", turboflare_cdn, "turboflare"),
+        ):
+            if cdn_type in chosen_per_cdn:
+                continue
+            if cdn_type in fallback_per_cdn:
+                chosen_per_cdn[cdn_type] = fallback_per_cdn[cdn_type]
+            elif cdn_dom:
+                chosen_per_cdn[cdn_type] = (cdn_dom, f"{base_path}/{fb_subpath}")
 
         for cdn_type in ("cdn_yandex", "cdn_turboflare"):
             if cdn_type not in chosen_per_cdn:
@@ -423,7 +436,7 @@ def build_bi_auto_card(
                 continue
             seen_targets.add(dedup_key)
             extra_dict, fp, alpn_list = WhiteInternetService.resolve_xhttp_client_params(
-                cdn_type=cdn_type, node_extra=extra
+                cdn_type=cdn_type, node_extra=extra, client_type=client_type
             )
             tag = f"proxy-bi-{hub.id}-{cdn_type}"
             if hub.id == primary_hub_id and primary_tag is None:
@@ -454,7 +467,9 @@ def build_bi_auto_card(
     )
 
 
-def _parse_vless_uri_to_entry(raw_link: str, index: int) -> tuple[str, str | None, dict[str, Any]]:
+def _parse_vless_uri_to_entry(
+    raw_link: str, index: int, *, client_type: str = "incy"
+) -> tuple[str, str | None, dict[str, Any]]:
     """Parse one generated vless:// link into (remarks, server_description, Xray outbound)."""
     parsed = urllib.parse.urlsplit(raw_link)
     uuid_str = urllib.parse.unquote(parsed.username or "")
@@ -480,8 +495,11 @@ def _parse_vless_uri_to_entry(raw_link: str, index: int) -> tuple[str, str | Non
         return vals[0] if vals else default
 
     net_type = _q("type", "tcp").strip().lower()
-    raw_fp = _q("fp", VLESS_TLS_FINGERPRINT).strip().lower()
-    fp = raw_fp if raw_fp in VALID_VLESS_TLS_FINGERPRINTS else VLESS_TLS_FINGERPRINT
+    fp = resolve_client_fingerprint(
+        _q("fp", VLESS_TLS_FINGERPRINT),
+        client_type=client_type,
+        default=VLESS_TLS_FINGERPRINT,
+    )
     sni = _q("sni", address).strip() or address
     alpn_raw = _q("alpn", "http/1.1")
     alpn_list = [p.strip() for p in alpn_raw.split(",") if p.strip()] or ["http/1.1"]
@@ -569,7 +587,9 @@ def build_subscription_json_array(
     for idx, link in enumerate(manual_links, start=1):
         if not link.startswith(f"{VLESS_PROTOCOL}://") and not link.startswith(f"{XRAY_PROTOCOL}://"):
             continue
-        remarks, server_desc, outbound = _parse_vless_uri_to_entry(link, idx)
+        remarks, server_desc, outbound = _parse_vless_uri_to_entry(
+            link, idx, client_type=("happ" if is_happ else "incy")
+        )
         meta = {"serverDescription": server_desc} if server_desc else None
         if is_happ:
             item: dict[str, Any] = {

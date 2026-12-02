@@ -21,7 +21,6 @@ from config.constants import (
     CANONICAL_XHTTP_PROFILE,
     CANONICAL_XHTTP_TURBOFLARE_PROFILE,
     DEFAULT_WHITE_INTERNET_PATH,
-    VALID_VLESS_TLS_FINGERPRINTS,
     VALID_WI_ALPN_OPTIONS,
     WHITE_INTERNET_BASE_DURATION_DAYS,
     WHITE_INTERNET_BASE_TRAFFIC_BYTES,
@@ -34,6 +33,7 @@ from config.constants import (
     XRAY_PROTOCOL,
     normalize_int_or_range,
     parse_int_or_range_for_json,
+    resolve_client_fingerprint,
 )
 from config.enums import (
     WhiteInternetProvisioningStatus,
@@ -948,6 +948,8 @@ class WhiteInternetService:
     def resolve_xhttp_client_params(
         cdn_type: str = "cdn_yandex",
         node_extra: dict[str, Any] | None = None,
+        *,
+        client_type: str = "incy",
     ) -> tuple[dict[str, Any], str, list[str]]:
         """Build XHTTP extra dict, TLS fingerprint, and ALPN list with per-node client overrides."""
         profile = (
@@ -972,7 +974,8 @@ class WhiteInternetService:
             "xPaddingBytes": profile.get("xPaddingBytes", "100-1000"),
             "xmux": xmux_cfg,
         }
-        fp = str(profile.get("fp", WHITE_INTERNET_TLS_FINGERPRINT)).strip().lower()
+        default_fp = str(profile.get("fp", WHITE_INTERNET_TLS_FINGERPRINT)).strip().lower()
+        fp = resolve_client_fingerprint(default_fp, client_type=client_type, default=WHITE_INTERNET_TLS_FINGERPRINT)
         alpn_list = [
             str(proto).strip()
             for proto in (profile.get("alpn") or ("h2", "http/1.1"))
@@ -980,9 +983,12 @@ class WhiteInternetService:
         ] or ["h2", "http/1.1"]
 
         if isinstance(node_extra, dict):
-            raw_fp = str(node_extra.get("wi_fp") or "").strip().lower()
-            if raw_fp in VALID_VLESS_TLS_FINGERPRINTS:
-                fp = raw_fp
+            if node_extra.get("wi_fp"):
+                fp = resolve_client_fingerprint(
+                    str(node_extra.get("wi_fp") or ""),
+                    client_type=client_type,
+                    default=fp,
+                )
 
             raw_alpn = str(node_extra.get("wi_alpn") or "").strip().lower()
             if raw_alpn in VALID_WI_ALPN_OPTIONS:
@@ -1056,6 +1062,7 @@ class WhiteInternetService:
         direct_hub_path: str | None = None,
         client_uuid: str | None = None,
         node_extra: dict[str, Any] | None = None,
+        client_type: str = "incy",
         *,
         # Backward compatibility aliases
         include_origin: bool | None = None,
@@ -1070,7 +1077,7 @@ class WhiteInternetService:
         effective_path = direct_hub_path or origin_path
 
         extra_dict, fp, alpn_list = WhiteInternetService.resolve_xhttp_client_params(
-            cdn_type=cdn_type, node_extra=node_extra
+            cdn_type=cdn_type, node_extra=node_extra, client_type=client_type
         )
         extra_param = urllib.parse.quote(json.dumps(extra_dict, separators=(",", ":")))
         alpn_param = ",".join(alpn_list) or "h2,http/1.1"

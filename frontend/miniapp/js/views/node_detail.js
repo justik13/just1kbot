@@ -399,7 +399,7 @@ const _UTLS_FINGERPRINT_OPTIONS = [
     ["", "По умолчанию (firefox)"],
     ["firefox", "firefox"],
     ["chrome", "chrome"],
-    ["hellochrome_155", "hellochrome_155 (Chrome 155 ML-KEM)"],
+    ["hellochrome_155", "hellochrome_155 (INCY 4.0+ · для Happ -> 133)"],
     ["hellofirefox_148", "hellofirefox_148"],
     ["hellofirefox_120", "hellofirefox_120 (без ML-KEM, 1 пакет)"],
     ["hellochrome_133", "hellochrome_133"],
