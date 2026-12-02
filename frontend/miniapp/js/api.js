@@ -74,10 +74,10 @@ export const api = {
             body: JSON.stringify(payload),
         }),
     getSubscriptionOrder: () => requestJson("/api/app/admin/subscription-order"),
-    updateSubscriptionOrder: (order) =>
+    updateSubscriptionOrder: (order, profile = "combo") =>
         requestJson("/api/app/admin/subscription-order", {
             method: "PUT",
-            body: JSON.stringify({ order }),
+            body: JSON.stringify({ profile, order }),
         }),
     listNodes: () => requestJson("/api/app/admin/nodes"),
     refreshNodes: () =>

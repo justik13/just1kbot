@@ -8,17 +8,41 @@ import {
     renderCountryFlagField,
     renderFlagHtml,
     roleLabel,
+    showConfirmModal,
     showToast,
     wireCountryFlagFields,
+    wireTwoTapReset,
     withButtonLoading,
 } from "../ui.js?v=2.8.0";
 
 const _REFRESH_ICON = `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
 const _DRAG_ICON = `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="9" x2="18" y2="9"/><line x1="6" y1="15" x2="18" y2="15"/></svg>`;
 const _CHEVRON_ICON = `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>`;
+const _BOLT_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`;
 const _ROLE_ORDER = { ru_hub: 0, eu_hub: 1, exit_node: 2 };
 
+const _UPDATE_INTERVAL_PRESETS = [
+    { value: 1, label: "1 ч (каждый час)" },
+    { value: 2, label: "2 ч" },
+    { value: 3, label: "3 ч" },
+    { value: 6, label: "6 ч (рекомендуется)" },
+    { value: 12, label: "12 ч" },
+    { value: 24, label: "24 ч (раз в сутки)" },
+];
+const _PROFILE_LABELS = {
+    combo: "Стандарт + БИ",
+    standard: "Стандарт",
+    bi: "БИ",
+};
+const _PROFILE_HINTS = {
+    combo: "Выдача для пользователей, у которых активны оба тарифа.",
+    standard: "Выдача для пользователей только с тарифом «Стандарт».",
+    bi: "Выдача для пользователей только с тарифом «Белый Интернет».",
+};
+
 let currentFilter = "all";
+let currentOrderProfile = "combo";
+let currentStubGroup = "full";
 let _subSettingsReqId = 0;
 let _subViewAbortCtrl = null;
 
@@ -65,16 +89,56 @@ function _isProblemNode(node) {
     return false;
 }
 
-export function openLocationSubModal(node, onDone) {
+function _resolveBiRouteValues(rawName, rawBadge, baseLocName, cdnType) {
+    const cdnSuffix = cdnType === "cdn_turboflare" ? "Turboflare" : "Yandex";
+    const defaultName = baseLocName ? `${baseLocName} ${cdnSuffix}` : cdnSuffix;
+    const customName = String(rawName || "").trim();
+    const customBadge = String(rawBadge || "").trim();
+    return {
+        defaultName,
+        title: customName || defaultName,
+        badge: customBadge.slice(0, 30),
+    };
+}
+
+function _composeAnnouncePreviewText({ mode, customText, showDev }) {
+    const devStd = showDev ? " • устр. 1/2" : "";
+    const devBi = showDev ? " • устр. 1/1" : "";
+    const autoText = `Стандарт: 6 дн. • ∞${devStd}\nБелый интернет: 29 дн. • 0/50 ГБ${devBi}`;
+    const custom = String(customText || "").trim();
+    if (!custom) return autoText.slice(0, 200);
+    if (mode === "replace") return custom.slice(0, 200);
+    return `${autoText}\n${custom}`.slice(0, 200);
+}
+
+function _formatStubPreviewText(raw, botName = "just1k_bot") {
+    return String(raw || "")
+        .replaceAll("{bot_username}", botName)
+        .replaceAll("{active}", "4")
+        .replaceAll("{limit}", "5");
+}
+
+export function openLocationSubModal(node, onDone, { focusRoute = null } = {}) {
     const inStdChecked = node.in_standard !== false;
     const inWiChecked = Boolean(node.in_white_internet);
+    const isNodeActiveChecked = Boolean(node.is_active);
+    const focusStd = focusRoute === "standard";
+    const focusYan = focusRoute === "cdn_yandex";
+    const focusTf = focusRoute === "cdn_turboflare";
+    const focusPill = `<span class="chip chip-ok" style="padding:1px 8px; font-size:11px;">Открыта из списка</span>`;
     const baseLocName = String(node.vless_name || node.name || "").trim();
-    const defaultYandexName = baseLocName ? `${baseLocName} Yandex` : "Yandex";
-    const defaultTurboflareName = baseLocName ? `${baseLocName} Turboflare` : "Turboflare";
+    const initYan = _resolveBiRouteValues(node.wi_yandex_name, node.wi_yandex_badge, baseLocName, "cdn_yandex");
+    const initTf = _resolveBiRouteValues(node.wi_turboflare_name, node.wi_turboflare_badge, baseLocName, "cdn_turboflare");
+
     const box = document.createElement("form");
     box.className = "field";
     box.style.gap = "12px";
     box.innerHTML = `
+        <label for="locNodeActive" class="checkbox-row">
+            <input id="locNodeActive" name="is_active" type="checkbox" ${isNodeActiveChecked ? "checked" : ""}>
+            <span>Нода включена (выдаётся клиентам)</span>
+        </label>
+        <div id="locInactiveWarn" class="meta-text" style="color:var(--accent-amber); margin-top:-6px;" ${isNodeActiveChecked ? "hidden" : ""}>Нода выключена — в клиент не попадёт (помечена «Выкл»), но место в списке сохранится.</div>
         ${renderCountryFlagField({ value: node.country_flag || "" })}
         <label for="locInStd" class="checkbox-row">
             <input id="locInStd" name="in_standard" type="checkbox" ${inStdChecked ? "checked" : ""}>
@@ -84,38 +148,58 @@ export function openLocationSubModal(node, onDone) {
             <input id="locInWi" name="in_white_internet" type="checkbox" ${inWiChecked ? "checked" : ""}>
             <span>Входит в Белый Интернет</span>
         </label>
-        <hr style="border:none; border-top:1px solid var(--border-subtle); margin:4px 0;">
-        <div class="meta-text" style="font-weight:600;">Стандарт</div>
-        <div class="grid-2">
-            <div class="field">
-                <label for="locStdName">Название</label>
-                <input id="locStdName" name="vless_name" class="input" maxlength="120" value="${escapeHtml(node.vless_name || "")}" placeholder="${escapeHtml(node.name)}">
+        ${focusRoute ? `<div class="meta-text" style="margin-top:-2px;">Подсвечен маршрут, с которого вы нажали; остальные каналы этой же ноды доступны ниже.</div>` : ""}
+        <hr style="border:none; border-top:1px solid var(--border-subtle); margin:2px 0;">
+        <div class="route-section-box ${focusStd ? "is-focused" : ""}">
+            <div class="route-section-head">
+                <span class="meta-text" style="font-weight:600; color:var(--text-primary);">Стандарт</span>
+                ${focusStd ? focusPill : ""}
             </div>
-            <div class="field">
-                <label for="locStdBadge">Бейдж (до 30 симв.)</label>
-                <input id="locStdBadge" name="server_description" class="input" maxlength="30" value="${escapeHtml(node.server_description || "")}" placeholder="Опционально">
-            </div>
-        </div>
-        <div class="meta-text" style="font-weight:600;">Белый Интернет · Yandex</div>
-        <div class="grid-2">
-            <div class="field">
-                <label for="locYanName">Название</label>
-                <input id="locYanName" name="wi_yandex_name" class="input" maxlength="120" value="${escapeHtml(node.wi_yandex_name || "")}" placeholder="${escapeHtml(defaultYandexName)}">
-            </div>
-            <div class="field">
-                <label for="locYanBadge">Бейдж (до 30 симв.)</label>
-                <input id="locYanBadge" name="wi_yandex_badge" class="input" maxlength="30" value="${escapeHtml(node.wi_yandex_badge || "")}" placeholder="Опционально">
+            <div class="grid-2">
+                <div class="field">
+                    <label for="locStdName">Название</label>
+                    <input id="locStdName" name="vless_name" class="input" maxlength="120" value="${escapeHtml(node.vless_name || "")}" placeholder="${escapeHtml(node.name)}">
+                </div>
+                <div class="field">
+                    <label for="locStdBadge">Бейдж (до 30 симв.)</label>
+                    <input id="locStdBadge" name="server_description" class="input" maxlength="30" value="${escapeHtml(node.server_description || "")}" placeholder="Опционально">
+                </div>
             </div>
         </div>
-        <div class="meta-text" style="font-weight:600;">Белый Интернет · Turboflare</div>
-        <div class="grid-2">
-            <div class="field">
-                <label for="locTfName">Название</label>
-                <input id="locTfName" name="wi_turboflare_name" class="input" maxlength="120" value="${escapeHtml(node.wi_turboflare_name || "")}" placeholder="${escapeHtml(defaultTurboflareName)}">
+        <div class="modal-subhead-row">
+            <span class="meta-text" style="font-weight:600;">Белый Интернет · Yandex / Turboflare</span>
+            <button type="button" id="resetBiDefaultsBtn" class="btn-link-reset">↺ Сбросить до дефолта</button>
+        </div>
+        <div class="route-section-box ${focusYan ? "is-focused" : ""}">
+            <div class="route-section-head">
+                <span class="meta-text" style="font-weight:600; color:var(--text-primary);">БИ · Yandex</span>
+                ${focusYan ? focusPill : ""}
             </div>
-            <div class="field">
-                <label for="locTfBadge">Бейдж (до 30 симв.)</label>
-                <input id="locTfBadge" name="wi_turboflare_badge" class="input" maxlength="30" value="${escapeHtml(node.wi_turboflare_badge || "")}" placeholder="Опционально">
+            <div class="grid-2">
+                <div class="field">
+                    <label for="locYanName">Название</label>
+                    <input id="locYanName" name="wi_yandex_name" class="input" maxlength="120" value="${escapeHtml(initYan.title)}" placeholder="${escapeHtml(initYan.defaultName)}">
+                </div>
+                <div class="field">
+                    <label for="locYanBadge">Бейдж (до 30 симв.)</label>
+                    <input id="locYanBadge" name="wi_yandex_badge" class="input" maxlength="30" value="${escapeHtml(node.wi_yandex_badge || "")}" placeholder="Опционально">
+                </div>
+            </div>
+        </div>
+        <div class="route-section-box ${focusTf ? "is-focused" : ""}">
+            <div class="route-section-head">
+                <span class="meta-text" style="font-weight:600; color:var(--text-primary);">БИ · Turboflare</span>
+                ${focusTf ? focusPill : ""}
+            </div>
+            <div class="grid-2">
+                <div class="field">
+                    <label for="locTfName">Название</label>
+                    <input id="locTfName" name="wi_turboflare_name" class="input" maxlength="120" value="${escapeHtml(initTf.title)}" placeholder="${escapeHtml(initTf.defaultName)}">
+                </div>
+                <div class="field">
+                    <label for="locTfBadge">Бейдж (до 30 симв.)</label>
+                    <input id="locTfBadge" name="wi_turboflare_badge" class="input" maxlength="30" value="${escapeHtml(node.wi_turboflare_badge || "")}" placeholder="Опционально">
+                </div>
             </div>
         </div>
         <div id="locPreviewBox" class="notice-box" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;"></div>
@@ -126,38 +210,68 @@ export function openLocationSubModal(node, onDone) {
         const flagVal = String(box.querySelector("input[name='country_flag']")?.value || "").trim();
         const stdOn = Boolean(box.querySelector("input[name='in_standard']")?.checked);
         const wiOn = Boolean(box.querySelector("input[name='in_white_internet']")?.checked);
+        const activeOn = Boolean(box.querySelector("input[name='is_active']")?.checked);
+        const warnEl = box.querySelector("#locInactiveWarn");
+        if (warnEl) warnEl.hidden = activeOn;
         const stdNameRaw = String(box.querySelector("input[name='vless_name']")?.value || "").trim();
         const stdName = stdNameRaw || node.name || "";
         const stdBadge = String(box.querySelector("input[name='server_description']")?.value || "").trim();
-        const yanDefault = stdName ? `${stdName} Yandex` : defaultYandexName;
-        const tfDefault = stdName ? `${stdName} Turboflare` : defaultTurboflareName;
-        const yanName = String(box.querySelector("input[name='wi_yandex_name']")?.value || "").trim() || yanDefault;
-        const yanBadge = String(box.querySelector("input[name='wi_yandex_badge']")?.value || "").trim();
-        const tfName = String(box.querySelector("input[name='wi_turboflare_name']")?.value || "").trim() || tfDefault;
-        const tfBadge = String(box.querySelector("input[name='wi_turboflare_badge']")?.value || "").trim();
+        const yan = _resolveBiRouteValues(
+            box.querySelector("input[name='wi_yandex_name']")?.value,
+            box.querySelector("input[name='wi_yandex_badge']")?.value,
+            stdName,
+            "cdn_yandex"
+        );
+        const tf = _resolveBiRouteValues(
+            box.querySelector("input[name='wi_turboflare_name']")?.value,
+            box.querySelector("input[name='wi_turboflare_badge']")?.value,
+            stdName,
+            "cdn_turboflare"
+        );
+        box.querySelector("#locYanName").placeholder = yan.defaultName;
+        box.querySelector("#locTfName").placeholder = tf.defaultName;
         const lines = [];
         if (stdOn) {
             lines.push(`<div><b>Стандарт:</b> ${renderFlagHtml(flagVal, 16)} ${escapeHtml(stdName)}${stdBadge ? ` <span class="muted">(${escapeHtml(stdBadge)})</span>` : ""}</div>`);
         }
         if (wiOn) {
-            lines.push(`<div><b>БИ Yandex:</b> ${renderFlagHtml(flagVal, 16)} ${escapeHtml(yanName)}${yanBadge ? ` <span class="muted">(${escapeHtml(yanBadge)})</span>` : ""}</div>`);
-            lines.push(`<div><b>БИ Turboflare:</b> ${renderFlagHtml(flagVal, 16)} ${escapeHtml(tfName)}${tfBadge ? ` <span class="muted">(${escapeHtml(tfBadge)})</span>` : ""}</div>`);
+            lines.push(`<div><b>БИ Yandex:</b> ${renderFlagHtml(flagVal, 16)} ${escapeHtml(yan.title)}${yan.badge ? ` <span class="muted">(${escapeHtml(yan.badge)})</span>` : ""}</div>`);
+            lines.push(`<div><b>БИ Turboflare:</b> ${renderFlagHtml(flagVal, 16)} ${escapeHtml(tf.title)}${tf.badge ? ` <span class="muted">(${escapeHtml(tf.badge)})</span>` : ""}</div>`);
         }
         if (!lines.length) {
             lines.push(`<div class="muted">Локация скрыта из всех подписок</div>`);
+        } else if (!activeOn) {
+            lines.push(`<div style="color:var(--accent-amber);">Нода выключена — клиентам сейчас не выдаётся</div>`);
         }
         previewEl.innerHTML = `<div class="meta-text">Как будет выглядеть в клиенте:</div>${lines.join("")}`;
     };
+    wireTwoTapReset(box.querySelector("#resetBiDefaultsBtn"), "↺ Сбросить до дефолта", () => {
+        const stdName = String(box.querySelector("input[name='vless_name']")?.value || "").trim() || node.name || "";
+        box.querySelector("#locYanName").value = `${stdName} Yandex`;
+        box.querySelector("#locYanBadge").value = "";
+        box.querySelector("#locTfName").value = `${stdName} Turboflare`;
+        box.querySelector("#locTfBadge").value = "";
+        refreshLocPreview();
+        showToast("Метки БИ сброшены до дефолта");
+    });
     wireCountryFlagFields(box);
     box.addEventListener("input", refreshLocPreview);
     box.addEventListener("change", refreshLocPreview);
     refreshLocPreview();
     const close = openModal(`${node.name} (#${node.id})`, box);
-    box.addEventListener("submit", async (e) => {
-        e.preventDefault();
+    if (focusRoute) {
+        requestAnimationFrame(() => {
+            box.querySelector(".route-section-box.is-focused")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        });
+    }
+
+    const saveLocRequest = async () => {
         const fd = new FormData(box);
         const btn = box.querySelector("button[type='submit']");
+        const nextActive = Boolean(box.querySelector("input[name='is_active']")?.checked);
+        const prevActive = Boolean(node.is_active);
         await withButtonLoading(btn, "Сохранение...", async () => {
+            let didMutate = false;
             try {
                 const res = await api.patchNode(node.id, {
                     country_flag: String(fd.get("country_flag") || "").trim(),
@@ -170,8 +284,17 @@ export function openLocationSubModal(node, onDone) {
                     wi_turboflare_name: String(fd.get("wi_turboflare_name") || "").trim(),
                     wi_turboflare_badge: String(fd.get("wi_turboflare_badge") || "").trim(),
                 });
+                didMutate = true;
                 if (res && res.node && typeof res.node === "object") {
                     Object.assign(node, res.node);
+                }
+                if (nextActive !== prevActive) {
+                    const toggleRes = await api.toggleNode(node.id, nextActive);
+                    if (toggleRes && toggleRes.node && typeof toggleRes.node === "object") {
+                        Object.assign(node, toggleRes.node);
+                    } else {
+                        node.is_active = nextActive;
+                    }
                 }
                 showToast("Локация обновлена");
                 close();
@@ -179,7 +302,231 @@ export function openLocationSubModal(node, onDone) {
                     await onDone(res?.node || node);
                 }
             } catch (err) {
+                if (didMutate && typeof onDone === "function") {
+                    await onDone(node);
+                }
                 showToast(err.message || "Ошибка обновления локации", "error");
+            }
+        });
+    };
+
+    box.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const nextActive = Boolean(box.querySelector("input[name='is_active']")?.checked);
+        if (node.is_active && !nextActive) {
+            showConfirmModal({
+                title: `Выключить ноду «${node.vless_name || node.name}»?`,
+                message: "Нода пропадёт из подписок у всех клиентов до повторного включения.",
+                confirmText: "Выключить",
+                cancelText: "Отмена",
+                isDestructive: true,
+                onConfirm: saveLocRequest,
+            });
+            return;
+        }
+        await saveLocRequest();
+    });
+}
+
+function _openAutoCardModal(autoCfg, settingsState, nodes, onDone) {
+    const scope = autoCfg.contour === "standard" ? "standard" : "bi";
+    const defTitle = autoCfg.default_title || (scope === "standard" ? "⚡ Авто · Стандарт" : "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ");
+    const defBadge = autoCfg.default_badge ?? "Автовыбор канала";
+    const defPingUrl = autoCfg.default_ping_url || "https://www.gstatic.com/generate_204";
+
+    const box = document.createElement("form");
+    box.className = "field";
+    box.style.gap = "12px";
+    box.innerHTML = `
+        <div class="field">
+            <label for="autoCardMode">Кому показывать</label>
+            <select id="autoCardMode" name="mode" class="input">
+                <option value="all" ${autoCfg.mode === "all" ? "selected" : ""}>Всем пользователям</option>
+                <option value="admins" ${autoCfg.mode === "admins" ? "selected" : ""}>Только админам (тест)</option>
+                <option value="off" ${(autoCfg.mode || "off") === "off" ? "selected" : ""}>Выключена</option>
+            </select>
+        </div>
+        <div class="modal-subhead-row">
+            <span class="meta-text" style="font-weight:600;">Отображение и проверка пинга</span>
+            <button type="button" id="resetAutoDefaultsBtn" class="btn-link-reset">↺ Сбросить до дефолта</button>
+        </div>
+        <div class="grid-2">
+            <div class="field">
+                <label for="autoCardTitle">Название</label>
+                <input id="autoCardTitle" name="title" class="input" maxlength="120" value="${escapeHtml(autoCfg.title || defTitle)}" placeholder="${escapeHtml(defTitle)}">
+            </div>
+            <div class="field">
+                <label for="autoCardBadge">Бейдж (до 30 симв.)</label>
+                <input id="autoCardBadge" name="badge" class="input" maxlength="30" value="${escapeHtml(autoCfg.badge ?? "")}" placeholder="${escapeHtml(defBadge)}">
+            </div>
+        </div>
+        <div class="field">
+            <label for="autoCardPing">URL проверки (generate_204)</label>
+            <input id="autoCardPing" name="ping_url" class="input mono" maxlength="300" value="${escapeHtml(autoCfg.ping_url || defPingUrl)}" placeholder="${escapeHtml(defPingUrl)}">
+            <div class="meta-text">Запрос идёт внутри туннеля каждые 45с (sampling: 1) по активным RU-хабам этого тарифа.</div>
+        </div>
+        <div id="autoPreviewBox" class="notice-box" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;"></div>
+        <button type="submit" class="btn btn-primary">Сохранить</button>
+    `;
+    const previewEl = box.querySelector("#autoPreviewBox");
+    const refreshAutoPreview = () => {
+        const mode = String(box.querySelector("#autoCardMode")?.value || "off");
+        const title = String(box.querySelector("#autoCardTitle")?.value || "").trim() || defTitle;
+        const badge = String(box.querySelector("#autoCardBadge")?.value || "").trim();
+        const hasExits = (nodes || []).some(
+            (n) => n.role === "exit_node" && n.is_active && (scope === "standard" ? n.in_standard !== false : Boolean(n.in_white_internet))
+        );
+        if (mode === "off") {
+            previewEl.innerHTML = `<div class="meta-text">Как будет выглядеть в клиенте:</div><div class="muted">Карточка выключена и убрана в скрытые.</div>`;
+            return;
+        }
+        const warnLine = !hasExits
+            ? `<div style="color:var(--accent-amber);">Сейчас нет активных нод этого тарифа — клиентам не попадёт.</div>`
+            : "";
+        const scopeNote = mode === "admins" ? " · видят только админы" : "";
+        previewEl.innerHTML = `
+            <div class="meta-text">Как будет выглядеть в клиенте${scopeNote}:</div>
+            <div><b>${escapeHtml(title)}</b>${badge ? ` <span class="muted">(${escapeHtml(badge)})</span>` : ""}</div>
+            ${warnLine}
+        `;
+    };
+    wireTwoTapReset(box.querySelector("#resetAutoDefaultsBtn"), "↺ Сбросить до дефолта", () => {
+        box.querySelector("#autoCardTitle").value = defTitle;
+        box.querySelector("#autoCardBadge").value = defBadge;
+        box.querySelector("#autoCardPing").value = defPingUrl;
+        refreshAutoPreview();
+        showToast("Параметры «Авто» сброшены до дефолта");
+    });
+    box.addEventListener("input", refreshAutoPreview);
+    box.addEventListener("change", refreshAutoPreview);
+    refreshAutoPreview();
+    const close = openModal(defTitle, box);
+
+    const saveAutoRequest = async () => {
+        const fd = new FormData(box);
+        const btn = box.querySelector("button[type='submit']");
+        const patch = {
+            mode: String(fd.get("mode") || "off"),
+            title: String(fd.get("title") || "").trim() || defTitle,
+            badge: String(fd.get("badge") || "").trim(),
+            ping_url: String(fd.get("ping_url") || "").trim() || defPingUrl,
+        };
+        await withButtonLoading(btn, "Сохранение...", async () => {
+            try {
+                const res = await api.updateIncySettings({ auto_cards: { [scope]: patch } });
+                if (res && res.settings) {
+                    Object.assign(settingsState, res.settings);
+                }
+                showToast("Настройки «Авто» сохранены");
+                close();
+                if (typeof onDone === "function") onDone();
+            } catch (err) {
+                showToast(err.message || "Ошибка сохранения «Авто»", "error");
+            }
+        });
+    };
+
+    box.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const nextMode = String(box.querySelector("#autoCardMode")?.value || "off");
+        if (autoCfg.mode !== "all" && nextMode === "all") {
+            showConfirmModal({
+                title: `Включить «${defTitle}» для всех?`,
+                message: "Карточка появится в подписке у всех пользователей этого тарифа.",
+                confirmText: "Включить всем",
+                cancelText: "Отмена",
+                onConfirm: saveAutoRequest,
+            });
+            return;
+        }
+        if (autoCfg.mode === "all" && nextMode === "off") {
+            showConfirmModal({
+                title: `Выключить «${defTitle}»?`,
+                message: "Карточка пропадёт из выдачи и уйдёт в список скрытых.",
+                confirmText: "Выключить",
+                cancelText: "Отмена",
+                isDestructive: true,
+                onConfirm: saveAutoRequest,
+            });
+            return;
+        }
+        await saveAutoRequest();
+    });
+}
+
+function _openStubModal(stub, settingsState, onDone) {
+    const hasAnnounce = stub.default_announce != null;
+    const box = document.createElement("form");
+    box.className = "field";
+    box.style.gap = "12px";
+    box.innerHTML = `
+        <div class="modal-subhead-row">
+            <span class="meta-text" style="font-weight:600;">${escapeHtml(stub.group === "full" ? "Экран без активных серверов" : "Строка внутри активного списка")}</span>
+            <button type="button" id="resetStubDefaultsBtn" class="btn-link-reset">↺ Сбросить до дефолта</button>
+        </div>
+        ${stub.vars_hint ? `<div class="meta-text">Подстановки: <span class="mono">${escapeHtml(stub.vars_hint)}</span></div>` : ""}
+        <div class="field">
+            <label for="stubTitleInput">Название строки в клиенте</label>
+            <input id="stubTitleInput" name="title" class="input" maxlength="100" required value="${escapeHtml(stub.title)}" placeholder="${escapeHtml(stub.default_title)}">
+        </div>
+        <div class="field">
+            <label for="stubDescInput">Подпись справа / бейдж (до 30 симв.)</label>
+            <input id="stubDescInput" name="desc" class="input" maxlength="30" value="${escapeHtml(stub.desc || "")}" placeholder="${escapeHtml(stub.default_desc)}">
+        </div>
+        ${hasAnnounce ? `
+            <div class="field">
+                <label for="stubAnnounceInput">Текст баннера сверху (Announce, до 200 симв.)</label>
+                <textarea id="stubAnnounceInput" name="announce" class="textarea" maxlength="200" style="min-height:68px;" placeholder="${escapeHtml(stub.default_announce)}">${escapeHtml(stub.announce || "")}</textarea>
+            </div>
+        ` : ""}
+        <div id="stubPreviewBox" class="notice-box" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;"></div>
+        <button type="submit" class="btn btn-primary">Сохранить текст</button>
+    `;
+    const previewEl = box.querySelector("#stubPreviewBox");
+    const refreshStubPreview = () => {
+        const tVal = String(box.querySelector("#stubTitleInput")?.value || "").trim() || stub.default_title;
+        const dVal = String(box.querySelector("#stubDescInput")?.value || "").trim();
+        const aVal = hasAnnounce
+            ? (String(box.querySelector("#stubAnnounceInput")?.value || "").trim() || stub.default_announce)
+            : "";
+        previewEl.innerHTML = `
+            <div class="meta-text">Как увидит пользователь (пример подстановок):</div>
+            <div><b>Строка:</b> ${escapeHtml(_formatStubPreviewText(tVal))}${dVal ? ` <span class="muted">(${escapeHtml(_formatStubPreviewText(dVal))})</span>` : ""}</div>
+            ${hasAnnounce ? `<div><b>Баннер:</b> <i>${escapeHtml(_formatStubPreviewText(aVal))}</i></div>` : ""}
+        `;
+    };
+    wireTwoTapReset(box.querySelector("#resetStubDefaultsBtn"), "↺ Сбросить до дефолта", () => {
+        box.querySelector("#stubTitleInput").value = stub.default_title;
+        box.querySelector("#stubDescInput").value = stub.default_desc;
+        if (hasAnnounce) box.querySelector("#stubAnnounceInput").value = stub.default_announce;
+        refreshStubPreview();
+        showToast("Текст заглушки сброшен до дефолта");
+    });
+    box.addEventListener("input", refreshStubPreview);
+    refreshStubPreview();
+    const close = openModal(stub.label, box);
+
+    box.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const btn = box.querySelector("button[type='submit']");
+        const patch = {
+            title: String(box.querySelector("#stubTitleInput")?.value || "").trim() || stub.default_title,
+            desc: String(box.querySelector("#stubDescInput")?.value || "").trim(),
+        };
+        if (hasAnnounce) {
+            patch.announce = String(box.querySelector("#stubAnnounceInput")?.value || "").trim() || stub.default_announce;
+        }
+        await withButtonLoading(btn, "Сохранение...", async () => {
+            try {
+                const res = await api.updateIncySettings({ stub_texts: { [stub.key]: patch } });
+                if (res && res.settings) {
+                    Object.assign(settingsState, res.settings);
+                }
+                showToast("Заглушка сохранена");
+                close();
+                if (typeof onDone === "function") onDone();
+            } catch (err) {
+                showToast(err.message || "Ошибка сохранения заглушки", "error");
             }
         });
     });
@@ -215,88 +562,122 @@ function _detectActiveBiCdns(nodes) {
     return ["cdn_yandex", "cdn_turboflare"].filter((c) => cdns.has(c));
 }
 
-function _formatBiRouteMeta(node, cdnType, settings) {
+function _formatBiRouteMeta(node, cdnType) {
     const isTf = cdnType === "cdn_turboflare";
-    const mode = String(settings.cdn_label_mode || "name");
-    const cdnLabel = (
-        isTf
-            ? String(settings.cdn_turboflare_label || "Turboflare")
-            : String(settings.cdn_yandex_label || "Yandex")
-    ).trim() || (isTf ? "Turboflare" : "Yandex");
-
+    const cdnLabel = isTf ? "Turboflare" : "Yandex";
     const baseName = String(node.vless_name || node.name || "").trim();
-    const customName = String(
-        isTf ? (node.wi_turboflare_name || "") : (node.wi_yandex_name || "")
-    ).trim();
-    let title = customName || baseName;
-    if (!customName && mode === "name" && cdnLabel) {
-        title = title ? `${title} ${cdnLabel}`.trim() : cdnLabel;
-    }
-
-    const customBadge = String(
-        isTf ? (node.wi_turboflare_badge || "") : (node.wi_yandex_badge || "")
-    ).trim();
-    let badge = customBadge;
-    if (!badge && mode === "badge" && cdnLabel) {
-        badge = cdnLabel;
-    }
+    const resolved = _resolveBiRouteValues(
+        isTf ? node.wi_turboflare_name : node.wi_yandex_name,
+        isTf ? node.wi_turboflare_badge : node.wi_yandex_badge,
+        baseName,
+        cdnType
+    );
 
     return {
-        title: title || node.name || `#${node.id}`,
-        badge: badge.slice(0, 30),
+        title: resolved.title || node.name || `#${node.id}`,
+        badge: resolved.badge,
         tierLabel: `БИ · ${cdnLabel}`,
         tierClass: "chip-wi",
     };
 }
 
-function _buildSubscriptionRouteItems(nodes, savedOrder, draftOrder, settings) {
+function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings, profileKey = "combo") {
+    const includeStd = profileKey === "combo" || profileKey === "standard";
+    const includeBi = profileKey === "combo" || profileKey === "bi";
+
     const exitNodes = (nodes || [])
         .filter((n) => n.role === "exit_node")
         .slice()
         .sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
     const biCdns = _detectActiveBiCdns(nodes);
+    const autoCardsMap = settings.auto_cards || {};
+    const stdAuto = autoCardsMap.standard || {
+        key: "auto:standard",
+        contour: "standard",
+        mode: settings.auto_mode || "off",
+        title: "⚡ Авто · Стандарт",
+        badge: "Автовыбор канала",
+        ping_url: settings.auto_ping_url || "https://www.gstatic.com/generate_204",
+    };
+    const biAuto = autoCardsMap.bi || {
+        key: "auto:bi",
+        contour: "bi",
+        mode: settings.auto_mode || "off",
+        title: "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ",
+        badge: "Автовыбор канала",
+        ping_url: settings.auto_ping_url || "https://www.gstatic.com/generate_204",
+    };
+
     const itemsMap = new Map();
     const naturalKeys = [];
 
-    // Collect standard routes first, then BI routes by CDN to match default feed order
-    exitNodes.forEach((node) => {
-        if (node.in_standard === false) return;
-        const key = `exit:${node.id}:standard`;
-        const flag = node.country_flag || node.location_code || "";
-        itemsMap.set(key, {
-            key,
-            node,
-            contour: "standard",
+    const registerAutoCard = (cfg) => {
+        if (!cfg || (cfg.mode || "off") === "off") return;
+        const isStd = cfg.contour === "standard";
+        itemsMap.set(cfg.key, {
+            key: cfg.key,
+            isAuto: true,
+            autoCfg: cfg,
+            contour: cfg.contour,
             cdn: null,
-            flag,
-            title: String(node.vless_name || node.name || `#${node.id}`).trim(),
-            badge: String(node.server_description || "").trim().slice(0, 30),
-            tierLabel: "Стандарт",
-            tierClass: "chip-standard",
+            isActive: true,
+            mode: cfg.mode,
+            title: cfg.title || cfg.default_title || (isStd ? "⚡ Авто · Стандарт" : "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ"),
+            badge: cfg.badge || "",
+            tierLabel: isStd ? "Стандарт · Авто" : "БИ · Авто",
+            tierClass: isStd ? "chip-standard" : "chip-wi",
         });
-        naturalKeys.push(key);
-    });
+        naturalKeys.push(cfg.key);
+    };
 
-    biCdns.forEach((cdn) => {
+    if (includeStd) {
+        registerAutoCard(stdAuto);
         exitNodes.forEach((node) => {
-            if (!node.in_white_internet) return;
-            const key = `exit:${node.id}:${cdn}`;
+            if (node.in_standard === false) return;
+            const key = `exit:${node.id}:standard`;
             const flag = node.country_flag || node.location_code || "";
-            const meta = _formatBiRouteMeta(node, cdn, settings);
             itemsMap.set(key, {
                 key,
                 node,
-                contour: "bi",
-                cdn,
+                isAuto: false,
+                contour: "standard",
+                cdn: null,
+                isActive: Boolean(node.is_active),
                 flag,
-                title: meta.title,
-                badge: meta.badge,
-                tierLabel: meta.tierLabel,
-                tierClass: meta.tierClass,
+                title: String(node.vless_name || node.name || `#${node.id}`).trim(),
+                badge: String(node.server_description || "").trim().slice(0, 30),
+                tierLabel: "Стандарт",
+                tierClass: "chip-standard",
             });
             naturalKeys.push(key);
         });
-    });
+    }
+
+    if (includeBi) {
+        registerAutoCard(biAuto);
+        biCdns.forEach((cdn) => {
+            exitNodes.forEach((node) => {
+                if (!node.in_white_internet) return;
+                const key = `exit:${node.id}:${cdn}`;
+                const flag = node.country_flag || node.location_code || "";
+                const meta = _formatBiRouteMeta(node, cdn);
+                itemsMap.set(key, {
+                    key,
+                    node,
+                    isAuto: false,
+                    contour: "bi",
+                    cdn,
+                    isActive: Boolean(node.is_active),
+                    flag,
+                    title: meta.title,
+                    badge: meta.badge,
+                    tierLabel: meta.tierLabel,
+                    tierClass: meta.tierClass,
+                });
+                naturalKeys.push(key);
+            });
+        });
+    }
 
     const normalizeOrder = (src) => {
         const list = Array.isArray(src) ? src : [];
@@ -308,21 +689,47 @@ function _buildSubscriptionRouteItems(nodes, savedOrder, draftOrder, settings) {
                 kept.push(k);
             }
         });
-        naturalKeys.forEach((k) => {
-            if (!seen.has(k)) {
-                seen.add(k);
-                kept.push(k);
+        const newRest = naturalKeys.filter((k) => !seen.has(k) && !itemsMap.get(k)?.isAuto);
+        const result = [...kept, ...newRest];
+        if (itemsMap.has("auto:standard") && !seen.has("auto:standard")) {
+            const idx = result.findIndex((k) => k.endsWith(":standard"));
+            result.splice(idx >= 0 ? idx : 0, 0, "auto:standard");
+        }
+        if (itemsMap.has("auto:bi") && !seen.has("auto:bi")) {
+            const idx = result.findIndex((k) => k.endsWith(":cdn_yandex") || k.endsWith(":cdn_turboflare"));
+            if (idx >= 0) {
+                result.splice(idx, 0, "auto:bi");
+            } else {
+                let afterStd = -1;
+                for (let i = result.length - 1; i >= 0; i--) {
+                    if (result[i] === "auto:standard" || result[i].endsWith(":standard")) {
+                        afterStd = i;
+                        break;
+                    }
+                }
+                result.splice(afterStd >= 0 ? afterStd + 1 : 0, 0, "auto:bi");
             }
-        });
-        return kept;
+        }
+        return result;
     };
 
-    const normalizedSaved = normalizeOrder(savedOrder);
-    const activeOrder = draftOrder ? normalizeOrder(draftOrder) : [...normalizedSaved];
-    const hiddenNodes = exitNodes.filter(
-        (n) => n.in_standard === false && !n.in_white_internet
-    );
-    return { itemsMap, activeOrder, normalizedSaved, hiddenNodes };
+    const savedList = savedOrders?.[profileKey];
+    const effectiveSaved = Array.isArray(savedList) && savedList.length
+        ? savedList
+        : (profileKey !== "combo" && Array.isArray(savedOrders?.combo) ? savedOrders.combo : []);
+    const normalizedSaved = normalizeOrder(effectiveSaved);
+    const draftList = draftOrders?.[profileKey];
+    const activeOrder = Array.isArray(draftList) ? normalizeOrder(draftList) : [...normalizedSaved];
+    const hiddenNodes = exitNodes.filter((n) => {
+        const stdVis = includeStd && n.in_standard !== false;
+        const biVis = includeBi && Boolean(n.in_white_internet);
+        return !stdVis && !biVis;
+    });
+    const hiddenAutoCards = [
+        ...(includeStd && (stdAuto.mode || "off") === "off" ? [stdAuto] : []),
+        ...(includeBi && (biAuto.mode || "off") === "off" ? [biAuto] : []),
+    ];
+    return { itemsMap, activeOrder, normalizedSaved, hiddenNodes, hiddenAutoCards };
 }
 
 function _moveNodeAtomically(container, node, referenceNode) {
@@ -396,27 +803,40 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
     }
 
     let current = (incyResult.value && incyResult.value.settings) || {};
-    let savedOrder = [];
+    const savedOrders = { combo: [], standard: [], bi: [] };
     if (orderResult.status === "fulfilled") {
-        savedOrder = Array.isArray(orderResult.value?.order) ? [...orderResult.value.order] : [];
+        const rawOrders = orderResult.value?.orders;
+        if (rawOrders && typeof rawOrders === "object") {
+            savedOrders.combo = Array.isArray(rawOrders.combo) ? [...rawOrders.combo] : [];
+            savedOrders.standard = Array.isArray(rawOrders.standard) ? [...rawOrders.standard] : [];
+            savedOrders.bi = Array.isArray(rawOrders.bi) ? [...rawOrders.bi] : [];
+        } else if (Array.isArray(orderResult.value?.order)) {
+            savedOrders.combo = [...orderResult.value.order];
+        }
     } else {
         const orderErr = orderResult.reason;
         if (orderErr && orderErr.code === "init_data_expired") return;
         showToast("Не удалось загрузить сохранённый порядок серверов", "error");
     }
-    let draftOrder = null;
+    const draftOrders = { combo: null, standard: null, bi: null };
+    const intervalValNum = Number(current.profile_update_interval || 6);
+    const intervalOptionsHtml = (() => {
+        const hasPreset = _UPDATE_INTERVAL_PRESETS.some((p) => p.value === intervalValNum);
+        const opts = _UPDATE_INTERVAL_PRESETS.map(
+            (p) => `<option value="${p.value}" ${p.value === intervalValNum ? "selected" : ""}>${escapeHtml(p.label)}</option>`
+        );
+        if (!hasPreset) {
+            opts.unshift(`<option value="${intervalValNum}" selected>${intervalValNum} ч (текущее)</option>`);
+        }
+        return opts.join("");
+    })();
 
     const getAllNodes = () => (state && Array.isArray(state.nodes) ? state.nodes : []);
 
     body.innerHTML = `
         <section class="card">
             <h2 class="card-title">Оформление подписки (INCY / Happ)</h2>
-            <div class="notice-box" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;">
-                <strong>Пример карточки в INCY / Happ:</strong>
-                <span><b>\u2726 Just1k</b> <span class="muted">(Profile-Title, автообновление 6 ч)</span></span>
-                <span><span class="mono">Стандарт: 6 дн. • ∞ • устр. 1/2</span><br><span class="mono" style="display:inline-block; padding-left:16px;">Белый интернет: 29 дн. • 0/50 ГБ • устр. 1/1</span> <span class="muted">(Announce)</span></span>
-                <span>Кнопки: <b>Поддержка</b> (Support-Url) • <b>Канал / Бот</b> (Announce-Url)</span>
-            </div>
+            <div class="notice-box" id="subCardNoticePreview" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;"></div>
             <form id="subSettingsForm" class="field" style="gap:12px;">
                 <div class="grid-2">
                     <div class="field">
@@ -424,18 +844,29 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
                         <input id="subProfileTitle" name="profile_title" class="input" maxlength="120" value="${escapeHtml(current.profile_title || "")}" placeholder="\u2726 Just1k">
                     </div>
                     <div class="field">
-                        <label for="subUpdateInterval">Автообновление (часы)</label>
-                        <input id="subUpdateInterval" name="profile_update_interval" class="input tabular" type="number" min="1" max="720" step="1" required value="${escapeHtml(String(current.profile_update_interval || 6))}">
+                        <label for="subUpdateInterval">Автообновление (INCY / Happ)</label>
+                        <select id="subUpdateInterval" name="profile_update_interval" class="input">${intervalOptionsHtml}</select>
+                        <div class="meta-text">Заголовок Profile-Update-Interval (целые часы в INCY / Happ).</div>
                     </div>
                 </div>
                 <label for="subShowDevices" class="checkbox-row">
                     <input id="subShowDevices" name="profile_show_devices" type="checkbox" ${current.profile_show_devices ? "checked" : ""}>
-                    <span>Показывать счётчик устройств в Announce (при пустом поле Announce)</span>
+                    <span>Показывать счётчик устройств в авто-статусе</span>
                 </label>
                 <div class="field">
-                    <label for="subAnnounce">Баннер / Анонс (Announce)</label>
-                    <textarea id="subAnnounce" name="announce" class="textarea" maxlength="300" style="min-height:64px;" placeholder="Оставьте пустым для авто-статуса в 2 строки (дни + ГБ)">${escapeHtml(current.announce || "")}</textarea>
-                    <div class="meta-text">Жёлтая плашка сверху. Пусто = авто-сводка по срокам и ГБ обоих тарифов.</div>
+                    <label for="subAnnounceMode">Баннер / Анонс (Announce)</label>
+                    <select id="subAnnounceMode" name="announce_mode" class="input">
+                        <option value="append" ${(current.announce_mode || "append") === "append" ? "selected" : ""}>Авто-статус (дни + ГБ) + дописать ваш текст</option>
+                        <option value="replace" ${current.announce_mode === "replace" ? "selected" : ""}>Только ваш текст (заменить авто-статус)</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <div class="row">
+                        <label id="subAnnounceTextLabel" for="subAnnounce">Дополнительный текст баннера</label>
+                        <span id="subAnnounceCounter" class="meta-text tabular">0 / 200</span>
+                    </div>
+                    <textarea id="subAnnounce" name="announce" class="textarea" maxlength="200" style="min-height:64px;" placeholder="Оставьте пустым — будет только авто-статус (дни + ГБ). Напишете текст — допишется снизу.">${escapeHtml(current.announce || "")}</textarea>
+                    <div id="subAnnounceHint" class="meta-text">Максимум 200 символов суммарно в Happ.</div>
                 </div>
                 <div class="field">
                     <label for="subAnnounceUrl">Ссылка анонса (Announce-Url)</label>
@@ -451,60 +882,31 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
                         <input id="subWebPageUrl" name="web_page_url" class="input" maxlength="500" value="${escapeHtml(current.web_page_url || "")}" placeholder="По умолчанию ссылка на бота">
                     </div>
                 </div>
-
-                <div class="grid-3">
-                    <div class="field">
-                        <label for="subCdnLabelMode">Подписи маршрутов</label>
-                        <select id="subCdnLabelMode" name="cdn_label_mode" class="input">
-                            <option value="name" ${(current.cdn_label_mode || "name") === "name" ? "selected" : ""}>В названии (name)</option>
-                            <option value="badge" ${current.cdn_label_mode === "badge" ? "selected" : ""}>В бейдже (badge)</option>
-                            <option value="none" ${current.cdn_label_mode === "none" ? "selected" : ""}>Скрыть (none)</option>
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="subCdnYandexLabel">Метка канала Y</label>
-                        <input id="subCdnYandexLabel" name="cdn_yandex_label" class="input" maxlength="32" value="${escapeHtml(current.cdn_yandex_label || "Yandex")}" placeholder="Yandex">
-                    </div>
-                    <div class="field">
-                        <label for="subCdnTurboflareLabel">Метка канала T</label>
-                        <input id="subCdnTurboflareLabel" name="cdn_turboflare_label" class="input" maxlength="32" value="${escapeHtml(current.cdn_turboflare_label || "Turboflare")}" placeholder="Turboflare">
-                    </div>
-                </div>
-
-                <hr style="border:none; border-top:1px solid var(--border-subtle); margin:4px 0;">
-                <div class="grid-2">
-                    <div class="field">
-                        <label for="subAutoMode">Карточка «Авто» (INCY / Happ)</label>
-                        <select id="subAutoMode" name="auto_mode" class="input">
-                            <option value="off" ${(current.auto_mode || "off") === "off" ? "selected" : ""}>Выключена (обычный список)</option>
-                            <option value="admins" ${current.auto_mode === "admins" ? "selected" : ""}>Только админам (тест)</option>
-                            <option value="all" ${current.auto_mode === "all" ? "selected" : ""}>Всем пользователям</option>
-                        </select>
-                        <div class="meta-text">Объединяет активные RU-хабы в одну кнопку «⚡ Авто» с приоритетом резервного узла.</div>
-                    </div>
-                    <div class="field">
-                        <label for="subAutoPingUrl">URL проверки «Авто» (generate_204)</label>
-                        <input id="subAutoPingUrl" name="auto_ping_url" class="input mono" maxlength="300" value="${escapeHtml(current.auto_ping_url || "https://www.gstatic.com/generate_204")}" placeholder="https://www.gstatic.com/generate_204">
-                        <div class="meta-text">Запрос идёт внутри туннеля каждые 45с (sampling: 1).</div>
-                    </div>
-                </div>
-
-                <button type="submit" class="btn btn-primary">Сохранить настройки</button>
+                <button type="submit" class="btn btn-primary">Сохранить оформление</button>
             </form>
         </section>
 
-        <section class="card" aria-labelledby="subOrderCardTitle">
+        <section id="subOrderCard" class="card" aria-labelledby="subOrderCardTitle">
             <div class="row">
                 <h2 id="subOrderCardTitle" class="card-title">Сервера в подписке</h2>
                 <span id="subOrderTotalChip" class="chip chip-muted tabular">0 поз.</span>
             </div>
-            <div class="meta-text">Тап по строке — настройка локации, ручка слева — перетаскивание или сдвиг</div>
-            <div class="sub-order-presets-row" role="group" aria-label="Быстрые шаблоны сортировки">
-                <span class="meta-text">Собрать:</span>
-                <button type="button" class="pill-btn" data-sub-preset="std_first">Стандарт, затем БИ</button>
-                <button type="button" class="pill-btn" data-sub-preset="bi_first">БИ, затем Стандарт</button>
-                <button type="button" class="pill-btn" data-sub-preset="by_country">По странам</button>
+            <div class="seg-tabs" role="tablist" aria-label="Для какого тарифа настраивается выдача">
+                <button type="button" role="tab" class="seg-tab-btn" data-sub-order-profile="combo" aria-selected="false">
+                    <span>Стандарт + БИ</span>
+                    <span class="seg-dirty-dot" data-sub-dirty-dot="combo" hidden></span>
+                </button>
+                <button type="button" role="tab" class="seg-tab-btn" data-sub-order-profile="standard" aria-selected="false">
+                    <span>Стандарт</span>
+                    <span class="seg-dirty-dot" data-sub-dirty-dot="standard" hidden></span>
+                </button>
+                <button type="button" role="tab" class="seg-tab-btn" data-sub-order-profile="bi" aria-selected="false">
+                    <span>БИ</span>
+                    <span class="seg-dirty-dot" data-sub-dirty-dot="bi" hidden></span>
+                </button>
             </div>
+            <div id="subOrderProfileHint" class="meta-text"></div>
+            <div id="subOrderPresetsRow" class="sub-order-presets-row" role="group" aria-label="Быстрые шаблоны сортировки"></div>
             <p id="subOrderLiveStatus" role="status" class="visually-hidden" aria-live="polite"></p>
             <div id="subOrderList" class="sub-order-list" role="list" aria-label="Порядок серверов в подписке"></div>
             <div id="subHiddenNodesBlock" class="sub-hidden-nodes-block" hidden></div>
@@ -515,6 +917,19 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
                     <button id="subOrderSaveBtn" type="button" class="btn btn-sm btn-primary">Сохранить порядок</button>
                 </div>
             </div>
+        </section>
+
+        <section class="card" aria-labelledby="subStubsCardTitle">
+            <div class="row">
+                <h2 id="subStubsCardTitle" class="card-title">Тексты заглушек</h2>
+                <button id="resetAllStubsBtn" type="button" class="btn-link-reset">↺ Сбросить все</button>
+            </div>
+            <div class="meta-text">Что видит пользователь в приложении, когда закончился трафик, срок подписки или лимит устройств.</div>
+            <div class="seg-tabs seg-tabs-2" role="tablist" aria-label="Группы заглушек">
+                <button type="button" role="tab" class="seg-tab-btn" data-sub-stub-group="full" aria-selected="false">Нет доступа (экран)</button>
+                <button type="button" role="tab" class="seg-tab-btn" data-sub-stub-group="inline" aria-selected="false">Второй тариф в списке</button>
+            </div>
+            <div id="subStubsList" class="stub-list"></div>
         </section>
     `;
 
@@ -529,6 +944,59 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
     const resetOrderBtn = body.querySelector("#subOrderResetBtn");
     const totalChipEl = body.querySelector("#subOrderTotalChip");
     const liveStatusEl = body.querySelector("#subOrderLiveStatus");
+    const profileHintEl = body.querySelector("#subOrderProfileHint");
+    const presetsRowEl = body.querySelector("#subOrderPresetsRow");
+    const stubsListEl = body.querySelector("#subStubsList");
+    const resetAllStubsBtn = body.querySelector("#resetAllStubsBtn");
+
+    const noticeEl = body.querySelector("#subCardNoticePreview");
+    const announceModeEl = body.querySelector("#subAnnounceMode");
+    const announceTextareaEl = body.querySelector("#subAnnounce");
+    const announceLabelEl = body.querySelector("#subAnnounceTextLabel");
+    const announceCounterEl = body.querySelector("#subAnnounceCounter");
+    const announceHintEl = body.querySelector("#subAnnounceHint");
+
+    const renderNoticePreview = () => {
+        const title = String(body.querySelector("#subProfileTitle")?.value || "\u2726 Just1k").trim() || "\u2726 Just1k";
+        const interval = Number(body.querySelector("#subUpdateInterval")?.value ?? 6);
+        const showDev = Boolean(body.querySelector("#subShowDevices")?.checked);
+        const annMode = String(announceModeEl?.value || "append");
+        const customAnnounce = String(announceTextareaEl?.value || "").trim();
+
+        if (annMode === "replace") {
+            announceLabelEl.textContent = "Текст баннера (вместо авто-статуса)";
+            announceTextareaEl.placeholder = "Заменит авто-статус полностью. Пусто = останется авто-статус.";
+        } else {
+            announceLabelEl.textContent = "Дополнительный текст баннера";
+            announceTextareaEl.placeholder = "Оставьте пустым — будет только авто-статус (дни + ГБ). Напишете текст — допишется снизу.";
+        }
+
+        const composed = _composeAnnouncePreviewText({
+            mode: annMode,
+            customText: customAnnounce,
+            showDev,
+        });
+        announceCounterEl.textContent = `${composed.length} / 200`;
+        announceCounterEl.style.color = composed.length >= 200 ? "var(--accent-amber)" : "";
+        if (annMode === "append" && customAnnounce && composed.length >= 200) {
+            announceHintEl.textContent = "В сумме с авто-статусом достигнут лимит Happ (200 симв.) — хвост обрежется.";
+            announceHintEl.style.color = "var(--accent-amber)";
+        } else {
+            announceHintEl.textContent = "Максимум 200 символов суммарно в Happ.";
+            announceHintEl.style.color = "";
+        }
+
+        const annHtml = escapeHtml(composed).replaceAll("\n", "<br>");
+        noticeEl.innerHTML = `
+            <strong>Пример карточки в INCY / Happ:</strong>
+            <span><b>${escapeHtml(title)}</b> <span class="muted">(Profile-Title, автообновление ${escapeHtml(String(interval))} ч)</span></span>
+            <span><span class="mono">${annHtml}</span> <span class="muted">(Announce)</span></span>
+            <span>Кнопки: <b>Поддержка</b> (Support-Url) • <b>Канал / Бот</b> (Announce-Url)</span>
+        `;
+    };
+    body.querySelector("#subSettingsForm")?.addEventListener("input", renderNoticePreview);
+    body.querySelector("#subSettingsForm")?.addEventListener("change", renderNoticePreview);
+    renderNoticePreview();
 
     const moveMenuEl = document.createElement("div");
     moveMenuEl.id = "subOrderMoveMenu";
@@ -569,9 +1037,12 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             if (posEl) posEl.textContent = String(idx + 1);
         });
         const dirty = isOrderDirty();
-        draftOrder = dirty ? getCurrentKeys() : null;
+        draftOrders[currentOrderProfile] = dirty ? getCurrentKeys() : null;
         saveBarEl.hidden = !dirty;
         totalChipEl.textContent = `${rows.length} поз.`;
+        body.querySelectorAll("[data-sub-dirty-dot]").forEach((dot) => {
+            dot.hidden = !Array.isArray(draftOrders[dot.dataset.subDirtyDot]);
+        });
         body.querySelectorAll("[data-sub-preset]").forEach((btn) => {
             btn.disabled = rows.length < 2;
         });
@@ -808,7 +1279,7 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
 
     const buildOrderRow = (item) => {
         const row = document.createElement("div");
-        row.className = `sub-order-item${item.node.is_active ? "" : " is-disabled-node"}`;
+        row.className = `sub-order-item${item.isActive ? "" : " is-disabled-node"}`;
         row.setAttribute("role", "listitem");
         row.dataset.key = item.key;
 
@@ -819,27 +1290,41 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         handleBtn.setAttribute("aria-pressed", "false");
         handleBtn.innerHTML = _DRAG_ICON;
 
+        const iconHtml = item.isAuto
+            ? `<span class="auto-bolt-badge" aria-hidden="true">${_BOLT_ICON}</span>`
+            : renderFlagHtml(item.flag, 18);
+        const displayTitle = item.isAuto ? item.title.replace(/^⚡\s*/, "") : item.title;
+        const metaChips = item.isAuto
+            ? `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span><span class="chip ${item.mode === "all" ? "chip-ok" : "chip-warn"}">${item.mode === "all" ? "Всем" : "Админам"}</span>`
+            : `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span>${!item.isActive ? `<span class="chip chip-warn">Выкл</span>` : ""}`;
+
         const editBtn = document.createElement("button");
         editBtn.type = "button";
         editBtn.className = "sub-order-edit-btn";
-        editBtn.setAttribute("aria-label", `Настроить локацию ${item.title}`);
+        editBtn.setAttribute("aria-label", `Настроить ${item.title}`);
         editBtn.innerHTML = `
             <span class="sub-order-main-col">
                 <span class="sub-order-title-group">
                     <span class="sub-order-pos">1</span>
-                    ${renderFlagHtml(item.flag, 18)}
-                    <span class="sub-order-title">${escapeHtml(item.title)}</span>
+                    ${iconHtml}
+                    <span class="sub-order-title">${escapeHtml(displayTitle)}</span>
                 </span>
                 <span class="sub-order-meta">
-                    <span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span>
-                    ${!item.node.is_active ? `<span class="chip chip-warn">Выкл</span>` : ""}
+                    ${metaChips}
                     ${item.badge ? `<span class="sub-order-badge-note" title="${escapeHtml(item.badge)}">${escapeHtml(item.badge)}</span>` : ""}
                 </span>
                 <span class="sub-order-kbd-hint" aria-hidden="true">Space — захватить · ↑↓ — сдвиг · Esc — отмена</span>
             </span>
             <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
         `;
-        editBtn.addEventListener("click", () => openLocationSubModal(item.node, handleLocationSaved));
+        editBtn.addEventListener("click", () => {
+            if (item.isAuto) {
+                _openAutoCardModal(item.autoCfg, current, getAllNodes(), renderOrderSection);
+            } else {
+                const focusRoute = item.contour === "standard" ? "standard" : item.cdn;
+                openLocationSubModal(item.node, handleLocationSaved, { focusRoute });
+            }
+        });
 
         handleBtn.addEventListener("pointerdown", (e) => {
             if (e.button !== 0 || activeDrag) return;
@@ -937,17 +1422,47 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
     const renderOrderSection = () => {
         if (!orderListEl.isConnected) return;
         closeMoveMenu();
-        const { itemsMap, activeOrder, normalizedSaved, hiddenNodes } = _buildSubscriptionRouteItems(
+        const prof = currentOrderProfile || "combo";
+        body.querySelectorAll("[data-sub-order-profile]").forEach((btn) => {
+            const active = btn.dataset.subOrderProfile === prof;
+            btn.classList.toggle("active", active);
+            btn.setAttribute("aria-selected", String(active));
+        });
+        if (profileHintEl) {
+            profileHintEl.textContent = _PROFILE_HINTS[prof] || "";
+        }
+        if (presetsRowEl) {
+            const presetButtons = prof === "combo"
+                ? [
+                    ["std_first", "Стандарт, затем БИ"],
+                    ["bi_first", "БИ, затем Стандарт"],
+                    ["by_country", "По странам"],
+                ]
+                : prof === "standard"
+                    ? [
+                        ["auto_top", "Авто наверх"],
+                        ["by_country", "По странам"],
+                    ]
+                    : [
+                        ["yandex_first", "Сначала Yandex"],
+                        ["auto_top", "Авто наверх"],
+                        ["by_country", "По странам"],
+                    ];
+            presetsRowEl.innerHTML = `<span class="meta-text">Собрать:</span>${presetButtons.map(([id, label]) => `<button type="button" class="pill-btn" data-sub-preset="${id}">${escapeHtml(label)}</button>`).join("")}`;
+        }
+
+        const { itemsMap, activeOrder, normalizedSaved, hiddenNodes, hiddenAutoCards } = _buildSubscriptionRouteItems(
             getAllNodes(),
-            savedOrder,
-            draftOrder,
-            current
+            savedOrders,
+            draftOrders,
+            current,
+            prof
         );
         currentItemsMap = itemsMap;
         baselineOrder = normalizedSaved;
         orderListEl.innerHTML = "";
         if (!activeOrder.length) {
-            orderListEl.innerHTML = `<div class="muted" style="text-align:center; padding:16px;">Нет маршрутов для подписки. Включите Стандарт или БИ в настройках локации (или добавьте exit-ноду во вкладке «Ноды»).</div>`;
+            orderListEl.innerHTML = `<div class="muted" style="text-align:center; padding:16px;">Нет маршрутов для этого тарифа. Включите Стандарт, БИ или карточку «Авто».</div>`;
         } else {
             activeOrder.forEach((key) => {
                 const item = itemsMap.get(key);
@@ -955,9 +1470,25 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             });
         }
 
-        if (hiddenNodes.length) {
+        if (hiddenAutoCards.length || hiddenNodes.length) {
             hiddenNodesEl.hidden = false;
-            hiddenNodesEl.innerHTML = `<div class="meta-text">Отключены в обоих тарифах</div>`;
+            hiddenNodesEl.innerHTML = `<div class="meta-text">Скрыты для «${escapeHtml(_PROFILE_LABELS[prof] || prof)}» (тап — настроить)</div>`;
+            hiddenAutoCards.forEach((cfg) => {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "sub-hidden-node-row";
+                const autoTitle = cfg.title || cfg.default_title || (cfg.contour === "standard" ? "⚡ Авто · Стандарт" : "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ");
+                btn.innerHTML = `
+                    <span style="display:flex; align-items:center; gap:8px; min-width:0;">
+                        <span class="auto-bolt-badge" aria-hidden="true">${_BOLT_ICON}</span>
+                        <span style="font-weight:600; color:var(--text-primary);">${escapeHtml(autoTitle)}</span>
+                        <span class="chip chip-muted" style="padding:2px 8px; font-size:11px;">Авто · Выкл</span>
+                    </span>
+                    <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
+                `;
+                btn.addEventListener("click", () => _openAutoCardModal(cfg, current, getAllNodes(), renderOrderSection));
+                hiddenNodesEl.appendChild(btn);
+            });
             hiddenNodes.forEach((node) => {
                 const btn = document.createElement("button");
                 btn.type = "button";
@@ -1014,38 +1545,78 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         syncPositionsAndControls();
     };
 
-    body.querySelectorAll("[data-sub-preset]").forEach((btn) => {
+    body.querySelectorAll("[data-sub-order-profile]").forEach((btn) => {
         btn.addEventListener("click", () => {
-            const cur = getCurrentKeys().map((k) => currentItemsMap.get(k)).filter(Boolean);
-            const preset = btn.dataset.subPreset;
-            const rankByPreset = (item) => {
-                if (preset === "std_first") {
-                    return item.contour === "standard" ? 0 : item.cdn === "cdn_yandex" ? 1 : 2;
-                }
-                if (preset === "bi_first") {
-                    return item.cdn === "cdn_yandex" ? 0 : item.cdn === "cdn_turboflare" ? 1 : 2;
-                }
-                return item.contour === "standard" ? 0 : item.cdn === "cdn_yandex" ? 1 : 2;
-            };
-            const sorted = [...cur].sort((a, b) => {
-                if (preset === "by_country") {
-                    return Number(a.node.id) - Number(b.node.id) || rankByPreset(a) - rankByPreset(b);
-                }
-                return rankByPreset(a) - rankByPreset(b) || Number(a.node.id) - Number(b.node.id);
-            });
-            applySortedOrder(sorted.map((x) => x.key));
+            const nextProfile = btn.dataset.subOrderProfile;
+            if (!nextProfile || nextProfile === currentOrderProfile) return;
+            currentOrderProfile = nextProfile;
+            renderOrderSection();
+        });
+    });
+
+    presetsRowEl?.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-sub-preset]");
+        if (!btn || btn.disabled) return;
+        const curKeys = getCurrentKeys();
+        const cur = curKeys.map((k) => currentItemsMap.get(k)).filter(Boolean);
+        const preset = btn.dataset.subPreset;
+        const rankByPreset = (item) => {
+            if (preset === "std_first") {
+                return item.isAuto
+                    ? (item.contour === "standard" ? 0 : 2)
+                    : (item.contour === "standard" ? 1 : item.cdn === "cdn_yandex" ? 3 : 4);
+            }
+            if (preset === "bi_first") {
+                return item.isAuto
+                    ? (item.contour === "bi" ? 0 : 3)
+                    : (item.cdn === "cdn_yandex" ? 1 : item.cdn === "cdn_turboflare" ? 2 : 4);
+            }
+            if (preset === "yandex_first") {
+                return item.isAuto ? 0 : (item.cdn === "cdn_yandex" ? 1 : 2);
+            }
+            if (preset === "auto_top") {
+                return item.isAuto ? 0 : 1;
+            }
+            return item.isAuto
+                ? (item.contour === "standard" ? 0 : 1)
+                : (item.contour === "standard" ? 2 : item.cdn === "cdn_yandex" ? 3 : 4);
+        };
+        const sorted = [...cur].sort((a, b) => {
+            if (preset === "by_country") {
+                if (a.isAuto !== b.isAuto) return a.isAuto ? -1 : 1;
+                if (a.isAuto && b.isAuto) return rankByPreset(a) - rankByPreset(b);
+                return Number(a.node?.id || 0) - Number(b.node?.id || 0) || rankByPreset(a) - rankByPreset(b);
+            }
+            return rankByPreset(a) - rankByPreset(b) || Number(a.node?.id || 0) - Number(b.node?.id || 0);
+        });
+        const nextKeys = sorted.map((x) => x.key);
+        const unchanged = nextKeys.length === curKeys.length && nextKeys.every((k, i) => k === curKeys[i]);
+        if (unchanged) {
+            showToast("Список уже отсортирован по этому шаблону");
+            return;
+        }
+        showConfirmModal({
+            title: `Собрать список: «${btn.textContent.trim()}»?`,
+            message: `Текущий порядок на вкладке «${_PROFILE_LABELS[currentOrderProfile]}» будет перестроен (изменения применятся после нажатия «Сохранить порядок»).`,
+            confirmText: "Применить шаблон",
+            cancelText: "Отмена",
+            onConfirm: () => {
+                applySortedOrder(nextKeys);
+                showToast(`Применён шаблон «${btn.textContent.trim()}»`);
+            },
         });
     });
 
     saveOrderBtn.addEventListener("click", async () => {
         const orderToSave = getCurrentKeys();
+        const targetProfile = currentOrderProfile || "combo";
         await withButtonLoading(saveOrderBtn, "Сохранение...", async () => {
             try {
-                const res = await api.updateSubscriptionOrder(orderToSave);
-                savedOrder = Array.isArray(res?.order) ? [...res.order] : [...orderToSave];
-                draftOrder = null;
+                const res = await api.updateSubscriptionOrder(orderToSave, targetProfile);
+                savedOrders[targetProfile] = Array.isArray(res?.order) ? [...res.order] : [...orderToSave];
+                draftOrders[targetProfile] = null;
                 renderOrderSection();
-                showToast("Порядок серверов сохранён");
+                showToast(`Порядок для «${_PROFILE_LABELS[targetProfile]}» сохранён`);
             } catch (err) {
                 showToast((err && err.message) || "Ошибка сохранения порядка", "error");
             }
@@ -1053,12 +1624,114 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
     });
 
     resetOrderBtn.addEventListener("click", () => {
-        draftOrder = null;
-        applySortedOrder(baselineOrder);
-        showToast("Изменения порядка сброшены");
+        showConfirmModal({
+            title: "Сбросить несохранённый порядок?",
+            message: `Перестановки на вкладке «${_PROFILE_LABELS[currentOrderProfile]}» вернутся к последнему сохранённому варианту.`,
+            confirmText: "Сбросить",
+            cancelText: "Отмена",
+            isDestructive: true,
+            onConfirm: () => {
+                draftOrders[currentOrderProfile] = null;
+                applySortedOrder(baselineOrder);
+                showToast("Изменения порядка сброшены");
+            },
+        });
+    });
+
+    function renderStubsSection() {
+        const activeGroup = currentStubGroup || "full";
+        body.querySelectorAll("[data-sub-stub-group]").forEach((btn) => {
+            const active = btn.dataset.subStubGroup === activeGroup;
+            btn.classList.toggle("active", active);
+            btn.setAttribute("aria-selected", String(active));
+        });
+        const allStubs = Array.isArray(current.stubs) ? current.stubs : [];
+        const anyModified = allStubs.some(
+            (s) =>
+                s.title !== s.default_title ||
+                (s.desc || "") !== (s.default_desc || "") ||
+                (s.announce ?? null) !== (s.default_announce ?? null)
+        );
+        if (resetAllStubsBtn) resetAllStubsBtn.disabled = !anyModified;
+
+        const items = allStubs.filter((s) => s.group === activeGroup);
+        stubsListEl.innerHTML = "";
+        items.forEach((stub) => {
+            const isModified =
+                stub.title !== stub.default_title ||
+                (stub.desc || "") !== (stub.default_desc || "") ||
+                (stub.announce ?? null) !== (stub.default_announce ?? null);
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "stub-row";
+            const subLine =
+                stub.default_announce != null
+                    ? `${_formatStubPreviewText(stub.title)} · ${_formatStubPreviewText(stub.announce)}`
+                    : `${_formatStubPreviewText(stub.title)} (${_formatStubPreviewText(stub.desc)})`;
+            btn.innerHTML = `
+                <span class="stub-row-main">
+                    <span class="stub-row-title">
+                        <span>${escapeHtml(stub.label)}</span>
+                        ${isModified ? `<span class="chip chip-ok" style="padding:1px 6px; font-size:10px;">Изменено</span>` : ""}
+                    </span>
+                    <span class="stub-row-sub">${escapeHtml(subLine)}</span>
+                </span>
+                <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
+            `;
+            btn.addEventListener("click", () => _openStubModal(stub, current, renderStubsSection));
+            stubsListEl.appendChild(btn);
+        });
+    }
+
+    body.querySelectorAll("[data-sub-stub-group]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            currentStubGroup = btn.dataset.subStubGroup;
+            renderStubsSection();
+        });
+    });
+
+    resetAllStubsBtn?.addEventListener("click", () => {
+        const allStubs = Array.isArray(current.stubs) ? current.stubs : [];
+        if (!allStubs.length) return;
+        showConfirmModal({
+            title: "Сбросить все тексты заглушек?",
+            message: "Все отредактированные названия и баннеры заглушек вернутся к исходным текстам по умолчанию.",
+            confirmText: "Сбросить все",
+            cancelText: "Отмена",
+            isDestructive: true,
+            onConfirm: async () => {
+                const resetPayload = {};
+                allStubs.forEach((s) => {
+                    const entry = { title: s.default_title, desc: s.default_desc };
+                    if (s.default_announce != null) entry.announce = s.default_announce;
+                    resetPayload[s.key] = entry;
+                });
+                try {
+                    const res = await api.updateIncySettings({ stub_texts: resetPayload });
+                    if (res && res.settings) Object.assign(current, res.settings);
+                    renderStubsSection();
+                    showToast("Все заглушки сброшены до дефолта");
+                } catch (err) {
+                    showToast(err.message || "Не удалось сбросить заглушки", "error");
+                }
+            },
+        });
     });
 
     renderOrderSection();
+    renderStubsSection();
+
+    if (state && state.pendingSubscriptionNodeId != null) {
+        const targetId = state.pendingSubscriptionNodeId;
+        state.pendingSubscriptionNodeId = null;
+        const targetNode = getAllNodes().find((n) => Number(n.id) === Number(targetId));
+        if (targetNode) {
+            requestAnimationFrame(() => {
+                body.querySelector("#subOrderCard")?.scrollIntoView({ behavior: "auto", block: "start" });
+                openLocationSubModal(targetNode, handleLocationSaved);
+            });
+        }
+    }
 
     const form = body.querySelector("#subSettingsForm");
     form.addEventListener("submit", async (e) => {
@@ -1067,13 +1740,13 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         const intervalInput = form.querySelector("#subUpdateInterval");
         const rawInterval = String(fd.get("profile_update_interval") ?? "").trim();
         if (!/^\d+$/.test(rawInterval)) {
-            showToast("Интервал автообновления должен быть целым числом от 1 до 720 часов", "error");
+            showToast("Интервал автообновления должен быть целым числом от 1 до 24 часов", "error");
             intervalInput?.focus();
             return;
         }
         const intervalVal = Number(rawInterval);
-        if (!Number.isInteger(intervalVal) || intervalVal < 1 || intervalVal > 720) {
-            showToast("Интервал автообновления должен быть от 1 до 720 часов", "error");
+        if (!Number.isInteger(intervalVal) || intervalVal < 1 || intervalVal > 24) {
+            showToast("Интервал автообновления должен быть от 1 до 24 часов", "error");
             intervalInput?.focus();
             return;
         }
@@ -1081,23 +1754,24 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             profile_title: String(fd.get("profile_title") || "").trim(),
             profile_update_interval: intervalVal,
             profile_show_devices: Boolean(fd.get("profile_show_devices")),
+            announce_mode: String(fd.get("announce_mode") || "append"),
             announce: String(fd.get("announce") || "").trim(),
             announce_url: String(fd.get("announce_url") || "").trim(),
             support_url: String(fd.get("support_url") || "").trim(),
             web_page_url: String(fd.get("web_page_url") || "").trim(),
-            cdn_label_mode: String(fd.get("cdn_label_mode") || "name"),
-            cdn_yandex_label: String(fd.get("cdn_yandex_label") || "").trim(),
-            cdn_turboflare_label: String(fd.get("cdn_turboflare_label") || "").trim(),
-            auto_mode: String(fd.get("auto_mode") || "off"),
-            auto_ping_url: String(fd.get("auto_ping_url") || "").trim(),
         };
         const btn = form.querySelector("button[type='submit']");
         await withButtonLoading(btn, "Сохранение...", async () => {
             try {
                 const res = await api.updateIncySettings(payload);
-                current = (res && res.settings) || { ...current, ...payload };
+                if (res && res.settings) {
+                    Object.assign(current, res.settings);
+                } else {
+                    Object.assign(current, payload);
+                }
+                renderNoticePreview();
                 renderOrderSection();
-                showToast("Настройки подписки сохранены");
+                showToast("Настройки оформления сохранены");
             } catch (err) {
                 showToast(err.message || "Ошибка сохранения", "error");
             }

@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+from typing import Any
 import urllib.parse
 import uuid
 
@@ -63,7 +64,7 @@ class VlessSubscriptionService:
     _ACTIVE_SERVER_SYNCS: set[int] = set()
     SUBSCRIPTION_ORDER_SETTING_KEY = "subscription_server_order"
     _SUBSCRIPTION_ROUTE_KEY_RE = re.compile(
-        r"^exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare)$"
+        r"^(?:auto:(?:standard|bi)|exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare))$"
     )
 
     @classmethod
@@ -95,25 +96,73 @@ class VlessSubscriptionService:
         return json.dumps(cls.parse_subscription_server_order(keys), separators=(",", ":"))
 
     @staticmethod
+    def sort_subscription_entries(
+        entries: list[tuple[str | None, Any]],
+        custom_order: list[str] | None,
+        *,
+        fallback_first_keys: set[str] | None = None,
+    ) -> list[Any]:
+        """Sort keyed feed items preserving custom order and placing unranked Auto cards above their contour."""
+        if not custom_order:
+            return [payload for _, payload in entries]
+        rank_map = {key: idx for idx, key in enumerate(custom_order)}
+        first_keys = fallback_first_keys or set()
+
+        ranked: list[tuple[str | None, Any]] = []
+        unranked_auto: list[tuple[str | None, Any]] = []
+        unranked_rest: list[tuple[str | None, Any]] = []
+        unkeyed: list[tuple[str | None, Any]] = []
+
+        for item in entries:
+            route_key, _ = item
+            if route_key is None:
+                unkeyed.append(item)
+            elif route_key in rank_map:
+                ranked.append(item)
+            elif route_key in first_keys:
+                unranked_auto.append(item)
+            else:
+                unranked_rest.append(item)
+
+        ranked.sort(key=lambda item: rank_map[item[0]])  # type: ignore[index]
+        ordered: list[tuple[str | None, Any]] = [*ranked, *unranked_rest]
+
+        for auto_key, auto_payload in unranked_auto:
+            if auto_key == "auto:standard":
+                ins = next(
+                    (i for i, (k, _) in enumerate(ordered) if k and k.endswith(":standard")),
+                    0,
+                )
+            elif auto_key == "auto:bi":
+                ins = next(
+                    (
+                        i
+                        for i, (k, _) in enumerate(ordered)
+                        if k and (k.endswith(":cdn_yandex") or k.endswith(":cdn_turboflare"))
+                    ),
+                    None,
+                )
+                if ins is None:
+                    std_positions = [
+                        i
+                        for i, (k, _) in enumerate(ordered)
+                        if k == "auto:standard" or (k and k.endswith(":standard"))
+                    ]
+                    ins = (std_positions[-1] + 1) if std_positions else 0
+            else:
+                ins = 0
+            ordered.insert(ins, (auto_key, auto_payload))
+
+        return [payload for _, payload in [*ordered, *unkeyed]]
+
+    @classmethod
     def sort_subscription_link_entries(
+        cls,
         entries: list[tuple[str | None, str]],
         custom_order: list[str] | None,
     ) -> list[str]:
         """Sort keyed feed link entries according to custom_order while preserving fallback positions."""
-        if not custom_order:
-            return [link for _, link in entries]
-        rank_map = {key: idx for idx, key in enumerate(custom_order)}
-
-        def _sort_key(item: tuple[str | None, str]) -> tuple[int, int]:
-            route_key, _ = item
-            if route_key is None:
-                return (2, 0)
-            rank = rank_map.get(route_key)
-            if rank is not None:
-                return (0, rank)
-            return (1, 0)
-
-        return [link for _, link in sorted(entries, key=_sort_key)]
+        return cls.sort_subscription_entries(entries, custom_order)
 
     @staticmethod
     def _build_vless_fragment(
