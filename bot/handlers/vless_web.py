@@ -30,7 +30,13 @@ from database.repositories import (
 )
 from database.repositories.system_settings_repo import get_system_setting
 from services.subscription import SubscriptionService
+from services.subscription_auto_builder import (
+    build_bi_auto_card,
+    build_standard_auto_card,
+    build_subscription_json_array,
+)
 from services.vless_subscription_service import VlessSubscriptionService
+from utils.admin import is_admin
 from utils.client_parser import extract_device_metadata, parse_client_from_user_agent
 from utils.datetime_helpers import is_permanent_subscription, now_utc
 from utils.formatters import format_plural
@@ -192,10 +198,26 @@ async def _load_subscription_ui_settings(session) -> dict[str, object]:
     if not (interval_val.isdigit() and 1 <= int(interval_val) <= 720):
         interval_val = default_interval
 
+    auto_mode_raw = str(
+        await get_system_setting(session, "sub_auto_mode", constants.DEFAULT_SUB_AUTO_MODE)
+        or ""
+    ).strip().lower()
+    auto_mode = (
+        auto_mode_raw
+        if auto_mode_raw in constants.VALID_SUB_AUTO_MODES
+        else constants.DEFAULT_SUB_AUTO_MODE
+    )
+    auto_ping_url = str(
+        await get_system_setting(session, "sub_auto_ping_url", constants.DEFAULT_AUTO_PING_URL)
+        or constants.DEFAULT_AUTO_PING_URL
+    ).strip()
+
     return {
         "profile_update_interval": interval_val,
         "support_url": str(await get_system_setting(session, "vless_support_url", "") or "").strip(),
         "web_page_url": str(await get_system_setting(session, "vless_web_page_url", "") or "").strip(),
+        "auto_mode": auto_mode,
+        "auto_ping_url": auto_ping_url,
     }
 
 
@@ -859,9 +881,14 @@ async def serve_unified_subscription_feed(
             current_dev_info is not None and int(current_dev_info.get("bi_priority") or 0) < 0
         )
 
+        is_admin_user = is_admin(user.telegram_id)
+        client_type = "happ" if is_happ else "incy"
+
         # 4. Generate links for active options (with independent per-option stubs)
-        all_links: list[str] = []
+        stub_links: list[str] = []
+        route_entries: list[tuple[str | None, str]] = []
         std_servers: list[Server] = []
+        ready_hubs: list[Server] = []
         exit_nodes: list[Server] = []
         current_dev = await user_devices_repo.get_user_device_by_hwid(session, user.id, raw_hwid)
         device_client_uuid = getattr(current_dev, "device_uuid", None) if current_dev else None
@@ -872,13 +899,15 @@ async def serve_unified_subscription_feed(
         if std_active and vless_sub is not None:
             if is_std_assigned:
                 std_servers = await VlessSubscriptionService.get_eligible_vless_servers(session)
-                std_links = VlessSubscriptionService.generate_vless_links(
+                std_entries = VlessSubscriptionService.generate_vless_link_entries(
                     vless_sub,
                     std_servers,
                     exit_nodes=exit_nodes,
                     client_uuid=device_client_uuid,
+                    include_test_nodes=is_admin_user,
+                    client_type=client_type,
                 )
-                all_links.extend(std_links)
+                route_entries.extend(std_entries)
 
                 if is_new_device:
                     vless_sub.version = (vless_sub.version or 1) + 1
@@ -896,14 +925,14 @@ async def serve_unified_subscription_feed(
                 if needs_sync:
                     VlessSubscriptionService.ensure_synced_background(user.id, session=session)
             elif not (wi_active and is_bi_assigned):
-                all_links.append(
+                stub_links.append(
                     _make_inline_stub(
                         texts.FEED_STUB_STD_DEVICE_LIMIT.format(limit=std_limit),
                         "Управление в кабинете",
                     )
                 )
         elif vless_sub and getattr(vless_sub, "expires_at", None) is not None and wi_active:
-            all_links.append(_make_inline_stub(texts.FEED_STUB_STD_EXPIRED, "Управление в кабинете"))
+            stub_links.append(_make_inline_stub(texts.FEED_STUB_STD_EXPIRED, "Управление в кабинете"))
 
         if wi_active and wi_sub is not None:
             if is_bi_assigned:
@@ -913,6 +942,9 @@ async def serve_unified_subscription_feed(
                 ready_hubs = []
                 for hub in wi_hubs:
                     if constants.WHITE_INTERNET_CAPABILITY not in (hub.capabilities or []):
+                        continue
+                    hub_extra = hub.extra_data if isinstance(hub.extra_data, dict) else {}
+                    if hub_extra.get("test_only") and not is_admin_user:
                         continue
                     sync_entry = (
                         wi_sub.node_sync_state.get(str(hub.id))
@@ -950,7 +982,7 @@ async def serve_unified_subscription_feed(
                     cdn_turboflare_label = str(await get_system_setting(session, "bi_cdn_turboflare_label", "Turboflare") or "Turboflare")
                     seen_bi_fragments: set[str] = set()
                     for wi_server in ready_hubs:
-                        wi_links = VlessSubscriptionService.generate_bi_xhttp_links(
+                        bi_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
                             wi_sub,
                             wi_server,
                             exit_nodes=exit_nodes,
@@ -958,14 +990,15 @@ async def serve_unified_subscription_feed(
                             cdn_yandex_label=cdn_yandex_label,
                             cdn_turboflare_label=cdn_turboflare_label,
                             client_uuid=device_client_uuid,
+                            client_type=client_type,
                         )
-                        for lk in wi_links:
+                        for route_key, lk in bi_entries:
                             frag = lk.split("#", 1)[-1] if "#" in lk else lk
                             if frag not in seen_bi_fragments:
                                 seen_bi_fragments.add(frag)
-                                all_links.append(lk)
+                                route_entries.append((route_key, lk))
                 else:
-                    all_links.append(_make_inline_stub(texts.FEED_STUB_WI_PENDING, "Нажмите ⟳ через 1 минуту"))
+                    stub_links.append(_make_inline_stub(texts.FEED_STUB_WI_PENDING, "Нажмите ⟳ через 1 минуту"))
                 sync_state = wi_sub.node_sync_state if isinstance(wi_sub.node_sync_state, dict) else {}
                 unsynced_hubs = []
                 for h in wi_hubs:
@@ -1041,7 +1074,7 @@ async def serve_unified_subscription_feed(
                                 ),
                             )
             elif not (is_bi_explicitly_disabled and std_active and is_std_assigned):
-                all_links.append(
+                stub_links.append(
                     _make_inline_stub(
                         texts.FEED_STUB_WI_DEVICE_LIMIT.format(limit=wi_limit),
                         "Управление в кабинете",
@@ -1049,13 +1082,24 @@ async def serve_unified_subscription_feed(
                 )
         elif wi_sub is not None and std_active:
             if wi_is_pending:
-                all_links.append(_make_inline_stub(texts.FEED_STUB_WI_PENDING, "Нажмите ⟳ через 1 минуту"))
+                stub_links.append(_make_inline_stub(texts.FEED_STUB_WI_PENDING, "Нажмите ⟳ через 1 минуту"))
             elif wi_is_exhausted and not wi_is_expired:
-                all_links.append(_make_inline_stub(texts.FEED_STUB_WI_EXHAUSTED, "Докупите ГБ в кабинете"))
+                stub_links.append(_make_inline_stub(texts.FEED_STUB_WI_EXHAUSTED, "Докупите ГБ в кабинете"))
             elif wi_is_disabled:
-                all_links.append(_make_inline_stub(texts.FEED_STUB_WI_DISABLED, "Поддержка в кабинете"))
+                stub_links.append(_make_inline_stub(texts.FEED_STUB_WI_DISABLED, "Поддержка в кабинете"))
             else:
-                all_links.append(_make_inline_stub(texts.FEED_STUB_WI_EXPIRED, "Продлите в кабинете"))
+                stub_links.append(_make_inline_stub(texts.FEED_STUB_WI_EXPIRED, "Продлите в кабинете"))
+
+        raw_custom_order = await get_system_setting(
+            session,
+            VlessSubscriptionService.SUBSCRIPTION_ORDER_SETTING_KEY,
+            None,
+        )
+        custom_order = VlessSubscriptionService.parse_subscription_server_order(raw_custom_order)
+        all_links = [
+            *stub_links,
+            *VlessSubscriptionService.sort_subscription_link_entries(route_entries, custom_order),
+        ]
 
         no_servers_mode = False
         if not all_links:
@@ -1068,8 +1112,50 @@ async def serve_unified_subscription_feed(
             placeholder_desc = "Нажмите ⟳ через 1 минуту" if (wi_active and not std_active) else "Идут работы, нажмите ⟳ позже"
             all_links.append(_make_inline_stub(placeholder_label, placeholder_desc))
 
-        payload = "\n".join(all_links)
-        b64_payload = base64.b64encode(payload.encode("utf-8")).decode("utf-8")
+        auto_mode = str(ui_settings.get("auto_mode") or constants.DEFAULT_SUB_AUTO_MODE)
+        auto_enabled_for_user = (
+            auto_mode == "all" or (auto_mode == "admins" and is_admin_user)
+        )
+        auto_cards: list[dict] = []
+        if auto_enabled_for_user and not no_servers_mode:
+            auto_ping_url = str(
+                ui_settings.get("auto_ping_url") or constants.DEFAULT_AUTO_PING_URL
+            )
+            if std_active and is_std_assigned and vless_sub is not None and std_servers:
+                std_auto = build_standard_auto_card(
+                    vless_sub,
+                    std_servers,
+                    exit_nodes=exit_nodes,
+                    client_uuid=device_client_uuid,
+                    include_test_nodes=is_admin_user,
+                    ping_url=auto_ping_url,
+                    client_type=client_type,
+                )
+                if std_auto is not None:
+                    auto_cards.append(std_auto)
+            if wi_active and is_bi_assigned and wi_sub is not None and ready_hubs:
+                bi_auto = build_bi_auto_card(
+                    wi_sub,
+                    ready_hubs,
+                    exit_nodes=exit_nodes,
+                    client_uuid=device_client_uuid,
+                    ping_url=auto_ping_url,
+                    client_type=client_type,
+                )
+                if bi_auto is not None:
+                    auto_cards.append(bi_auto)
+
+        if auto_cards:
+            response_body = build_subscription_json_array(
+                auto_cards=auto_cards,
+                manual_links=all_links,
+                is_happ=is_happ,
+            )
+            feed_content_type = "application/json; charset=utf-8"
+        else:
+            payload = "\n".join(all_links)
+            response_body = base64.b64encode(payload.encode("utf-8")).decode("utf-8")
+            feed_content_type = "text/plain; charset=utf-8"
 
         profile_title = await get_system_setting(
             session,
@@ -1097,7 +1183,7 @@ async def serve_unified_subscription_feed(
 
         response_headers = {
             **common_headers,
-            "Content-Type": "text/plain; charset=utf-8",
+            "Content-Type": feed_content_type,
             "Content-Disposition": 'inline; filename="Just1k.txt"; filename*=UTF-8\'\'Just1k.txt',
             "Profile-Update-Interval": str(ui_settings.get("profile_update_interval") or _get_vless_update_interval()),
             "Subscription-Userinfo": f"upload={upload_bytes}; download={download_bytes}; total={userinfo_total}; expire={expire_ts}",
@@ -1161,7 +1247,7 @@ async def serve_unified_subscription_feed(
 
         if sanitized_announce:
             response_headers["Announce-Url"] = sanitized_announce
-        return web.Response(status=200, text=b64_payload, headers=response_headers)
+        return web.Response(status=200, text=response_body, headers=response_headers)
 
 
 async def vless_subscription_feed_handler(request: web.Request) -> web.Response:

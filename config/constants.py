@@ -121,7 +121,75 @@ VALID_VLESS_TLS_FINGERPRINTS = frozenset({
     "qq",
     "random",
     "randomized",
+    "randomizednoalpn",
+    "hellochrome_120",
+    "hellochrome_131",
+    "hellochrome_133",
+    "hellochrome_155",
+    "hellofirefox_120",
+    "hellofirefox_148",
+    "hellosafari_26_3",
 })
+VALID_FRAGMENT_PACKETS = frozenset({"tlshello", "1-3", "1", "all"})
+VALID_WI_ALPN_OPTIONS = frozenset({"h2,http/1.1", "h2", "http/1.1"})
+DEFAULT_FRAGMENT_PACKETS = "tlshello"
+DEFAULT_FRAGMENT_LENGTH = "10-30"
+DEFAULT_FRAGMENT_INTERVAL = "5-15"
+
+VALID_SUB_AUTO_MODES = frozenset({"off", "admins", "all"})
+DEFAULT_SUB_AUTO_MODE = "off"
+DEFAULT_AUTO_PING_URL = "https://www.gstatic.com/generate_204"
+AUTO_MAX_OUTBOUNDS = 6
+
+_INT_OR_RANGE_RE = re.compile(r"^(\d+)(?:-(\d+))?$")
+
+
+def normalize_int_or_range(
+    val: object,
+    *,
+    min_val: int,
+    max_val: int,
+    field_label: str = "значение",
+) -> str | None:
+    """Validate and normalize an integer or 'min-max' range string."""
+    if val is None:
+        return None
+    clean = str(val).strip()
+    if not clean:
+        return ""
+    match = _INT_OR_RANGE_RE.fullmatch(clean)
+    if not match:
+        raise ValueError(f"{field_label}: ожидается число или диапазон min-max")
+    low = int(match.group(1))
+    high = int(match.group(2)) if match.group(2) is not None else low
+    if low > high:
+        raise ValueError(f"{field_label}: минимум не может быть больше максимума")
+    if low < min_val or high > max_val:
+        raise ValueError(f"{field_label}: допустимые границы {min_val}–{max_val}")
+    return f"{low}-{high}" if match.group(2) is not None else str(low)
+
+
+def parse_int_or_range_for_json(val: object) -> int | str:
+    """Return int for single-number strings and 'min-max' for ranges (Xray Int32Range)."""
+    clean = str(val or "").strip()
+    if clean.isdigit():
+        return int(clean)
+    return clean
+
+
+def resolve_client_fingerprint(
+    fp: str | None,
+    *,
+    client_type: str = "incy",
+    default: str = DEFAULT_VLESS_TLS_FINGERPRINT,
+) -> str:
+    """Resolve uTLS fingerprint safely for target client core (Happ uses Xray 26.10.31)."""
+    clean = str(fp or "").strip().lower()
+    eff = clean if clean in VALID_VLESS_TLS_FINGERPRINTS else default
+    # Happ Desktop 4.8.x embeds Xray 26.10.31 where hellochrome_155 is unsupported (fatal error).
+    if str(client_type or "").strip().lower() == "happ" and eff == "hellochrome_155":
+        return "hellochrome_133"
+    return eff
 _vless_fp_env = os.getenv("VLESS_TLS_FINGERPRINT", DEFAULT_VLESS_TLS_FINGERPRINT).strip().lower()
 VLESS_TLS_FINGERPRINT = (
     _vless_fp_env if _vless_fp_env in VALID_VLESS_TLS_FINGERPRINTS else DEFAULT_VLESS_TLS_FINGERPRINT
@@ -259,12 +327,21 @@ __all__ = [
     "API_TIMEOUT",
     "AccountLedgerEntryType",
     "AdminAuditAction",
+    "AUTO_MAX_OUTBOUNDS",
     "CANONICAL_XHTTP_PROFILE",
     "CANONICAL_XHTTP_TURBOFLARE_PROFILE",
+    "DEFAULT_AUTO_PING_URL",
     "DEFAULT_FALLBACK_BOT_USERNAME",
+    "DEFAULT_FRAGMENT_INTERVAL",
+    "DEFAULT_FRAGMENT_LENGTH",
+    "DEFAULT_FRAGMENT_PACKETS",
+    "DEFAULT_SUB_AUTO_MODE",
     "DEFAULT_VLESS_PROFILE_TITLE",
     "DEFAULT_WHITE_INTERNET_CHANNEL_URL",
     "DEFAULT_WHITE_INTERNET_SUPPORT_URL",
+    "normalize_int_or_range",
+    "parse_int_or_range_for_json",
+    "resolve_client_fingerprint",
     "OrderServiceType",
     "OrderStatus",
     "MIN_TOPUP_RUB",
@@ -306,7 +383,10 @@ __all__ = [
     "WHITE_INTERNET_SUPPORT_URL",
     "WHITE_INTERNET_TOPUP_PACKS",
     "DEFAULT_VLESS_TLS_FINGERPRINT",
+    "VALID_FRAGMENT_PACKETS",
+    "VALID_SUB_AUTO_MODES",
     "VALID_VLESS_TLS_FINGERPRINTS",
+    "VALID_WI_ALPN_OPTIONS",
     "VLESS_PROTOCOL",
     "VLESS_TLS_FINGERPRINT",
     "WebhookInboxStatus",
