@@ -1019,18 +1019,15 @@ async def serve_unified_subscription_feed(
                         ready_hubs.append(hub)
                 if ready_hubs:
                     ready_hubs.sort(key=servers_repo.server_priority_sort_key)
-                    cdn_label_mode = str(await get_system_setting(session, "bi_cdn_label_mode", "name") or "name")
-                    cdn_yandex_label = str(await get_system_setting(session, "bi_cdn_yandex_label", "Yandex") or "Yandex")
-                    cdn_turboflare_label = str(await get_system_setting(session, "bi_cdn_turboflare_label", "Turboflare") or "Turboflare")
                     seen_bi_fragments: set[str] = set()
                     for wi_server in ready_hubs:
                         bi_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
                             wi_sub,
                             wi_server,
                             exit_nodes=exit_nodes,
-                            cdn_label_mode=cdn_label_mode,
-                            cdn_yandex_label=cdn_yandex_label,
-                            cdn_turboflare_label=cdn_turboflare_label,
+                            cdn_label_mode="name",
+                            cdn_yandex_label="Yandex",
+                            cdn_turboflare_label="Turboflare",
                             client_uuid=device_client_uuid,
                             client_type=client_type,
                         )
@@ -1197,7 +1194,15 @@ async def serve_unified_subscription_feed(
                 if bi_auto is not None:
                     auto_entries.append(("auto:bi", bi_auto))
 
-        combined_entries: list[tuple[str | None, Any]] = [*auto_entries, *route_entries]
+        auto_by_key = dict(auto_entries)
+        std_routes = [item for item in route_entries if item[0] and item[0].endswith(":standard")]
+        bi_routes = [item for item in route_entries if not (item[0] and item[0].endswith(":standard"))]
+        combined_entries: list[tuple[str | None, Any]] = [
+            *( [("auto:standard", auto_by_key["auto:standard"])] if "auto:standard" in auto_by_key else [] ),
+            *std_routes,
+            *( [("auto:bi", auto_by_key["auto:bi"])] if "auto:bi" in auto_by_key else [] ),
+            *bi_routes,
+        ]
         sorted_items = VlessSubscriptionService.sort_subscription_entries(
             combined_entries,
             custom_order,
@@ -1241,7 +1246,7 @@ async def serve_unified_subscription_feed(
         show_devices = _as_bool_setting(show_devices_setting, False)
 
         profile_title_base = str(profile_title).strip().replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-        full_title = profile_title_base[:25]
+        full_title = profile_title_base[:120]
 
         userinfo_total = wi_total_quota if (not std_active and wi_active and wi_total_quota > 0) else 0
         b64_title = base64.b64encode(full_title.encode("utf-8")).decode("ascii")

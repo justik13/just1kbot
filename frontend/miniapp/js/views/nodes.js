@@ -271,15 +271,8 @@ export function openLocationSubModal(node, onDone, { focusRoute = null } = {}) {
         const nextActive = Boolean(box.querySelector("input[name='is_active']")?.checked);
         const prevActive = Boolean(node.is_active);
         await withButtonLoading(btn, "Сохранение...", async () => {
+            let didMutate = false;
             try {
-                if (nextActive !== prevActive) {
-                    const toggleRes = await api.toggleNode(node.id, nextActive);
-                    if (toggleRes && toggleRes.node && typeof toggleRes.node === "object") {
-                        Object.assign(node, toggleRes.node);
-                    } else {
-                        node.is_active = nextActive;
-                    }
-                }
                 const res = await api.patchNode(node.id, {
                     country_flag: String(fd.get("country_flag") || "").trim(),
                     in_standard: Boolean(box.querySelector("input[name='in_standard']")?.checked),
@@ -291,8 +284,17 @@ export function openLocationSubModal(node, onDone, { focusRoute = null } = {}) {
                     wi_turboflare_name: String(fd.get("wi_turboflare_name") || "").trim(),
                     wi_turboflare_badge: String(fd.get("wi_turboflare_badge") || "").trim(),
                 });
+                didMutate = true;
                 if (res && res.node && typeof res.node === "object") {
                     Object.assign(node, res.node);
+                }
+                if (nextActive !== prevActive) {
+                    const toggleRes = await api.toggleNode(node.id, nextActive);
+                    if (toggleRes && toggleRes.node && typeof toggleRes.node === "object") {
+                        Object.assign(node, toggleRes.node);
+                    } else {
+                        node.is_active = nextActive;
+                    }
                 }
                 showToast("Локация обновлена");
                 close();
@@ -300,6 +302,9 @@ export function openLocationSubModal(node, onDone, { focusRoute = null } = {}) {
                     await onDone(res?.node || node);
                 }
             } catch (err) {
+                if (didMutate && typeof onDone === "function") {
+                    await onDone(node);
+                }
                 showToast(err.message || "Ошибка обновления локации", "error");
             }
         });
@@ -684,9 +689,28 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
                 kept.push(k);
             }
         });
-        const newAuto = naturalKeys.filter((k) => !seen.has(k) && itemsMap.get(k)?.isAuto);
         const newRest = naturalKeys.filter((k) => !seen.has(k) && !itemsMap.get(k)?.isAuto);
-        return [...newAuto, ...kept, ...newRest];
+        const result = [...kept, ...newRest];
+        if (itemsMap.has("auto:standard") && !seen.has("auto:standard")) {
+            const idx = result.findIndex((k) => k.endsWith(":standard"));
+            result.splice(idx >= 0 ? idx : 0, 0, "auto:standard");
+        }
+        if (itemsMap.has("auto:bi") && !seen.has("auto:bi")) {
+            const idx = result.findIndex((k) => k.endsWith(":cdn_yandex") || k.endsWith(":cdn_turboflare"));
+            if (idx >= 0) {
+                result.splice(idx, 0, "auto:bi");
+            } else {
+                let afterStd = -1;
+                for (let i = result.length - 1; i >= 0; i--) {
+                    if (result[i] === "auto:standard" || result[i].endsWith(":standard")) {
+                        afterStd = i;
+                        break;
+                    }
+                }
+                result.splice(afterStd >= 0 ? afterStd + 1 : 0, 0, "auto:bi");
+            }
+        }
+        return result;
     };
 
     const savedList = savedOrders?.[profileKey];
