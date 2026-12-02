@@ -15,7 +15,6 @@ import {
     wireCountryFlagFields,
     withButtonLoading,
 } from "../ui.js?v=2.8.0";
-import { openLocationSubModal } from "./nodes.js?v=2.8.0";
 
 function _renderModules(node) {
     const mods = node.modules || {};
@@ -641,7 +640,42 @@ function _renderBridgeHealthCard(node, allNodes = []) {
     `;
 }
 
-export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []) {
+function _renderExitSubscriptionCard(node) {
+    if (node.role !== "exit_node") return "";
+    const baseName = String(node.vless_name || node.name || "").trim();
+    const flagHtml = renderFlagHtml(node.country_flag || node.location_code || "", 15);
+    const stdLine = node.in_standard !== false
+        ? `<div class="detail-sub-line"><b>Стандарт:</b> ${flagHtml} <span>${escapeHtml(baseName)}${node.server_description ? ` (${escapeHtml(node.server_description)})` : ""}</span></div>`
+        : "";
+    let wiLines = "";
+    if (node.in_white_internet) {
+        const yanName = String(node.wi_yandex_name || "").trim() || (baseName ? `${baseName} Yandex` : "Yandex");
+        const yanBadge = String(node.wi_yandex_badge || "").trim();
+        const tfName = String(node.wi_turboflare_name || "").trim() || (baseName ? `${baseName} Turboflare` : "Turboflare");
+        const tfBadge = String(node.wi_turboflare_badge || "").trim();
+        wiLines = `
+            <div class="detail-sub-line"><b>БИ Yandex:</b> ${flagHtml} <span>${escapeHtml(yanName)}${yanBadge ? ` (${escapeHtml(yanBadge)})` : ""}</span></div>
+            <div class="detail-sub-line"><b>БИ Turboflare:</b> ${flagHtml} <span>${escapeHtml(tfName)}${tfBadge ? ` (${escapeHtml(tfBadge)})` : ""}</span></div>
+        `;
+    }
+    const summaryHtml = stdLine || wiLines
+        ? `${stdLine}${wiLines}`
+        : `<div class="muted">Локация скрыта из клиентских подписок.</div>`;
+
+    return `
+        <section class="card">
+            <h2 class="card-title">Витрина в подписке</h2>
+            <div class="detail-sub-summary">
+                ${!node.is_active ? `<div style="color:var(--accent-amber); font-weight:600;">Нода отключена — клиентам сейчас не выдаётся</div>` : ""}
+                ${summaryHtml}
+            </div>
+            <div class="meta-text">Флаг, названия, тарифы и порядок выдачи настраиваются в разделе «Подписка».</div>
+            <button type="button" id="detailJumpSubBtn" class="btn btn-sm btn-primary">Открыть в «Подписке» →</button>
+        </section>
+    `;
+}
+
+export function renderNodeDetailView(root, node, onBack, onReload, allNodes = [], onOpenSubscription = null) {
     const health = healthChipInfo(node);
     const isDecommissioning = String(node.lifecycle_status || "").toUpperCase() === "DECOMMISSIONING";
 
@@ -673,9 +707,10 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
                 ${node.role === "ru_hub" ? `<button type="button" id="detailLifecycleBtn" class="btn btn-sm" title="${isDecommissioning ? "Вернуть ноду в активное обслуживание" : "Перевести ноду в режим вывода из эксплуатации"}">
                     ${isDecommissioning ? "Вернуть в работу" : "Вывести из работы"}
                 </button>` : ""}
-                ${node.role === "exit_node" ? `<button type="button" id="detailSubLocBtn" class="btn btn-sm">Настроить в подписке</button>` : ""}
             </div>
         </section>
+
+        ${_renderExitSubscriptionCard(node)}
 
         ${_renderModuleErrors(node)}
 
@@ -812,10 +847,10 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
         });
     }
 
-    const subLocBtn = root.querySelector("#detailSubLocBtn");
-    if (subLocBtn) {
-        subLocBtn.addEventListener("click", () => {
-            openLocationSubModal(node, onReload);
+    const jumpSubBtn = root.querySelector("#detailJumpSubBtn");
+    if (jumpSubBtn && typeof onOpenSubscription === "function") {
+        jumpSubBtn.addEventListener("click", () => {
+            onOpenSubscription(node.id);
         });
     }
 

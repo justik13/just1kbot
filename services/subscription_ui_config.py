@@ -1,0 +1,430 @@
+"""Shared configuration helpers for subscription UI, auto cards, route order profiles, and feed stubs."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from bot import texts
+from config import constants
+from database.repositories.system_settings_repo import get_system_setting, set_system_setting
+
+SUBSCRIPTION_ORDER_SETTING_KEYS: dict[str, str] = {
+    "combo": "subscription_server_order",
+    "standard": "subscription_server_order_standard",
+    "bi": "subscription_server_order_bi",
+}
+
+VALID_ANNOUNCE_MODES = frozenset({"append", "replace"})
+DEFAULT_ANNOUNCE_MODE = "append"
+
+AUTO_CARDS_SETTING_KEY = "sub_auto_cards_config"
+STUB_TEXTS_SETTING_KEY = "sub_stub_texts"
+
+AUTO_CARD_DEFAULTS: dict[str, dict[str, str]] = {
+    "standard": {
+        "key": "auto:standard",
+        "contour": "standard",
+        "default_title": "⚡ Авто · Стандарт",
+        "default_badge": "Автовыбор канала",
+        "default_ping_url": constants.DEFAULT_AUTO_PING_URL,
+    },
+    "bi": {
+        "key": "auto:bi",
+        "contour": "bi",
+        "default_title": "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ",
+        "default_badge": "Автовыбор канала",
+        "default_ping_url": constants.DEFAULT_AUTO_PING_URL,
+    },
+}
+
+
+@dataclass(frozen=True)
+class StubSpec:
+    key: str
+    group: str  # "full" | "inline"
+    label: str
+    default_title: str
+    default_desc: str
+    default_announce: str | None = None
+    vars_hint: str = ""
+
+
+STUB_SPECS: tuple[StubSpec, ...] = (
+    StubSpec(
+        key="expired",
+        group="full",
+        label="Подписка закончилась",
+        vars_hint="{bot_username}",
+        default_title=texts.VLESS_FEED_EXPIRED_TITLE,
+        default_desc="Откройте @{bot_username}",
+        default_announce=texts.VLESS_FEED_EXPIRED_NOTICE,
+    ),
+    StubSpec(
+        key="wi_exhausted",
+        group="full",
+        label="Трафик закончился (0 ГБ)",
+        vars_hint="{bot_username}",
+        default_title=texts.WL_FEED_EXHAUSTED_TITLE,
+        default_desc="Откройте @{bot_username}",
+        default_announce=texts.WL_FEED_EXHAUSTED_NOTICE,
+    ),
+    StubSpec(
+        key="wi_disabled",
+        group="full",
+        label="Доступ отключён админом",
+        vars_hint="{bot_username}",
+        default_title=texts.WL_FEED_DISABLED_TITLE,
+        default_desc="Откройте @{bot_username}",
+        default_announce=texts.WL_FEED_DISABLED_NOTICE,
+    ),
+    StubSpec(
+        key="financial_hold",
+        group="full",
+        label="Доступ приостановлен (холд)",
+        vars_hint="{bot_username}",
+        default_title="⛔ Доступ приостановлен",
+        default_desc="Откройте @{bot_username}",
+        default_announce="⛔ Доступ временно приостановлен. Напишите в поддержку: @{bot_username}",
+    ),
+    StubSpec(
+        key="device_limit",
+        group="full",
+        label="Превышен лимит устройств",
+        vars_hint="{active}, {limit}, {bot_username}",
+        default_title=texts.VLESS_FEED_DEVICE_LIMIT_TITLE,
+        default_desc="Откройте @{bot_username}",
+        default_announce=texts.VLESS_FEED_DEVICE_LIMIT_NOTICE,
+    ),
+    StubSpec(
+        key="churn_limit",
+        group="full",
+        label="Лимит смен устройств в сутки",
+        vars_hint="{limit}, {bot_username}",
+        default_title=texts.VLESS_FEED_DEVICE_LIMIT_TITLE,
+        default_desc="Откройте @{bot_username}",
+        default_announce=texts.VLESS_FEED_CHURN_LIMIT_NOTICE,
+    ),
+    StubSpec(
+        key="pending_gateway",
+        group="full",
+        label="Ожидание настройки шлюза",
+        vars_hint="{bot_username}",
+        default_title="⏳ Идёт настройка подключения",
+        default_desc="Откройте @{bot_username}",
+        default_announce=texts.WL_WEB_PENDING,
+    ),
+    StubSpec(
+        key="inline_std_limit",
+        group="inline",
+        label="Стандарт: лимит устройств",
+        vars_hint="{limit}",
+        default_title=texts.FEED_STUB_STD_DEVICE_LIMIT,
+        default_desc="Управление в кабинете",
+    ),
+    StubSpec(
+        key="inline_std_expired",
+        group="inline",
+        label="Стандарт: истёк (при активном БИ)",
+        default_title=texts.FEED_STUB_STD_EXPIRED,
+        default_desc="Управление в кабинете",
+    ),
+    StubSpec(
+        key="inline_wi_exhausted",
+        group="inline",
+        label="БИ: 0 ГБ (при активном Стандарте)",
+        default_title=texts.FEED_STUB_WI_EXHAUSTED,
+        default_desc="Докупите ГБ в кабинете",
+    ),
+    StubSpec(
+        key="inline_wi_expired",
+        group="inline",
+        label="БИ: истёк (при активном Стандарте)",
+        default_title=texts.FEED_STUB_WI_EXPIRED,
+        default_desc="Продлите в кабинете",
+    ),
+    StubSpec(
+        key="inline_wi_disabled",
+        group="inline",
+        label="БИ: отключён (при активном Стандарте)",
+        default_title=texts.FEED_STUB_WI_DISABLED,
+        default_desc="Поддержка в кабинете",
+    ),
+    StubSpec(
+        key="inline_wi_limit",
+        group="inline",
+        label="БИ: лимит устройств",
+        vars_hint="{limit}",
+        default_title=texts.FEED_STUB_WI_DEVICE_LIMIT,
+        default_desc="Управление в кабинете",
+    ),
+    StubSpec(
+        key="inline_wi_pending",
+        group="inline",
+        label="БИ: настройка (при активном Стандарте)",
+        default_title=texts.FEED_STUB_WI_PENDING,
+        default_desc="Нажмите ⟳ через 1 минуту",
+    ),
+    StubSpec(
+        key="inline_pending_setup",
+        group="inline",
+        label="Нет серверов (идёт настройка БИ)",
+        default_title=texts.FEED_STUB_PENDING_SETUP,
+        default_desc="Нажмите ⟳ через 1 минуту",
+    ),
+    StubSpec(
+        key="inline_no_locations",
+        group="inline",
+        label="Нет серверов (технические работы)",
+        default_title=texts.FEED_STUB_NO_LOCATIONS,
+        default_desc="Идут работы, нажмите ⟳ позже",
+    ),
+)
+
+STUB_SPECS_BY_KEY: dict[str, StubSpec] = {spec.key: spec for spec in STUB_SPECS}
+
+
+def _parse_json_dict(raw: object) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            return {}
+    return {}
+
+
+def normalize_auto_cards_dict(
+    raw_data: object,
+    *,
+    fallback_mode: str = constants.DEFAULT_SUB_AUTO_MODE,
+    fallback_ping_url: str = constants.DEFAULT_AUTO_PING_URL,
+) -> dict[str, dict[str, str]]:
+    """Normalize stored auto cards config with backward-compatible defaults."""
+    data = _parse_json_dict(raw_data)
+    eff_fallback_mode = (
+        fallback_mode if fallback_mode in constants.VALID_SUB_AUTO_MODES else constants.DEFAULT_SUB_AUTO_MODE
+    )
+    eff_fallback_ping = (fallback_ping_url or "").strip() or constants.DEFAULT_AUTO_PING_URL
+
+    out: dict[str, dict[str, str]] = {}
+    for scope, meta in AUTO_CARD_DEFAULTS.items():
+        entry = data.get(scope) if isinstance(data.get(scope), dict) else {}
+        raw_mode = str(entry.get("mode") or "").strip().lower()
+        mode = raw_mode if raw_mode in constants.VALID_SUB_AUTO_MODES else eff_fallback_mode
+        title = str(entry.get("title") or "").strip()[:120] or meta["default_title"]
+        badge_raw = entry.get("badge")
+        badge = meta["default_badge"] if badge_raw is None else str(badge_raw).strip()[:30]
+        ping_url = str(entry.get("ping_url") or "").strip()[:300] or eff_fallback_ping
+        out[scope] = {
+            "key": meta["key"],
+            "contour": meta["contour"],
+            "default_title": meta["default_title"],
+            "default_badge": meta["default_badge"],
+            "default_ping_url": meta["default_ping_url"],
+            "mode": mode,
+            "title": title,
+            "badge": badge,
+            "ping_url": ping_url,
+        }
+    return out
+
+
+async def load_auto_cards_config(session: AsyncSession) -> dict[str, dict[str, str]]:
+    """Load per-contour Auto cards config from SystemSetting with legacy fallback."""
+    legacy_mode_raw = str(
+        await get_system_setting(session, "sub_auto_mode", constants.DEFAULT_SUB_AUTO_MODE) or ""
+    ).strip().lower()
+    legacy_ping = str(
+        await get_system_setting(session, "sub_auto_ping_url", constants.DEFAULT_AUTO_PING_URL)
+        or constants.DEFAULT_AUTO_PING_URL
+    ).strip()
+    raw_cfg = await get_system_setting(session, AUTO_CARDS_SETTING_KEY, None)
+    return normalize_auto_cards_dict(
+        raw_cfg,
+        fallback_mode=legacy_mode_raw,
+        fallback_ping_url=legacy_ping,
+    )
+
+
+async def save_auto_cards_config(
+    session: AsyncSession,
+    cards_patch: dict[str, dict[str, Any]],
+    *,
+    updated_by: int | None = None,
+) -> dict[str, dict[str, str]]:
+    """Persist per-contour Auto cards config and keep legacy keys aligned."""
+    current = await load_auto_cards_config(session)
+    merged: dict[str, dict[str, str]] = {}
+    for scope, meta in AUTO_CARD_DEFAULTS.items():
+        cur_item = current[scope]
+        patch_item = cards_patch.get(scope) if isinstance(cards_patch.get(scope), dict) else {}
+        raw_mode = patch_item.get("mode")
+        mode = (
+            str(raw_mode).strip().lower()
+            if raw_mode is not None and str(raw_mode).strip().lower() in constants.VALID_SUB_AUTO_MODES
+            else cur_item["mode"]
+        )
+        raw_title = patch_item.get("title")
+        title = (
+            (str(raw_title).strip()[:120] or meta["default_title"])
+            if raw_title is not None
+            else cur_item["title"]
+        )
+        raw_badge = patch_item.get("badge")
+        badge = str(raw_badge).strip()[:30] if raw_badge is not None else cur_item["badge"]
+        raw_ping = patch_item.get("ping_url")
+        ping_url = (
+            (str(raw_ping).strip()[:300] or meta["default_ping_url"])
+            if raw_ping is not None
+            else cur_item["ping_url"]
+        )
+        merged[scope] = {
+            "mode": mode,
+            "title": title,
+            "badge": badge,
+            "ping_url": ping_url,
+        }
+
+    encoded = json.dumps(merged, ensure_ascii=False, separators=(",", ":"))
+    await set_system_setting(session, AUTO_CARDS_SETTING_KEY, encoded, updated_by=updated_by)
+
+    modes = {merged["standard"]["mode"], merged["bi"]["mode"]}
+    legacy_mode = "all" if "all" in modes else ("admins" if "admins" in modes else "off")
+    await set_system_setting(session, "sub_auto_mode", legacy_mode, updated_by=updated_by)
+    await set_system_setting(
+        session,
+        "sub_auto_ping_url",
+        merged["standard"]["ping_url"] or constants.DEFAULT_AUTO_PING_URL,
+        updated_by=updated_by,
+    )
+    return normalize_auto_cards_dict(merged)
+
+
+def build_stubs_payload(raw_overrides: object) -> list[dict[str, Any]]:
+    """Return full ordered list of stub definitions + effective customized values."""
+    overrides = _parse_json_dict(raw_overrides)
+    result: list[dict[str, Any]] = []
+    for spec in STUB_SPECS:
+        ov = overrides.get(spec.key) if isinstance(overrides.get(spec.key), dict) else {}
+        title_raw = ov.get("title")
+        desc_raw = ov.get("desc")
+        title = str(title_raw).strip()[:100] if isinstance(title_raw, str) and title_raw.strip() else spec.default_title
+        desc = str(desc_raw).strip()[:30] if isinstance(desc_raw, str) else spec.default_desc
+        announce: str | None = None
+        if spec.default_announce is not None:
+            ann_raw = ov.get("announce")
+            announce = (
+                str(ann_raw).strip()[:200]
+                if isinstance(ann_raw, str) and ann_raw.strip()
+                else spec.default_announce
+            )
+        result.append(
+            {
+                "key": spec.key,
+                "group": spec.group,
+                "label": spec.label,
+                "vars_hint": spec.vars_hint,
+                "default_title": spec.default_title,
+                "default_desc": spec.default_desc,
+                "default_announce": spec.default_announce,
+                "title": title,
+                "desc": desc,
+                "announce": announce,
+            }
+        )
+    return result
+
+
+async def load_stub_texts_map(session: AsyncSession) -> dict[str, dict[str, Any]]:
+    """Load effective stub texts keyed by stub identifier."""
+    raw = await get_system_setting(session, STUB_TEXTS_SETTING_KEY, None)
+    return {item["key"]: item for item in build_stubs_payload(raw)}
+
+
+async def save_stub_texts(
+    session: AsyncSession,
+    updates: dict[str, dict[str, Any]],
+    *,
+    updated_by: int | None = None,
+) -> list[dict[str, Any]]:
+    """Merge stub overrides (resetting items equal to defaults) and persist JSON."""
+    raw = await get_system_setting(session, STUB_TEXTS_SETTING_KEY, None)
+    stored = _parse_json_dict(raw)
+    next_stored: dict[str, dict[str, str]] = {}
+
+    for spec in STUB_SPECS:
+        cur_ov = stored.get(spec.key) if isinstance(stored.get(spec.key), dict) else {}
+        patch = updates.get(spec.key) if isinstance(updates.get(spec.key), dict) else None
+
+        if patch is None:
+            cand_title = cur_ov.get("title")
+            cand_desc = cur_ov.get("desc")
+            cand_ann = cur_ov.get("announce")
+        else:
+            cand_title = patch.get("title")
+            cand_desc = patch.get("desc")
+            cand_ann = patch.get("announce")
+
+        eff_title = (
+            str(cand_title).strip()[:100]
+            if isinstance(cand_title, str) and cand_title.strip()
+            else spec.default_title
+        )
+        eff_desc = str(cand_desc).strip()[:30] if isinstance(cand_desc, str) else spec.default_desc
+
+        ov_entry: dict[str, str] = {}
+        if eff_title != spec.default_title:
+            ov_entry["title"] = eff_title
+        if eff_desc != spec.default_desc:
+            ov_entry["desc"] = eff_desc
+        if spec.default_announce is not None:
+            eff_ann = (
+                str(cand_ann).strip()[:200]
+                if isinstance(cand_ann, str) and cand_ann.strip()
+                else spec.default_announce
+            )
+            if eff_ann != spec.default_announce:
+                ov_entry["announce"] = eff_ann
+
+        if ov_entry:
+            next_stored[spec.key] = ov_entry
+
+    encoded = json.dumps(next_stored, ensure_ascii=False, separators=(",", ":")) if next_stored else None
+    await set_system_setting(session, STUB_TEXTS_SETTING_KEY, encoded, updated_by=updated_by)
+    return build_stubs_payload(next_stored)
+
+
+def render_stub_template(
+    template: str,
+    *,
+    bot_username: str = "",
+    active: int | str | None = None,
+    limit: int | str | None = None,
+) -> str:
+    """Safely substitute supported stub variables without raising on stray braces."""
+    out = str(template or "")
+    out = out.replace("{bot_username}", bot_username or "")
+    if active is not None:
+        out = out.replace("{active}", str(active))
+    if limit is not None:
+        out = out.replace("{limit}", str(limit))
+    return out
+
+
+def compose_announce_text(*, auto_summary: str, custom_text: str, mode: str) -> str:
+    """Combine automatic status summary with optional admin custom banner (max 200 chars)."""
+    clean_auto = (auto_summary or "").strip()
+    clean_custom = (custom_text or "").strip()
+    if not clean_custom:
+        return clean_auto[:200]
+    if str(mode or DEFAULT_ANNOUNCE_MODE).strip().lower() == "replace":
+        return clean_custom[:200]
+    combined = f"{clean_auto}\n{clean_custom}" if clean_auto else clean_custom
+    return combined[:200]

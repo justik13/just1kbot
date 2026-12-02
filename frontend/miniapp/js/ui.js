@@ -1040,3 +1040,27 @@ export function animateViewSwap(el, { direction = "neutral", distance = 8, durat
         // Safe fallback if WAAPI is unavailable
     }
 }
+
+export function wireTwoTapReset(btn, idleText, onConfirmed) {
+    if (!btn) return;
+    let armedTimer = null;
+    let armed = false;
+    const disarm = () => {
+        clearTimeout(armedTimer);
+        armed = false;
+        btn.classList.remove("is-confirm");
+        btn.textContent = idleText;
+    };
+    btn.addEventListener("click", () => {
+        if (!armed) {
+            armed = true;
+            btn.classList.add("is-confirm");
+            btn.textContent = "Нажмите ещё раз — сбросить";
+            clearTimeout(armedTimer);
+            armedTimer = setTimeout(disarm, 3500);
+            return;
+        }
+        disarm();
+        onConfirmed();
+    });
+}

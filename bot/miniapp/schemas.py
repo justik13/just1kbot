@@ -11,7 +11,9 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from config import constants
 
 _TG_FILE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,256}$")
-_SUBSCRIPTION_ROUTE_KEY_RE = re.compile(r"^exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare)$")
+_SUBSCRIPTION_ROUTE_KEY_RE = re.compile(
+    r"^(?:auto:(?:standard|bi)|exit:[1-9]\d*:(?:standard|cdn_yandex|cdn_turboflare))$"
+)
 
 
 class TopupPayload(BaseModel):
@@ -70,12 +72,43 @@ class AddNodePayload(BaseModel):
     country_flag: str | None = Field(default=None, max_length=10)
 
 
+def _validate_http_url_ascii(value: str | None) -> str | None:
+    if value is None:
+        return None
+    clean = value.strip()
+    if not clean:
+        return ""
+    lowered = clean.lower()
+    if not (lowered.startswith("https://") or lowered.startswith("http://")) or not clean.isascii():
+        raise ValueError("URL должен начинаться с http:// или https:// (ASCII)")
+    return clean
+
+
+class AutoCardConfigPatch(BaseModel):
+    mode: Literal["off", "admins", "all"] | None = None
+    title: str | None = Field(default=None, max_length=120)
+    badge: str | None = Field(default=None, max_length=30)
+    ping_url: str | None = Field(default=None, max_length=300)
+
+    @field_validator("ping_url")
+    @classmethod
+    def check_ping_url(cls, value: str | None) -> str | None:
+        return _validate_http_url_ascii(value)
+
+
+class StubItemPatch(BaseModel):
+    title: str | None = Field(default=None, max_length=100)
+    desc: str | None = Field(default=None, max_length=30)
+    announce: str | None = Field(default=None, max_length=200)
+
+
 class IncyGlobalSettingsPayload(BaseModel):
     profile_title: str | None = Field(default=None, max_length=120)
-    announce: str | None = Field(default=None, max_length=300)
+    announce: str | None = Field(default=None, max_length=200)
+    announce_mode: Literal["append", "replace"] | None = None
     announce_url: str | None = Field(default=None, max_length=500)
     profile_show_devices: bool | None = None
-    profile_update_interval: int | None = Field(default=None, ge=1, le=720)
+    profile_update_interval: int | None = Field(default=None, ge=1, le=24)
     support_url: str | None = Field(default=None, max_length=500)
     web_page_url: str | None = Field(default=None, max_length=500)
     cdn_label_mode: Literal["badge", "name", "none"] | None = None
@@ -84,6 +117,20 @@ class IncyGlobalSettingsPayload(BaseModel):
     mtproto_proxy_url: str | None = Field(default=None, max_length=500)
     auto_mode: Literal["off", "admins", "all"] | None = None
     auto_ping_url: str | None = Field(default=None, max_length=300)
+    auto_cards: dict[Literal["standard", "bi"], AutoCardConfigPatch] | None = None
+    stub_texts: dict[str, StubItemPatch] | None = None
+
+    @field_validator("stub_texts")
+    @classmethod
+    def check_stub_keys(cls, value: dict[str, StubItemPatch] | None) -> dict[str, StubItemPatch] | None:
+        if value is None:
+            return None
+        from services.subscription_ui_config import STUB_SPECS_BY_KEY
+
+        unknown = [k for k in value if k not in STUB_SPECS_BY_KEY]
+        if unknown:
+            raise ValueError(f"Неизвестные ключи заглушек: {', '.join(unknown[:5])}")
+        return value
 
     @field_validator("mtproto_proxy_url")
     @classmethod
@@ -103,18 +150,11 @@ class IncyGlobalSettingsPayload(BaseModel):
     @field_validator("auto_ping_url")
     @classmethod
     def check_auto_ping_url(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        clean = value.strip()
-        if not clean:
-            return ""
-        lowered = clean.lower()
-        if not (lowered.startswith("https://") or lowered.startswith("http://")) or not clean.isascii():
-            raise ValueError("URL проверки должен начинаться с http:// или https:// (ASCII)")
-        return clean
+        return _validate_http_url_ascii(value)
 
 
 class SubscriptionOrderPayload(BaseModel):
+    profile: Literal["combo", "standard", "bi"] = "combo"
     order: list[str] = Field(..., max_length=256)
 
     @field_validator("order")

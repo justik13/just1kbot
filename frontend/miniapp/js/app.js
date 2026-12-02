@@ -83,6 +83,7 @@ const appState = {
     nodesLastProbeAt: null,
     nodesLastProbeSummary: null,
     selectedNodeId: null,
+    pendingSubscriptionNodeId: null,
     usersData: null,
     usersQuery: "",
     usersFilter: "all",
@@ -174,6 +175,17 @@ const appState = {
         appState.adminTab = "broadcasts";
         appState.selectedNodeId = null;
         appState.selectedUserId = null;
+        window.scrollTo(0, 0);
+        _renderAdminView({ animate: true, direction: "forward" });
+    },
+    onOpenSubscription: (nodeId = null) => {
+        const id = nodeId == null ? null : _parsePositiveInt(nodeId);
+        closeAllModals();
+        appState.mode = "admin";
+        appState.adminTab = "subscription";
+        appState.selectedNodeId = null;
+        appState.selectedUserId = null;
+        appState.pendingSubscriptionNodeId = id;
         window.scrollTo(0, 0);
         _renderAdminView({ animate: true, direction: "forward" });
     },
@@ -331,7 +343,7 @@ async function _renderAdminView(options = {}) {
                 _renderAdminView({ animate: true, direction: "backward" });
             };
             _updateTelegramBackButton(onBack);
-            renderNodeDetailView(root, node, onBack, _reloadNodesAndRender, appState.nodes || []);
+            renderNodeDetailView(root, node, onBack, _reloadNodesAndRender, appState.nodes || [], appState.onOpenSubscription);
             window.scrollTo(0, 0);
             if (animate) animateViewSwap(root, { direction });
             return;

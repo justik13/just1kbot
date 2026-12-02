@@ -178,7 +178,7 @@ def _build_auto_full_config(
     proxy_outbounds: list[dict[str, Any]],
     primary_tag: str | None,
     ping_url: str,
-    server_description: str = AUTO_SERVER_DESCRIPTION,
+    server_description: str | None = None,
 ) -> dict[str, Any] | None:
     """Assemble Full Xray config JSON with leastLoad + cost priority for alternative hubs."""
     if len(proxy_outbounds) < 2:
@@ -203,9 +203,10 @@ def _build_auto_full_config(
     if costs:
         strategy_settings["costs"] = costs
 
+    eff_desc = AUTO_SERVER_DESCRIPTION if server_description is None else str(server_description).strip()[:30]
     return {
         "remarks": remarks,
-        "meta": {"serverDescription": server_description},
+        **({"meta": {"serverDescription": eff_desc}} if eff_desc else {}),
         "log": {"loglevel": "warning"},
         "stats": {},
         "inbounds": copy.deepcopy(list(_AUTO_INBOUNDS)),
@@ -254,6 +255,8 @@ def build_standard_auto_card(
     include_test_nodes: bool = False,
     ping_url: str = DEFAULT_AUTO_PING_URL,
     client_type: str = "incy",
+    remarks: str | None = None,
+    server_description: str | None = None,
 ) -> dict[str, Any] | None:
     """Build Full Xray JSON Auto card across eligible Standard ru_hubs."""
     ru_hubs: list[Server] = []
@@ -340,11 +343,13 @@ def build_standard_auto_card(
             )
         )
 
+    eff_remarks = (remarks or "").strip()[:120] or AUTO_STD_REMARKS
     return _build_auto_full_config(
-        remarks=AUTO_STD_REMARKS,
+        remarks=eff_remarks,
         proxy_outbounds=outbounds,
         primary_tag=primary_tag,
         ping_url=ping_url,
+        server_description=server_description,
     )
 
 
@@ -356,6 +361,8 @@ def build_bi_auto_card(
     client_uuid: str | None = None,
     ping_url: str = DEFAULT_AUTO_PING_URL,
     client_type: str = "incy",
+    remarks: str | None = None,
+    server_description: str | None = None,
 ) -> dict[str, Any] | None:
     """Build Full Xray JSON Auto card across ready BI ru_hubs x active CDNs."""
     if not ready_hubs:
@@ -459,11 +466,13 @@ def build_bi_auto_card(
         if len(outbounds) >= AUTO_MAX_OUTBOUNDS:
             break
 
+    eff_remarks = (remarks or "").strip()[:120] or AUTO_BI_REMARKS
     return _build_auto_full_config(
-        remarks=AUTO_BI_REMARKS,
+        remarks=eff_remarks,
         proxy_outbounds=outbounds,
         primary_tag=primary_tag,
         ping_url=ping_url,
+        server_description=server_description,
     )
 
 
@@ -576,47 +585,59 @@ def _parse_vless_uri_to_entry(
     return remarks, server_desc, outbound
 
 
+def _build_manual_json_entry(link: str, index: int, *, is_happ: bool) -> dict[str, Any]:
+    remarks, server_desc, outbound = _parse_vless_uri_to_entry(
+        link, index, client_type=("happ" if is_happ else "incy")
+    )
+    meta = {"serverDescription": server_desc} if server_desc else None
+    if is_happ:
+        return {
+            "remarks": remarks,
+            **({"meta": meta} if meta else {}),
+            "log": {"loglevel": "warning"},
+            "inbounds": copy.deepcopy(list(_AUTO_INBOUNDS)),
+            "outbounds": [
+                outbound,
+                {"tag": "direct", "protocol": "freedom"},
+                {"tag": "block", "protocol": "blackhole"},
+            ],
+            "routing": {
+                "domainStrategy": "AsIs",
+                "rules": [
+                    {"type": "field", "ip": list(_LOCAL_BYPASS_CIDRS), "outboundTag": "direct"},
+                    {"type": "field", "network": "tcp,udp", "outboundTag": outbound["tag"]},
+                ],
+            },
+        }
+    return {
+        "remarks": remarks,
+        **({"meta": meta} if meta else {}),
+        "outbounds": [outbound],
+    }
+
+
 def build_subscription_json_array(
     *,
-    auto_cards: list[dict[str, Any]],
-    manual_links: list[str],
+    auto_cards: list[dict[str, Any]] = (),
+    manual_links: list[str] = (),
     is_happ: bool,
+    ordered_items: list[dict[str, Any] | str] | None = None,
 ) -> str:
-    """Serialize Auto Full Config card(s) + manual links into INCY/Happ JSON array."""
-    entries: list[dict[str, Any]] = [*auto_cards]
-    for idx, link in enumerate(manual_links, start=1):
-        if not link.startswith(f"{VLESS_PROTOCOL}://") and not link.startswith(f"{XRAY_PROTOCOL}://"):
+    """Serialize Auto Full Config card(s) + manual links in exact display order."""
+    entries: list[dict[str, Any]] = []
+    source_items: list[dict[str, Any] | str] = (
+        list(ordered_items) if ordered_items is not None else [*auto_cards, *manual_links]
+    )
+    manual_idx = 0
+    for item in source_items:
+        if isinstance(item, dict):
+            entries.append(item)
             continue
-        remarks, server_desc, outbound = _parse_vless_uri_to_entry(
-            link, idx, client_type=("happ" if is_happ else "incy")
-        )
-        meta = {"serverDescription": server_desc} if server_desc else None
-        if is_happ:
-            item: dict[str, Any] = {
-                "remarks": remarks,
-                **({"meta": meta} if meta else {}),
-                "log": {"loglevel": "warning"},
-                "inbounds": copy.deepcopy(list(_AUTO_INBOUNDS)),
-                "outbounds": [
-                    outbound,
-                    {"tag": "direct", "protocol": "freedom"},
-                    {"tag": "block", "protocol": "blackhole"},
-                ],
-                "routing": {
-                    "domainStrategy": "AsIs",
-                    "rules": [
-                        {"type": "field", "ip": list(_LOCAL_BYPASS_CIDRS), "outboundTag": "direct"},
-                        {"type": "field", "network": "tcp,udp", "outboundTag": outbound["tag"]},
-                    ],
-                },
-            }
-        else:
-            item = {
-                "remarks": remarks,
-                **({"meta": meta} if meta else {}),
-                "outbounds": [outbound],
-            }
-        entries.append(item)
+        if isinstance(item, str) and (
+            item.startswith(f"{VLESS_PROTOCOL}://") or item.startswith(f"{XRAY_PROTOCOL}://")
+        ):
+            manual_idx += 1
+            entries.append(_build_manual_json_entry(item, manual_idx, is_happ=is_happ))
 
     return json.dumps(entries, ensure_ascii=False, separators=(",", ":"))
 

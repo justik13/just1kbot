@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+from typing import Any
 import urllib.parse
 import uuid
 
@@ -63,7 +64,7 @@ class VlessSubscriptionService:
     _ACTIVE_SERVER_SYNCS: set[int] = set()
     SUBSCRIPTION_ORDER_SETTING_KEY = "subscription_server_order"
     _SUBSCRIPTION_ROUTE_KEY_RE = re.compile(
-        r"^exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare)$"
+        r"^(?:auto:(?:standard|bi)|exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare))$"
     )
 
     @classmethod
@@ -95,25 +96,39 @@ class VlessSubscriptionService:
         return json.dumps(cls.parse_subscription_server_order(keys), separators=(",", ":"))
 
     @staticmethod
+    def sort_subscription_entries(
+        entries: list[tuple[str | None, Any]],
+        custom_order: list[str] | None,
+        *,
+        fallback_first_keys: set[str] | None = None,
+    ) -> list[Any]:
+        """Sort keyed feed items (links or JSON cards) preserving custom order and safe defaults."""
+        if not custom_order:
+            return [payload for _, payload in entries]
+        rank_map = {key: idx for idx, key in enumerate(custom_order)}
+        first_keys = fallback_first_keys or set()
+
+        def _sort_key(item: tuple[str | None, Any]) -> tuple[int, int]:
+            route_key, _ = item
+            if route_key is None:
+                return (3, 0)
+            rank = rank_map.get(route_key)
+            if rank is not None:
+                return (1, rank)
+            if route_key in first_keys:
+                return (0, 0)
+            return (2, 0)
+
+        return [payload for _, payload in sorted(entries, key=_sort_key)]
+
+    @classmethod
     def sort_subscription_link_entries(
+        cls,
         entries: list[tuple[str | None, str]],
         custom_order: list[str] | None,
     ) -> list[str]:
         """Sort keyed feed link entries according to custom_order while preserving fallback positions."""
-        if not custom_order:
-            return [link for _, link in entries]
-        rank_map = {key: idx for idx, key in enumerate(custom_order)}
-
-        def _sort_key(item: tuple[str | None, str]) -> tuple[int, int]:
-            route_key, _ = item
-            if route_key is None:
-                return (2, 0)
-            rank = rank_map.get(route_key)
-            if rank is not None:
-                return (0, rank)
-            return (1, 0)
-
-        return [link for _, link in sorted(entries, key=_sort_key)]
+        return cls.sort_subscription_entries(entries, custom_order)
 
     @staticmethod
     def _build_vless_fragment(
