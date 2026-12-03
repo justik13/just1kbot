@@ -39,7 +39,7 @@ _FQDN_REGEX = re.compile(
 
 AUTO_STD_REMARKS = "⚡ Авто · Стандарт"
 AUTO_BI_REMARKS = "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ"
-AUTO_SERVER_DESCRIPTION = "Автовыбор канала"
+AUTO_SERVER_DESCRIPTION = "Автовыбор сервера"
 AUTO_MAX_EXITS = 3
 # Multi-tier leastLoad weights (Xray multiplies RTTDeviation by sqrt(value)):
 # Country #1: alt=1x (0), primary=100x (10_000)
@@ -700,29 +700,23 @@ def _build_manual_json_entry(link: str, index: int, *, is_happ: bool) -> dict[st
         link, index, client_type=("happ" if is_happ else "incy")
     )
     meta = {"serverDescription": server_desc} if server_desc else None
-    if is_happ:
-        return {
-            "remarks": remarks,
-            **({"meta": meta} if meta else {}),
-            "log": {"loglevel": "warning"},
-            "inbounds": copy.deepcopy(list(_AUTO_INBOUNDS)),
-            "outbounds": [
-                outbound,
-                {"tag": "direct", "protocol": "freedom"},
-                {"tag": "block", "protocol": "blackhole"},
-            ],
-            "routing": {
-                "domainStrategy": "AsIs",
-                "rules": [
-                    {"type": "field", "ip": list(_LOCAL_BYPASS_CIDRS), "outboundTag": "direct"},
-                    {"type": "field", "network": "tcp,udp", "outboundTag": outbound["tag"]},
-                ],
-            },
-        }
     return {
         "remarks": remarks,
         **({"meta": meta} if meta else {}),
-        "outbounds": [outbound],
+        "log": {"loglevel": "warning"},
+        "inbounds": copy.deepcopy(list(_AUTO_INBOUNDS)),
+        "outbounds": [
+            outbound,
+            {"tag": "direct", "protocol": "freedom"},
+            {"tag": "block", "protocol": "blackhole"},
+        ],
+        "routing": {
+            "domainStrategy": "AsIs",
+            "rules": [
+                {"type": "field", "ip": list(_LOCAL_BYPASS_CIDRS), "outboundTag": "direct"},
+                {"type": "field", "network": "tcp,udp", "outboundTag": outbound["tag"]},
+            ],
+        },
     }
 
 
