@@ -236,3 +236,192 @@ async def test_node_monitor_triggers_topology_sync_on_eu_hub_relay_port_change()
         await node_monitor.check_node_resources_and_alerts(SimpleNamespace())
 
     topo_sync_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_relay_port_change_clears_ru_hub_block_and_cooldown_state():
+    node_monitor._monitor_states.clear()
+    ru_hub = _make_ru_hub(10, blocked_eu_ids=[25, 30])
+    ru_hub.extra_data["bridge_health_state"] = {
+        "25": {"blocked": True, "unblock_not_before": 9999999.0},
+        "30": {"blocked": True, "unblock_not_before": 9999999.0, "flap_count": 2},
+    }
+    eu30 = _make_eu_hub(
+        30, "198.51.100.30", "eu30.example.test", "22222222-2222-2222-2222-222222222230", relay_port=443
+    )
+
+    class _FakeHealthClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            return None
+
+        async def check_health(self, api_url: str, api_key: str):
+            if "eu30" in api_url:
+                return True, "epoch-eu", {
+                    "status": "ok",
+                    "xray_running": True,
+                    "grpc_ok": True,
+                    "role": "eu_hub",
+                    "relay_port": 8443,
+                    "boot_id": "b1",
+                    "starttime": 100,
+                }
+            return True, "epoch-ru", {
+                "status": "ok",
+                "xray_running": True,
+                "grpc_ok": True,
+                "role": "ru_hub",
+                "boot_id": "b2",
+                "starttime": 200,
+            }
+
+    async def _fake_get_by_id(_session, sid: int, for_update: bool = False):
+        return {10: ru_hub, 30: eu30}.get(sid)
+
+    async def _fake_update_server(_session, srv: Server, **kwargs):
+        if "extra_data" in kwargs:
+            srv.extra_data = kwargs["extra_data"]
+        return srv
+
+    topo_sync_mock = AsyncMock()
+    with (
+        patch.object(node_monitor, "session_scope", _dummy_session_scope),
+        patch.object(node_monitor, "get_all_servers", new=AsyncMock(return_value=[eu30, ru_hub])),
+        patch.object(node_monitor, "get_server_by_id", new=AsyncMock(side_effect=_fake_get_by_id)),
+        patch.object(node_monitor, "update_server", new=AsyncMock(side_effect=_fake_update_server)),
+        patch("services.xray_node_client.XrayNodeClient", _FakeHealthClient),
+        patch.object(
+            node_monitor,
+            "update_server_xray_epoch_cas",
+            new=AsyncMock(side_effect=lambda _s, sid, **kw: (True, {10: ru_hub, 30: eu30}[sid])),
+        ),
+        patch.object(
+            node_monitor,
+            "update_server_health_snapshot",
+            new=AsyncMock(side_effect=lambda _s, sid, **kw: ({10: ru_hub, 30: eu30}[sid], True)),
+        ),
+        patch.object(node_monitor, "_run_topology_sync_with_retry_tracking", topo_sync_mock),
+        patch("services.topology_sync_service.is_topology_retry_pending", return_value=False),
+    ):
+        await node_monitor.check_node_resources_and_alerts(SimpleNamespace())
+
+    assert eu30.extra_data["relay_port"] == 8443
+    assert ru_hub.extra_data["blocked_eu_ids"] == [25]
+    assert "30" not in ru_hub.extra_data["bridge_health_state"]
+    assert "25" in ru_hub.extra_data["bridge_health_state"]
+    topo_sync_mock.assert_awaited_once_with("monitor_cycle", only_changed=True)
+
+
+@pytest.mark.asyncio
+async def test_toggle_node_enable_eu_hub_refreshes_relay_port_and_clears_block_before_sync():
+    from services import admin_nodes_service
+
+    eu30 = _make_eu_hub(
+        30, "198.51.100.30", "eu30.example.test", "22222222-2222-2222-2222-222222222230", relay_port=443
+    )
+    eu30.is_active = False
+    eu30.health_state = ServerHealthState.MANUAL_DISABLED
+
+    ru_hub = _make_ru_hub(10, blocked_eu_ids=[30])
+    ru_hub.extra_data["bridge_health_state"] = {
+        "30": {"blocked": True, "unblock_not_before": 9999999.0},
+    }
+
+    events: list[str] = []
+    queued_tasks: list = []
+
+    async def _fake_get_by_id(_session, sid: int, for_update: bool = False):
+        return {10: ru_hub, 30: eu30}.get(sid)
+
+    async def _fake_update_server(_session, srv: Server, **kwargs):
+        for k, v in kwargs.items():
+            setattr(srv, k, v)
+        if "extra_data" in kwargs:
+            events.append(f"update_extra:{srv.id}:{kwargs['extra_data'].get('relay_port')}")
+        return srv
+
+    class _StatusOkClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            return None
+
+        async def get_node_status(self, api_url: str, api_key: str, timeout: float | None = None):
+            events.append("get_node_status")
+            return True, {"role": "eu_hub", "relay_port": 8443}, None
+
+    async def _fake_topo_sync():
+        events.append(f"topo_sync:port={eu30.extra_data.get('relay_port')}:blocked={ru_hub.extra_data.get('blocked_eu_ids')}")
+        return {10: True, 30: True}
+
+    with (
+        patch.object(admin_nodes_service, "get_server_by_id", new=AsyncMock(side_effect=_fake_get_by_id)),
+        patch.object(admin_nodes_service, "update_server", new=AsyncMock(side_effect=_fake_update_server)),
+        patch.object(admin_nodes_service, "queue_post_commit_task", side_effect=lambda _s, fn: queued_tasks.append(fn)),
+        patch.object(admin_nodes_service.AuditService, "log_action", new=AsyncMock()),
+        patch.object(admin_nodes_service, "serialize_server_node", return_value={"id": 30, "is_active": True}),
+    ):
+        await admin_nodes_service.toggle_node(AsyncMock(), admin_id=1, server_id=30, is_active=True)
+
+    assert len(queued_tasks) == 1
+
+    with (
+        patch.object(admin_nodes_service, "XrayNodeClient", _StatusOkClient),
+        patch.object(admin_nodes_service, "session_scope", _dummy_session_scope),
+        patch.object(admin_nodes_service, "get_server_by_id", new=AsyncMock(side_effect=_fake_get_by_id)),
+        patch.object(admin_nodes_service, "update_server", new=AsyncMock(side_effect=_fake_update_server)),
+        patch.object(node_monitor, "get_all_servers", new=AsyncMock(return_value=[eu30, ru_hub])),
+        patch.object(node_monitor, "get_server_by_id", new=AsyncMock(side_effect=_fake_get_by_id)),
+        patch.object(node_monitor, "update_server", new=AsyncMock(side_effect=_fake_update_server)),
+        patch("services.topology_sync_service.sync_v2_topology_to_nodes_nonblocking", new=AsyncMock(side_effect=_fake_topo_sync)),
+    ):
+        await queued_tasks[0]()
+
+    assert eu30.extra_data["relay_port"] == 8443
+    assert "blocked_eu_ids" not in ru_hub.extra_data
+    assert "bridge_health_state" not in ru_hub.extra_data
+    assert events[0] == "get_node_status"
+    assert events[-1] == "topo_sync:port=8443:blocked=None"
+
+    # Graceful degradation when /v1/node/status times out: block state still cleared & topology sync still runs
+    ru_hub.extra_data["blocked_eu_ids"] = [30]
+    ru_hub.extra_data["bridge_health_state"] = {"30": {"blocked": True}}
+    topo_sync_fallback = AsyncMock(return_value={10: True})
+
+    class _StatusFailClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            return None
+
+        async def get_node_status(self, api_url: str, api_key: str, timeout: float | None = None):
+            raise TimeoutError("node unreachable")
+
+    with (
+        patch.object(admin_nodes_service, "XrayNodeClient", _StatusFailClient),
+        patch.object(admin_nodes_service, "session_scope", _dummy_session_scope),
+        patch.object(admin_nodes_service, "get_server_by_id", new=AsyncMock(side_effect=_fake_get_by_id)),
+        patch.object(admin_nodes_service, "update_server", new=AsyncMock(side_effect=_fake_update_server)),
+        patch.object(node_monitor, "get_all_servers", new=AsyncMock(return_value=[eu30, ru_hub])),
+        patch.object(node_monitor, "get_server_by_id", new=AsyncMock(side_effect=_fake_get_by_id)),
+        patch.object(node_monitor, "update_server", new=AsyncMock(side_effect=_fake_update_server)),
+        patch("services.topology_sync_service.sync_v2_topology_to_nodes_nonblocking", topo_sync_fallback),
+    ):
+        await queued_tasks[0]()
+
+    assert "blocked_eu_ids" not in ru_hub.extra_data
+    assert "bridge_health_state" not in ru_hub.extra_data
+    topo_sync_fallback.assert_awaited_once()
