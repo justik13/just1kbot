@@ -176,6 +176,15 @@ def merge_v2_extra_data(
         if clean_loc:
             merged["location_code"] = clean_loc
 
+    raw_relay_port = _pick("relay_port")
+    if raw_relay_port is not None and not isinstance(raw_relay_port, bool):
+        try:
+            relay_port_int = int(str(raw_relay_port).strip())
+            if 1 <= relay_port_int <= 65535:
+                merged["relay_port"] = relay_port_int
+        except (TypeError, ValueError):
+            pass
+
     cdn_domains = merged.get("cdn_domains")
     if isinstance(cdn_domains, dict):
         tf_dom = cdn_domains.get("cdn_turboflare")

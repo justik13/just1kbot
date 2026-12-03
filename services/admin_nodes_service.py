@@ -36,6 +36,7 @@ from services.audit_service import AuditService
 from services.workers.node_monitor import (
     _build_v2_extra_patch,
     apply_v2_extra_patch,
+    clear_eu_bridge_block_state_on_ru_hubs,
     reset_server_monitor_state,
 )
 from services.xray_node_client import XrayNodeClient
@@ -887,6 +888,70 @@ async def toggle_node(
             VlessSubscriptionService.sync_all_active_to_server_background(sid)
 
         queue_post_commit_task(session, _sync_topology_then_ru)
+    elif target_active and role == "eu_hub":
+        eu_sid = updated.id
+        eu_api_url = get_server_xray_api_url(updated)
+        eu_api_key = updated.api_key
+
+        async def _refresh_eu_hub_and_sync_topology(
+            sid: int = eu_sid,
+            api_url: str | None = eu_api_url,
+            api_key: str | None = eu_api_key,
+        ) -> None:
+            from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
+
+            discovered_relay_port: int | None = None
+            if api_url and api_key:
+                try:
+                    async with XrayNodeClient(timeout=3.0) as client:
+                        ok, status_data, err = await client.get_node_status(
+                            api_url, api_key, timeout=3.0
+                        )
+                    if ok and isinstance(status_data, dict):
+                        raw_rp = status_data.get("relay_port")
+                        if raw_rp is not None and not isinstance(raw_rp, bool):
+                            try:
+                                rp_int = int(str(raw_rp).strip())
+                                if 1 <= rp_int <= 65535:
+                                    discovered_relay_port = rp_int
+                            except (TypeError, ValueError):
+                                pass
+                    elif err:
+                        logger.warning(
+                            "Pre-enable EU hub %s status refresh failed (%s); continuing.",
+                            sid,
+                            err,
+                        )
+                except Exception as exc:
+                    logger.warning(
+                        "Pre-enable EU hub %s status refresh error (%s); continuing.",
+                        sid,
+                        exc,
+                    )
+
+            try:
+                async with session_scope() as post_session:
+                    if discovered_relay_port is not None:
+                        fresh_eu = await get_server_by_id(post_session, sid, for_update=True)
+                        if fresh_eu is not None:
+                            fresh_extra = dict(fresh_eu.extra_data or {})
+                            if fresh_extra.get("relay_port") != discovered_relay_port:
+                                fresh_extra["relay_port"] = discovered_relay_port
+                                await update_server(post_session, fresh_eu, extra_data=fresh_extra)
+                    await clear_eu_bridge_block_state_on_ru_hubs(post_session, sid)
+            except Exception as exc:
+                logger.warning(
+                    "Pre-enable EU hub %s DB refresh/block cleanup failed (%s); continuing.",
+                    sid,
+                    exc,
+                )
+
+            try:
+                await sync_v2_topology_to_nodes_nonblocking()
+            except Exception as exc:
+                logger.warning("Post-enable EU hub %s topology sync failed (%s).", sid, exc)
+
+        queue_post_commit_task(session, _refresh_eu_hub_and_sync_topology)
     else:
         _queue_topology_sync(session)
     await AuditService.log_action(

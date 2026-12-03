@@ -514,6 +514,67 @@ def _build_bridge_reminder_alert(
     )
 
 
+async def clear_eu_bridge_block_state_on_ru_hubs(
+    session,
+    eu_id: int,
+    *,
+    servers_cache: list[Server] | None = None,
+) -> int:
+    """Clear stale blocked_eu_ids and bridge_health_state entries for eu_id across RU hubs."""
+    target_eu_id = int(eu_id)
+    eu_key = str(target_eu_id)
+    all_servers = await get_all_servers(session)
+    cache_by_id = {s.id: s for s in (servers_cache or ())}
+    cleared_count = 0
+
+    for srv in all_servers:
+        if get_server_role(srv) != "ru_hub":
+            continue
+        extra = srv.extra_data if isinstance(srv.extra_data, dict) else {}
+        raw_blocked = extra.get("blocked_eu_ids") or []
+        bh_state = extra.get("bridge_health_state") if isinstance(extra.get("bridge_health_state"), dict) else {}
+        has_blocked = any(str(x).isdigit() and int(x) == target_eu_id for x in raw_blocked)
+        has_bh = eu_key in bh_state
+        if not has_blocked and not has_bh:
+            continue
+
+        fresh_ru = await get_server_by_id(session, srv.id, for_update=True)
+        if fresh_ru is None:
+            continue
+        ru_extra = dict(fresh_ru.extra_data or {})
+        changed = False
+
+        fresh_blocked = [
+            int(x) for x in (ru_extra.get("blocked_eu_ids") or [])
+            if str(x).isdigit() and int(x) != target_eu_id
+        ]
+        if len(fresh_blocked) != len(ru_extra.get("blocked_eu_ids") or []):
+            if fresh_blocked:
+                ru_extra["blocked_eu_ids"] = sorted(set(fresh_blocked))
+            else:
+                ru_extra.pop("blocked_eu_ids", None)
+            changed = True
+
+        fresh_bh = dict(ru_extra.get("bridge_health_state") or {})
+        if eu_key in fresh_bh:
+            fresh_bh.pop(eu_key, None)
+            if fresh_bh:
+                ru_extra["bridge_health_state"] = fresh_bh
+            else:
+                ru_extra.pop("bridge_health_state", None)
+            changed = True
+
+        if changed:
+            await update_server(session, fresh_ru, extra_data=ru_extra)
+            srv.extra_data = ru_extra
+            cached_srv = cache_by_id.get(srv.id)
+            if cached_srv is not None:
+                cached_srv.extra_data = ru_extra
+            cleared_count += 1
+
+    return cleared_count
+
+
 async def _try_reenable_hosting_limit_server(
     bot: Bot,
     server: Server,
@@ -1664,6 +1725,7 @@ async def check_node_resources_and_alerts(bot: Bot):
             update_kwargs["next_check_at"] = None
 
         async with session_scope() as session:
+            eu_relay_port_changed = False
             # Monotonic CAS update for Xray generation
             if is_healthy and is_xray_node and xray_epoch:
                 prev_epoch = server.xray_instance_epoch
@@ -1699,6 +1761,9 @@ async def check_node_resources_and_alerts(bot: Bot):
                             flag_modified(updated_srv, "extra_data")
                             server.extra_data = extra
                             await session.flush()
+                            if "relay_port" in extra_patch and get_server_role(updated_srv) == "eu_hub":
+                                topology_dirty = True
+                                eu_relay_port_changed = True
                         update_kwargs.pop("extra_data", None)
 
                     # Trigger VLESS re-provisioning only if epoch changed or is unsynced on a VLESS sync target server (ru_hub)
@@ -1722,6 +1787,13 @@ async def check_node_resources_and_alerts(bot: Bot):
                 if applied and db_server is not None:
                     server.health_state = db_server.health_state
                     server.is_active = db_server.is_active
+                    if (
+                        isinstance(update_kwargs.get("extra_data"), dict)
+                        and "relay_port" in update_kwargs["extra_data"]
+                        and get_server_role(db_server) == "eu_hub"
+                    ):
+                        topology_dirty = True
+                        eu_relay_port_changed = True
                 if applied and expected_health_state != st.health_state:
                     topology_states = (ServerHealthState.PROBLEM, ServerHealthState.MANUAL_DISABLED)
                     if (
@@ -1735,6 +1807,9 @@ async def check_node_resources_and_alerts(bot: Bot):
                         topology_dirty = True
                 if db_server and not applied:
                     st.sync_from_db_server(db_server)
+
+            if eu_relay_port_changed:
+                await clear_eu_bridge_block_state_on_ru_hubs(session, server.id, servers_cache=servers)
 
         # 6. ВНЕШНИЕ ПОБОЧНЫЕ ЭФФЕКТЫ (TELEGRAM ALERT) ВЫПОЛНЯЮТСЯ СТРОГО ПОСЛЕ УСПЕШНОГО CAS
         if applied and alerts_to_send:
