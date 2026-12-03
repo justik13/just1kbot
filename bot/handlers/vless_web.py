@@ -947,7 +947,6 @@ async def serve_unified_subscription_feed(
                     std_servers,
                     exit_nodes=exit_nodes,
                     client_uuid=device_client_uuid,
-                    include_test_nodes=is_admin_user,
                     client_type=client_type,
                 )
                 route_entries.extend(std_entries)
@@ -984,9 +983,6 @@ async def serve_unified_subscription_feed(
                 ready_hubs = []
                 for hub in wi_hubs:
                     if constants.WHITE_INTERNET_CAPABILITY not in (hub.capabilities or []):
-                        continue
-                    hub_extra = hub.extra_data if isinstance(hub.extra_data, dict) else {}
-                    if hub_extra.get("test_only") and not is_admin_user:
                         continue
                     sync_entry = (
                         wi_sub.node_sync_state.get(str(hub.id))
@@ -1167,7 +1163,6 @@ async def serve_unified_subscription_feed(
                     std_servers,
                     exit_nodes=exit_nodes,
                     client_uuid=device_client_uuid,
-                    include_test_nodes=is_admin_user,
                     ping_url=str(std_cfg.get("ping_url") or constants.DEFAULT_AUTO_PING_URL),
                     client_type=client_type,
                     remarks=str(std_cfg.get("title") or "").strip() or None,

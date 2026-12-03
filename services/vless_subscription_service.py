@@ -17,7 +17,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
-from bot import texts
 from config.constants import (
     DEFAULT_FRAGMENT_INTERVAL,
     DEFAULT_FRAGMENT_LENGTH,
@@ -169,8 +168,6 @@ class VlessSubscriptionService:
         flag: str | None,
         raw_name: str,
         badge_raw: str | None = None,
-        *,
-        suffix: str = "",
     ) -> str:
         clean_flag = (flag or "🌐").strip()
         clean_name = str(raw_name or "")
@@ -182,8 +179,6 @@ class VlessSubscriptionService:
             label = f"{clean_flag} {clean_name}".strip()
         else:
             label = clean_name
-        if suffix and not label.endswith(suffix):
-            label = f"{label} {suffix}".strip()
 
         quoted_label = urllib.parse.quote(label)
         # INCY renders vector flag when emoji is the first character after #
@@ -253,34 +248,20 @@ class VlessSubscriptionService:
     def select_standard_hubs(
         ru_hubs: list[Server],
         eff_uuid: str,
-        *,
-        include_test_nodes: bool = False,
     ) -> tuple[Server | None, list[Server], list[Server]]:
         """Return (primary_prod_hub, manual_selected_hubs, all_eligible_hubs)."""
-        eligible = [
-            s
-            for s in ru_hubs
-            if include_test_nodes or not bool((s.extra_data or {}).get("test_only"))
-        ]
+        eligible = list(ru_hubs)
         if not eligible:
             return None, [], []
-        prod_hubs = [s for s in eligible if not bool((s.extra_data or {}).get("test_only"))]
-        test_hubs = [s for s in eligible if bool((s.extra_data or {}).get("test_only"))]
-        pool = prod_hubs or test_hubs
         healthy_pool = (
-            [s for s in pool if not has_server_ingress_problem(s) and get_server_load_score(s) < 85.0]
-            or [s for s in pool if not has_server_ingress_problem(s)]
-            or [s for s in pool if get_server_load_score(s) < 85.0]
-            or pool
+            [s for s in eligible if not has_server_ingress_problem(s) and get_server_load_score(s) < 85.0]
+            or [s for s in eligible if not has_server_ingress_problem(s)]
+            or [s for s in eligible if get_server_load_score(s) < 85.0]
+            or eligible
         )
         hub_idx = int(hashlib.md5(eff_uuid.encode()).hexdigest(), 16) % len(healthy_pool)
         primary_hub = healthy_pool[hub_idx]
-        selected: list[Server] = [primary_hub]
-        if include_test_nodes:
-            for th in test_hubs:
-                if th not in selected:
-                    selected.append(th)
-        return primary_hub, selected, eligible
+        return primary_hub, [primary_hub], eligible
 
     @staticmethod
     def _extract_sni_routes(extra: dict) -> list[dict[str, str]]:
@@ -310,7 +291,6 @@ class VlessSubscriptionService:
         exit_nodes: list[Server] | None = None,
         client_uuid: str | None = None,
         *,
-        include_test_nodes: bool = False,
         client_type: str = "incy",
     ) -> list[str]:
         """Generate VLESS TLS xtls-rprx-vision links.
@@ -326,7 +306,6 @@ class VlessSubscriptionService:
                 servers,
                 exit_nodes=exit_nodes,
                 client_uuid=client_uuid,
-                include_test_nodes=include_test_nodes,
                 client_type=client_type,
             )
         ]
@@ -338,7 +317,6 @@ class VlessSubscriptionService:
         exit_nodes: list[Server] | None = None,
         client_uuid: str | None = None,
         *,
-        include_test_nodes: bool = False,
         client_type: str = "incy",
     ) -> list[tuple[str | None, str]]:
         """Generate keyed `(route_key, link)` tuples for Standard VLESS TLS routes."""
@@ -378,13 +356,11 @@ class VlessSubscriptionService:
         eff_uuid = client_uuid or subscription.uuid
 
         _primary_hub, selected_hubs, _eligible_hubs = VlessSubscriptionService.select_standard_hubs(
-            ru_hubs, eff_uuid, include_test_nodes=include_test_nodes
+            ru_hubs, eff_uuid
         )
 
         for hub in selected_hubs:
             hub_extra = hub.extra_data if isinstance(hub.extra_data, dict) else {}
-            is_test_hub = bool(hub_extra.get("test_only"))
-            test_suffix = f"[TEST {hub.name[:16]}]" if is_test_hub else ""
             port, fp = VlessSubscriptionService._resolve_port_and_fp(hub_extra, client_type=client_type)
             frag_cfg = VlessSubscriptionService._resolve_fragment_settings(hub_extra)
             domain = str(hub_extra.get("domain") or hub_extra.get("vless_domain") or "").strip().lower()
@@ -407,7 +383,6 @@ class VlessSubscriptionService:
                         ex.country_flag,
                         ex_extra.get("vless_name") or ex.name,
                         ex_extra.get("server_description"),
-                        suffix=test_suffix,
                     )
                     explicit_sni = str(ex_extra.get("std_sni") or "").strip().lower()
                     target_sni = explicit_sni or route_by_code.get(loc_code, "") or domain
@@ -432,7 +407,6 @@ class VlessSubscriptionService:
                     hub.country_flag,
                     hub_extra.get("vless_name") or hub.name,
                     hub_extra.get("server_description"),
-                    suffix=test_suffix,
                 )
                 query = VlessSubscriptionService._append_fragment_query(
                     f"encryption=none&security=tls&sni={domain}&alpn=http/1.1&fp={fp}"
@@ -490,8 +464,6 @@ class VlessSubscriptionService:
         from services.white_internet_service import WhiteInternetService
 
         extra = server.extra_data if isinstance(server.extra_data, dict) else {}
-        is_test_hub = bool(extra.get("test_only"))
-        test_tag_suffix = f" [TEST {server.name[:16]}]" if is_test_hub else ""
         cdn_domains = extra.get("cdn_domains") if isinstance(extra.get("cdn_domains"), dict) else {}
         default_cdn = normalize_public_domain(
             cdn_domains.get("cdn_yandex")
@@ -631,14 +603,6 @@ class VlessSubscriptionService:
                     for r in cdn_locs:
                         eff_badges[r["code"]] = cdn_label[:30]
 
-                if test_tag_suffix:
-                    for r in cdn_locs:
-                        rc = r["code"]
-                        if rc in eff_names:
-                            eff_names[rc] = f"{eff_names[rc]}{test_tag_suffix}"
-                        else:
-                            r["name"] = f"{r.get('name') or texts.WL_VLESS_TAG}{test_tag_suffix}"
-
                 batch_links = WhiteInternetService.generate_xhttp_links(
                     subscription,
                     cdn_domain=loc_cdn,
@@ -659,13 +623,11 @@ class VlessSubscriptionService:
                     entries.append((route_key, lk))
 
             for cdn_type, loc_cdn, hub_path in direct_hub_entries:
-                direct_tag = f"{texts.WL_VLESS_TAG}{test_tag_suffix}" if test_tag_suffix else None
                 for lk in WhiteInternetService.generate_xhttp_links(
                     subscription,
                     cdn_domain=loc_cdn,
                     path=base_path,
                     include_direct_hub=True,
-                    direct_hub_tag=direct_tag,
                     cdn_type=cdn_type,
                     direct_hub_path=hub_path,
                     client_uuid=client_uuid,
@@ -680,13 +642,11 @@ class VlessSubscriptionService:
                     (turboflare_cdn, "cdn_turboflare"),
                 ):
                     if fallback_cdn:
-                        direct_tag = f"{texts.WL_VLESS_TAG}{test_tag_suffix}" if test_tag_suffix else None
                         for lk in WhiteInternetService.generate_xhttp_links(
                             subscription,
                             cdn_domain=fallback_cdn,
                             path=base_path,
                             include_direct_hub=True,
-                            direct_hub_tag=direct_tag,
                             cdn_type=fallback_type,
                             client_uuid=client_uuid,
                             node_extra=extra,
@@ -704,13 +664,11 @@ class VlessSubscriptionService:
             (turboflare_cdn, "cdn_turboflare"),
         ):
             if fallback_cdn:
-                direct_tag = f"{texts.WL_VLESS_TAG}{test_tag_suffix}" if test_tag_suffix else None
                 for lk in WhiteInternetService.generate_xhttp_links(
                     subscription,
                     cdn_domain=fallback_cdn,
                     path=base_path,
                     include_direct_hub=True,
-                    direct_hub_tag=direct_tag,
                     cdn_type=fallback_type,
                     client_uuid=client_uuid,
                     node_extra=extra,

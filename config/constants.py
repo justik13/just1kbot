@@ -108,14 +108,20 @@ WHITE_INTERNET_TOPUP_PACKS: dict[int, Decimal] = {
 }
 DEFAULT_WHITE_INTERNET_PATH = os.getenv("WHITE_INTERNET_XHTTP_PATH", "/assets/v1")
 DEFAULT_WHITE_INTERNET_PADDING_KEY = os.getenv("WHITE_INTERNET_PADDING_KEY", "dc")
-WHITE_INTERNET_TLS_FINGERPRINT = os.getenv("WHITE_INTERNET_TLS_FINGERPRINT", "firefox")
 DEFAULT_VLESS_TLS_FINGERPRINT = "firefox"
 VALID_VLESS_TLS_FINGERPRINTS = frozenset({
     "firefox",
     "hellochrome_155",
 })
+
+
+def _normalize_env_fp(env_var: str) -> str:
+    raw = os.getenv(env_var, DEFAULT_VLESS_TLS_FINGERPRINT).strip().lower()
+    return raw if raw in VALID_VLESS_TLS_FINGERPRINTS else DEFAULT_VLESS_TLS_FINGERPRINT
+
+
+WHITE_INTERNET_TLS_FINGERPRINT = _normalize_env_fp("WHITE_INTERNET_TLS_FINGERPRINT")
 VALID_FRAGMENT_PACKETS = frozenset({"tlshello", "1-3", "1", "all"})
-VALID_WI_ALPN_OPTIONS = frozenset({"h2,http/1.1", "h2", "http/1.1"})
 DEFAULT_FRAGMENT_PACKETS = "tlshello"
 DEFAULT_FRAGMENT_LENGTH = "10-30"
 DEFAULT_FRAGMENT_INTERVAL = "5-15"
@@ -123,7 +129,7 @@ DEFAULT_FRAGMENT_INTERVAL = "5-15"
 VALID_SUB_AUTO_MODES = frozenset({"off", "admins", "all"})
 DEFAULT_SUB_AUTO_MODE = "off"
 DEFAULT_AUTO_PING_URL = "https://www.gstatic.com/generate_204"
-AUTO_MAX_OUTBOUNDS = 6
+AUTO_MAX_OUTBOUNDS = 9
 
 _INT_OR_RANGE_RE = re.compile(r"^(\d+)(?:-(\d+))?$")
 
@@ -153,14 +159,6 @@ def normalize_int_or_range(
     return f"{low}-{high}" if match.group(2) is not None else str(low)
 
 
-def parse_int_or_range_for_json(val: object) -> int | str:
-    """Return int for single-number strings and 'min-max' for ranges (Xray Int32Range)."""
-    clean = str(val or "").strip()
-    if clean.isdigit():
-        return int(clean)
-    return clean
-
-
 def resolve_client_fingerprint(
     fp: str | None,
     *,
@@ -176,10 +174,9 @@ def resolve_client_fingerprint(
     if str(client_type or "").strip().lower() == "happ" and eff == "hellochrome_155":
         return "firefox"
     return eff
-_vless_fp_env = os.getenv("VLESS_TLS_FINGERPRINT", DEFAULT_VLESS_TLS_FINGERPRINT).strip().lower()
-VLESS_TLS_FINGERPRINT = (
-    _vless_fp_env if _vless_fp_env in VALID_VLESS_TLS_FINGERPRINTS else DEFAULT_VLESS_TLS_FINGERPRINT
-)
+
+
+VLESS_TLS_FINGERPRINT = _normalize_env_fp("VLESS_TLS_FINGERPRINT")
 DEFAULT_WHITE_INTERNET_SUB_PATH_PREFIX = "/sub/wl"
 WHITE_INTERNET_SUB_PATH_PREFIX = (
     os.getenv("WHITE_INTERNET_SUB_PATH_PREFIX", DEFAULT_WHITE_INTERNET_SUB_PATH_PREFIX)
@@ -326,7 +323,6 @@ __all__ = [
     "DEFAULT_WHITE_INTERNET_CHANNEL_URL",
     "DEFAULT_WHITE_INTERNET_SUPPORT_URL",
     "normalize_int_or_range",
-    "parse_int_or_range_for_json",
     "resolve_client_fingerprint",
     "OrderServiceType",
     "OrderStatus",
@@ -372,7 +368,6 @@ __all__ = [
     "VALID_FRAGMENT_PACKETS",
     "VALID_SUB_AUTO_MODES",
     "VALID_VLESS_TLS_FINGERPRINTS",
-    "VALID_WI_ALPN_OPTIONS",
     "VLESS_PROTOCOL",
     "VLESS_TLS_FINGERPRINT",
     "WebhookInboxStatus",

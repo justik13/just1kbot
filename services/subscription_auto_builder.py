@@ -240,7 +240,6 @@ def _build_auto_full_config(
     *,
     remarks: str,
     proxy_outbounds: list[dict[str, Any]],
-    primary_tag: str | None = None,
     tag_costs: dict[str, int] | None = None,
     ping_url: str,
     server_description: str | None = None,
@@ -249,12 +248,7 @@ def _build_auto_full_config(
     if len(proxy_outbounds) < 2:
         return None
 
-    if tag_costs is not None:
-        eff_costs = {tag: int(val) for tag, val in tag_costs.items() if int(val) > 0}
-    elif primary_tag:
-        eff_costs = {primary_tag: 10_000}
-    else:
-        eff_costs = {}
+    eff_costs = {tag: int(val) for tag, val in (tag_costs or {}).items() if int(val) > 0}
 
     ordered = sorted(proxy_outbounds, key=lambda ob: eff_costs.get(str(ob.get("tag") or ""), 0))
     fallback_tag = ordered[0]["tag"]
@@ -322,7 +316,6 @@ def build_standard_auto_card(
     exit_nodes: list[Server] | None = None,
     *,
     client_uuid: str | None = None,
-    include_test_nodes: bool = False,
     ping_url: str = DEFAULT_AUTO_PING_URL,
     client_type: str = "incy",
     remarks: str | None = None,
@@ -349,9 +342,7 @@ def build_standard_auto_card(
             discovered_exits.append(srv)
 
     eff_uuid = client_uuid or subscription.uuid
-    primary_hub, _selected, eligible = VlessSubscriptionService.select_standard_hubs(
-        ru_hubs, eff_uuid, include_test_nodes=include_test_nodes
-    )
+    primary_hub, _selected, eligible = VlessSubscriptionService.select_standard_hubs(ru_hubs, eff_uuid)
     if len(eligible) < 2:
         return None
 
@@ -401,9 +392,14 @@ def build_standard_auto_card(
         else:
             hubs_for_exit = ordered_hubs
 
+        seen_tag_locs: set[str] = set()
         for exit_idx, ex in enumerate(top_exits):
             ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
             loc_code = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
+            tag_loc = loc_code
+            if tag_loc in seen_tag_locs and getattr(ex, "id", None) is not None:
+                tag_loc = f"{loc_code}-{ex.id}"
+            seen_tag_locs.add(tag_loc)
             explicit_sni = str(ex_extra.get("std_sni") or "").strip().lower()
             try:
                 target_uuid = str(uuid.uuid5(uuid.UUID(eff_uuid), loc_code))
@@ -425,7 +421,7 @@ def build_standard_auto_card(
                 sni_routes = VlessSubscriptionService._extract_sni_routes(hub_extra)
                 route_by_code = {r["bridge_code"]: r["sni"] for r in sni_routes}
                 target_sni = explicit_sni or route_by_code.get(loc_code, "") or domain
-                tag = f"proxy-std-{hub.id}-{loc_code}" if loc_code else f"proxy-std-{hub.id}"
+                tag = f"proxy-std-{hub.id}-{tag_loc}" if tag_loc else f"proxy-std-{hub.id}"
                 is_primary = primary_hub is not None and hub.id == primary_hub.id
                 cost_val = prim_cost if is_primary else alt_cost
                 if cost_val > 0:
@@ -470,22 +466,32 @@ def build_bi_auto_card(
 
     eff_uuid = client_uuid or subscription.uuid
     top_exits = _select_ordered_exits(exit_nodes, custom_order, contour="bi")
-    exit_targets: list[str] = [
-        str((ex.extra_data or {}).get("location_code") or f"exit{ex.id}").strip().lower()
-        for ex in top_exits
-    ] or [""]
+    exit_targets: list[tuple[str, str]] = []
+    seen_bi_tag_locs: set[str] = set()
+    for ex in top_exits:
+        ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
+        raw_loc = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
+        tag_loc = raw_loc
+        if tag_loc in seen_bi_tag_locs and getattr(ex, "id", None) is not None:
+            tag_loc = f"{raw_loc}-{ex.id}"
+        seen_bi_tag_locs.add(tag_loc)
+        exit_targets.append((raw_loc, tag_loc))
 
-    prod_ready = [h for h in ready_hubs if not bool((h.extra_data or {}).get("test_only"))]
-    primary_hub = prod_ready[0] if prod_ready else ready_hubs[0]
+    has_exit_filter = bool(exit_targets)
+    if not has_exit_filter:
+        exit_targets = [("", "")]
+
+    sorted_hubs = sorted(ready_hubs, key=servers_repo.server_priority_sort_key)
+    primary_hub = sorted_hubs[0]
     primary_hub_id = primary_hub.id
-    # Place non-primary (including test_only) hubs first so Variant A puts the primary prod hub last.
-    hub_order = [*[h for h in ready_hubs if h.id != primary_hub_id], primary_hub]
+    # Place non-primary hubs first so Variant A puts the primary prod hub last.
+    hub_order = [*sorted_hubs[1:], primary_hub]
 
     outbounds: list[dict[str, Any]] = []
     tag_costs: dict[str, int] = {}
     seen_targets: set[tuple[str, int, str]] = set()
 
-    for exit_idx, ex_loc in enumerate(exit_targets):
+    for exit_idx, (ex_loc, tag_loc) in enumerate(exit_targets):
         if len(outbounds) >= AUTO_MAX_OUTBOUNDS:
             break
         reserved_later = 2 * (len(exit_targets) - 1 - exit_idx)
@@ -525,19 +531,18 @@ def build_bi_auto_card(
                         chosen_per_cdn[cdn_type] = (cdn_dom, loc_path)
                     elif not loc_code and cdn_type not in fallback_per_cdn:
                         fallback_per_cdn[cdn_type] = (cdn_dom, loc_path)
-                    elif cdn_type not in fallback_per_cdn:
-                        fallback_per_cdn[cdn_type] = (cdn_dom, loc_path)
 
-            for cdn_type, cdn_dom, fb_subpath in (
-                ("cdn_yandex", default_cdn, "default"),
-                ("cdn_turboflare", turboflare_cdn, "turboflare"),
-            ):
-                if cdn_type in chosen_per_cdn:
-                    continue
-                if cdn_type in fallback_per_cdn:
-                    chosen_per_cdn[cdn_type] = fallback_per_cdn[cdn_type]
-                elif cdn_dom:
-                    chosen_per_cdn[cdn_type] = (cdn_dom, f"{base_path}/{fb_subpath}")
+            if not has_exit_filter:
+                for cdn_type, cdn_dom, fb_subpath in (
+                    ("cdn_yandex", default_cdn, "default"),
+                    ("cdn_turboflare", turboflare_cdn, "turboflare"),
+                ):
+                    if cdn_type in chosen_per_cdn:
+                        continue
+                    if cdn_type in fallback_per_cdn:
+                        chosen_per_cdn[cdn_type] = fallback_per_cdn[cdn_type]
+                    elif cdn_dom:
+                        chosen_per_cdn[cdn_type] = (cdn_dom, f"{base_path}/{fb_subpath}")
 
             for cdn_type in ("cdn_yandex", "cdn_turboflare"):
                 if exit_added >= exit_budget or len(outbounds) >= AUTO_MAX_OUTBOUNDS:
@@ -552,7 +557,7 @@ def build_bi_auto_card(
                 extra_dict, fp, alpn_list = WhiteInternetService.resolve_xhttp_client_params(
                     cdn_type=cdn_type, node_extra=extra, client_type=client_type
                 )
-                tag = f"proxy-bi-{hub.id}-{cdn_type}-{ex_loc}" if ex_loc else f"proxy-bi-{hub.id}-{cdn_type}"
+                tag = f"proxy-bi-{hub.id}-{cdn_type}-{tag_loc}" if tag_loc else f"proxy-bi-{hub.id}-{cdn_type}"
                 cost_val = prim_cost if hub.id == primary_hub_id else alt_cost
                 if cost_val > 0:
                     tag_costs[tag] = cost_val
