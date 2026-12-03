@@ -55,10 +55,6 @@ class Settings(BaseSettings):
     DB_ENCRYPTION_KEY: str = Field(repr=False)
     DB_ENCRYPTION_KEYS: str = Field(default="", repr=False)
 
-    # ── Redis ──
-    REDIS_URL: str = Field(repr=False)
-    REDIS_PASSWORD: str = Field(repr=False)
-
     # ── YooKassa ──
     YOOKASSA_SHOP_ID: str
     YOOKASSA_SECRET_KEY: str = Field(repr=False)
@@ -133,8 +129,6 @@ class Settings(BaseSettings):
 
     @field_validator(
         "DATABASE_URL",
-        "REDIS_URL",
-        "REDIS_PASSWORD",
         "YOOKASSA_SHOP_ID",
         "YOOKASSA_SECRET_KEY",
         mode="before",

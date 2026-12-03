@@ -86,7 +86,7 @@ async def api_admin_broadcast_preview_handler(request: web.Request) -> web.Respo
                 service_scope=payload.service_scope,
             )
             label = await broadcast_service.resolve_audience_label(
-                session, payload.target_audience
+                payload.target_audience
             )
     except ValueError as exc:
         return safe_admin_error_response(exc)

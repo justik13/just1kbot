@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import traceback
@@ -141,10 +142,8 @@ class SensitiveDataFilter(logging.Filter):
 
             for key, val in list(record.__dict__.items()):
                 if key not in _STANDARD_LOG_RECORD_ATTRS and not key.startswith("_"):
-                    try:
+                    with contextlib.suppress(Exception):
                         record.__dict__[key] = _sanitize_extra_value(val)
-                    except Exception:
-                        pass
         except Exception:
             record.msg = "Log message redaction failed"
             record.args = ()

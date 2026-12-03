@@ -536,6 +536,40 @@ def _safe_user_error_response(exc: Exception, *, default_msg: str = "Не уда
     return web.json_response({"ok": False, "error": msg}, status=400)
 
 
+async def _execute_checkout(
+    request: web.Request,
+    ctx: Any,
+    action_label: str,
+    **checkout_kwargs: Any,
+) -> web.Response:
+    try:
+        async with session_scope() as session:
+            user = await _ensure_user(session, ctx)
+            try:
+                res = await OrderService.checkout_order(
+                    session,
+                    user_id=user.id,
+                    bot_username=_resolve_bot_username(request),
+                    **checkout_kwargs,
+                )
+            except order_service.PaymentCreationAmbiguousError as exc:
+                logger.warning("%s ambiguous gateway state for %s: %s", action_label, ctx.telegram_id, exc)
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "Платёжный шлюз долго отвечает. Если деньги списались, они зачислятся на баланс автоматически.",
+                    },
+                    status=503,
+                )
+            return web.json_response({"ok": True, **res})
+    except order_service.ServiceUnavailableError as exc:
+        logger.warning("%s unavailable for %s: %s", action_label, ctx.telegram_id, exc)
+        return web.json_response({"ok": False, "error": str(exc)}, status=503)
+    except Exception as exc:
+        logger.warning("%s error for %s: %s", action_label, ctx.telegram_id, exc)
+        return _safe_user_error_response(exc)
+
+
 async def api_user_standard_checkout_handler(request: web.Request) -> web.Response:
     """Purchase or extend Standard subscription with bonus-first balance + card/SBP fallback."""
     ctx, err_resp = require_authenticated_user(request)
@@ -546,37 +580,17 @@ async def api_user_standard_checkout_handler(request: web.Request) -> web.Respon
     if parse_err is not None or payload is None:
         return parse_err  # type: ignore[return-value]
 
-    try:
-        async with session_scope() as session:
-            user = await _ensure_user(session, ctx)
-            try:
-                res = await OrderService.checkout_order(
-                    session,
-                    user_id=user.id,
-                    service_type="standard",
-                    operation=payload.operation,
-                    device_limit=payload.device_limit,
-                    duration_days=payload.duration_days,
-                    use_balance=payload.use_balance,
-                    bot_username=_resolve_bot_username(request),
-                    idempotency_key=payload.idempotency_key,
-                )
-            except order_service.PaymentCreationAmbiguousError as exc:
-                logger.warning("Standard checkout ambiguous gateway state for %s: %s", ctx.telegram_id, exc)
-                return web.json_response(
-                    {
-                        "ok": False,
-                        "error": "Платёжный шлюз долго отвечает. Если деньги списались, они зачислятся на баланс автоматически.",
-                    },
-                    status=503,
-                )
-            return web.json_response({"ok": True, **res})
-    except order_service.ServiceUnavailableError as exc:
-        logger.warning("Standard checkout unavailable for %s: %s", ctx.telegram_id, exc)
-        return web.json_response({"ok": False, "error": str(exc)}, status=503)
-    except Exception as exc:
-        logger.warning("Standard checkout error for %s: %s", ctx.telegram_id, exc)
-        return _safe_user_error_response(exc)
+    return await _execute_checkout(
+        request,
+        ctx,
+        "Standard checkout",
+        service_type="standard",
+        operation=payload.operation,
+        device_limit=payload.device_limit,
+        duration_days=payload.duration_days,
+        use_balance=payload.use_balance,
+        idempotency_key=payload.idempotency_key,
+    )
 
 
 async def api_user_standard_downgrade_handler(request: web.Request) -> web.Response:
@@ -636,37 +650,17 @@ async def api_user_wi_checkout_handler(request: web.Request) -> web.Response:
         "add_slot": "add_device_slot",
         "topup": "topup",
     }
-    try:
-        async with session_scope() as session:
-            user = await _ensure_user(session, ctx)
-            try:
-                res = await OrderService.checkout_order(
-                    session,
-                    user_id=user.id,
-                    service_type="white_internet",
-                    operation=op_map[payload.action],
-                    device_limit=payload.device_limit,
-                    gb=payload.gb,
-                    use_balance=payload.use_balance,
-                    bot_username=_resolve_bot_username(request),
-                    idempotency_key=payload.idempotency_key,
-                )
-            except order_service.PaymentCreationAmbiguousError as exc:
-                logger.warning("WI checkout ambiguous gateway state for %s: %s", ctx.telegram_id, exc)
-                return web.json_response(
-                    {
-                        "ok": False,
-                        "error": "Платёжный шлюз долго отвечает. Если деньги списались, они зачислятся на баланс автоматически.",
-                    },
-                    status=503,
-                )
-            return web.json_response({"ok": True, **res})
-    except order_service.ServiceUnavailableError as exc:
-        logger.warning("WI checkout unavailable for %s: %s", ctx.telegram_id, exc)
-        return web.json_response({"ok": False, "error": str(exc)}, status=503)
-    except Exception as exc:
-        logger.warning("WI checkout error for %s: %s", ctx.telegram_id, exc)
-        return _safe_user_error_response(exc)
+    return await _execute_checkout(
+        request,
+        ctx,
+        "WI checkout",
+        service_type="white_internet",
+        operation=op_map[payload.action],
+        device_limit=payload.device_limit,
+        gb=payload.gb,
+        use_balance=payload.use_balance,
+        idempotency_key=payload.idempotency_key,
+    )
 
 
 async def api_user_wi_downgrade_handler(request: web.Request) -> web.Response:
@@ -713,35 +707,15 @@ async def api_user_topup_handler(request: web.Request) -> web.Response:
     if parse_err is not None or payload is None:
         return parse_err  # type: ignore[return-value]
 
-    try:
-        async with session_scope() as session:
-            user = await _ensure_user(session, ctx)
-            try:
-                res = await OrderService.checkout_order(
-                    session,
-                    user_id=user.id,
-                    service_type="topup",
-                    amount_rub=Decimal(payload.amount_rub),
-                    use_balance=False,
-                    bot_username=_resolve_bot_username(request),
-                    idempotency_key=payload.idempotency_key,
-                )
-            except order_service.PaymentCreationAmbiguousError as exc:
-                logger.warning("Topup ambiguous gateway state for %s: %s", ctx.telegram_id, exc)
-                return web.json_response(
-                    {
-                        "ok": False,
-                        "error": "Платёжный шлюз долго отвечает. Если деньги списались, они зачислятся на баланс автоматически.",
-                    },
-                    status=503,
-                )
-            return web.json_response({"ok": True, **res})
-    except order_service.ServiceUnavailableError as exc:
-        logger.warning("Topup unavailable for %s: %s", ctx.telegram_id, exc)
-        return web.json_response({"ok": False, "error": str(exc)}, status=503)
-    except Exception as exc:
-        logger.warning("Topup error for %s: %s", ctx.telegram_id, exc)
-        return _safe_user_error_response(exc)
+    return await _execute_checkout(
+        request,
+        ctx,
+        "Topup",
+        service_type="topup",
+        amount_rub=Decimal(payload.amount_rub),
+        use_balance=False,
+        idempotency_key=payload.idempotency_key,
+    )
 
 
 def _serialize_order_check_response(order: Order) -> dict[str, Any]:

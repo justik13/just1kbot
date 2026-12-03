@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import os
 import time
@@ -61,18 +62,13 @@ def _write_heartbeat(final: bool = False):
     try:
         temp_file = HEARTBEAT_FILE.with_suffix(".tmp")
         os.makedirs(HEARTBEAT_FILE.parent, exist_ok=True)
-        if final:
-            content = f"STOPPED {int(time.time())}\n"
-        else:
-            content = f"{int(time.time())}\n"
+        content = f"STOPPED {int(time.time())}\n" if final else f"{int(time.time())}\n"
         with open(temp_file, "w", encoding="utf-8") as f:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
         os.replace(temp_file, HEARTBEAT_FILE)
-        try:
+        with contextlib.suppress(PermissionError):
             os.chmod(HEARTBEAT_FILE, 0o640)
-        except PermissionError:
-            pass
     except Exception as e:
         logger.warning(f"Failed to write heartbeat file: {e}")

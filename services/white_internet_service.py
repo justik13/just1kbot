@@ -314,13 +314,11 @@ class WhiteInternetService:
             sub_device_limit = sub.pending_device_limit
         else:
             sub_device_limit = max(1, getattr(sub, "device_limit", 1) or 1)
-        tier_price = get_white_internet_tier_price(sub_device_limit)
         tier_base_bytes = sub_device_limit * WHITE_INTERNET_BASE_TRAFFIC_BYTES
 
         renewed = await white_internet_repo.renew_subscription_atomic(
             session,
             subscription_id=sub.id,
-            price_rub=tier_price,
             duration_days=duration_days,
             base_bytes=tier_base_bytes,
             target_device_limit=target_device_limit,
@@ -401,7 +399,6 @@ class WhiteInternetService:
     ):
         if pack_gb not in WHITE_INTERNET_TOPUP_PACKS:
             return False, texts.WL_INVALID_TOPUP_PACK.format(gb=pack_gb), None
-        pack_price = WHITE_INTERNET_TOPUP_PACKS[pack_gb]
         user = await lock_checkout_user(session, user_id)
         if user is None:
             return False, texts.WL_USER_NOT_FOUND, None
@@ -431,7 +428,7 @@ class WhiteInternetService:
         effective_devices = _effective_device_limit(sub)
         max_quota_allowed = effective_devices * WHITE_INTERNET_MAX_QUOTA_BYTES
         current_available = await white_internet_repo.get_available_quota_bytes(
-            session, sub.id, now
+            session, sub.id
         )
         if current_available + pack_bytes > max_quota_allowed:
             return (
@@ -448,7 +445,6 @@ class WhiteInternetService:
             session,
             subscription_id=sub.id,
             pack_gb=pack_gb,
-            price_rub=pack_price,
         )
 
         await session.flush()

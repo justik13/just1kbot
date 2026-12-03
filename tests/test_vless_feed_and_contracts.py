@@ -401,3 +401,13 @@ def test_build_bi_auto_card_and_subscription_json_array_plus_b64():
         build_subscription_json_array(ordered_items=[auto_card, manual_link], is_happ=True)
     )
     assert happ_payload[1]["outbounds"][0]["streamSettings"]["tlsSettings"]["fingerprint"] == "firefox"
+
+    stub_link = _make_inline_stub("Белый интернет: лимит исчерпан", "Продлите пакет")
+    stub_payload = json.loads(
+        build_subscription_json_array(ordered_items=[stub_link, auto_card], is_happ=True)
+    )
+    stub_ob = stub_payload[0]["outbounds"][0]
+    assert stub_ob["streamSettings"]["security"] == "none"
+    assert "tlsSettings" not in stub_ob["streamSettings"]
+    assert "flow" not in stub_ob["settings"]["vnext"][0]["users"][0]
+    assert stub_payload[0]["meta"] == {"serverDescription": "Продлите пакет"}

@@ -308,7 +308,6 @@ async def _adjust_grant_standard(
             user.telegram_id,
             days=payload.days,
             new_device_limit=target_limit,
-            admin_id=ctx.telegram_id,
             reason=note or "miniapp_admin_grant",
         )
     except ValueError as exc:

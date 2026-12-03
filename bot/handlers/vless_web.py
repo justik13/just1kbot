@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import functools
 import html
 import logging
@@ -299,10 +300,8 @@ async def _resolve_bot_username(request: web.Request) -> str:
     if username:
         _cached_bot_username = username
         if hasattr(request, "app") and not getattr(request.app, "frozen", False):
-            try:
+            with contextlib.suppress(Exception):
                 request.app["bot_username"] = username
-            except Exception:
-                pass
         return username
 
     return constants.DEFAULT_FALLBACK_BOT_USERNAME
@@ -473,7 +472,6 @@ def _build_unified_notice_response(
     upload_bytes: int,
     download_bytes: int,
     expire_ts: int,
-    is_happ: bool,
     ui_settings: dict[str, object] | None = None,
     extra_headers: dict[str, str] | None = None,
     desc_text: str | None = None,
@@ -735,7 +733,6 @@ async def serve_unified_subscription_feed(
                     upload_bytes=upload_bytes,
                     download_bytes=download_bytes,
                     expire_ts=expire_ts,
-                    is_happ=is_happ,
                     ui_settings=ui_settings,
                 )
 
@@ -801,7 +798,6 @@ async def serve_unified_subscription_feed(
                 upload_bytes=upload_bytes,
                 download_bytes=download_bytes,
                 expire_ts=fallback_exp_ts,
-                is_happ=is_happ,
                 ui_settings=ui_settings,
             )
 
@@ -896,7 +892,6 @@ async def serve_unified_subscription_feed(
                 upload_bytes=upload_bytes,
                 download_bytes=download_bytes,
                 expire_ts=expire_ts,
-                is_happ=is_happ,
                 ui_settings=ui_settings,
                 extra_headers={
                     "Device-Limit-Exceeded": "1",

@@ -141,6 +141,7 @@ def _build_tcp_tls_outbound(
     fp: str,
     alpn: list[str] | None = None,
     flow: str = "xtls-rprx-vision",
+    security: str = "tls",
     frag_cfg: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     user_obj: dict[str, Any] = {"id": uuid_str, "encryption": "none"}
@@ -148,13 +149,14 @@ def _build_tcp_tls_outbound(
         user_obj["flow"] = flow
     stream: dict[str, Any] = {
         "network": "tcp",
-        "security": "tls",
-        "tlsSettings": {
+        "security": security,
+    }
+    if security != "none":
+        stream["tlsSettings"] = {
             "serverName": sni,
             "fingerprint": fp or DEFAULT_VLESS_TLS_FINGERPRINT,
             "alpn": alpn if alpn else ["http/1.1"],
-        },
-    }
+        }
     if _extract_domain_hostname(address):
         stream["sockopt"] = dict(_USE_IPV4_SOCKOPT)
     fm = _fragment_finalmask(frag_cfg)
@@ -724,6 +726,7 @@ def _parse_vless_uri_to_entry(
         return vals[0] if vals else default
 
     net_type = _q("type", "tcp").strip().lower()
+    security = _q("security", "tls").strip().lower() or "tls"
     fp = resolve_client_fingerprint(
         _q("fp", VLESS_TLS_FINGERPRINT),
         client_type=client_type,
@@ -769,7 +772,8 @@ def _parse_vless_uri_to_entry(
             _q("fragmentInterval"),
         )
 
-    flow = _q("flow", "xtls-rprx-vision").strip()
+    default_flow = "" if security == "none" else "xtls-rprx-vision"
+    flow = _q("flow", default_flow).strip()
     outbound = _build_tcp_tls_outbound(
         tag,
         uuid_str=uuid_str,
@@ -779,6 +783,7 @@ def _parse_vless_uri_to_entry(
         fp=fp,
         alpn=alpn_list,
         flow=flow,
+        security=security,
         frag_cfg=frag_cfg,
     )
     return remarks, server_desc, outbound

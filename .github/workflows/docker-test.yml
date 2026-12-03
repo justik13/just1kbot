@@ -27,7 +27,6 @@ jobs:
           PUBKEY="$(sed -n 's/^# public key: //p' ci-key.txt)"
           test -n "$PUBKEY"
           DB_PASS='Pg_@#%^&*()_pass'
-          REDIS_PASS='Redis_!@#%_pass'
           cat > .env <<EOF
           BOT_TOKEN='123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11'
           ADMIN_IDS='[123456,654321]'
@@ -36,7 +35,6 @@ jobs:
           POSTGRES_USER='just1kbot'
           POSTGRES_PASSWORD='$DB_PASS'
           POSTGRES_DB='just1kbot_bot'
-          REDIS_PASSWORD='$REDIS_PASS'
           YOOKASSA_SHOP_ID='123456'
           YOOKASSA_SECRET_KEY='ci_test_secret'
           YOOKASSA_RETURN_URL='https://t.me/{bot_username}'
@@ -46,7 +44,6 @@ jobs:
           BACKUP_AGE_RECIPIENT='$PUBKEY'
           EOF
           echo "DB_PASS=$DB_PASS" >> "$GITHUB_ENV"
-          echo "REDIS_PASS=$REDIS_PASS" >> "$GITHUB_ENV"
 
       - name: Validate Compose Configuration
         shell: bash
@@ -84,17 +81,16 @@ jobs:
             fi
 
             DB_HEALTH="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_db 2>/dev/null || echo starting)"
-            REDIS_HEALTH="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_redis 2>/dev/null || echo starting)"
             BOT_HEALTH="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_app 2>/dev/null || echo starting)"
             CADDY_STATE="$(docker inspect --format='{{.State.Status}}' just1kbot_caddy 2>/dev/null || echo missing)"
-            echo "db=$DB_HEALTH redis=$REDIS_HEALTH bot=$BOT_HEALTH caddy=$CADDY_STATE"
+            echo "db=$DB_HEALTH bot=$BOT_HEALTH caddy=$CADDY_STATE"
 
-            if [ "$DB_HEALTH" = healthy ] && [ "$REDIS_HEALTH" = healthy ] && [ "$BOT_HEALTH" = healthy ] && [ "$CADDY_STATE" = running ]; then
+            if [ "$DB_HEALTH" = healthy ] && [ "$BOT_HEALTH" = healthy ] && [ "$CADDY_STATE" = running ]; then
               echo "All services are healthy and Caddy is running."
               break
             fi
 
-            if [ "$DB_HEALTH" = unhealthy ] || [ "$REDIS_HEALTH" = unhealthy ] || [ "$BOT_HEALTH" = unhealthy ] || [ "$CADDY_STATE" = exited ] || [ "$CADDY_STATE" = dead ]; then
+            if [ "$DB_HEALTH" = unhealthy ] || [ "$BOT_HEALTH" = unhealthy ] || [ "$CADDY_STATE" = exited ] || [ "$CADDY_STATE" = dead ]; then
               echo "A service became unhealthy or stopped!"
               docker compose -f docker-compose.yml -f docker-compose.ci.yml ps -a
               docker compose -f docker-compose.yml -f docker-compose.ci.yml logs --no-color

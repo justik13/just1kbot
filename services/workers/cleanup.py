@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import os
 import time
@@ -638,10 +639,8 @@ async def _retry_pending_webhooks() -> None:
                             notify_exc,
                         )
             finally:
-                try:
+                with contextlib.suppress(Exception):
                     await bot.session.close()
-                except Exception:
-                    pass
 
 
 async def _send_reconciliation_admin_alert(

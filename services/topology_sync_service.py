@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import logging
 import re
@@ -120,10 +121,8 @@ def _extract_ipv4(server: Server) -> str | None:
     extra = server.extra_data if isinstance(server.extra_data, dict) else {}
     candidates = [extra.get("ip")]
     if server.api_url:
-        try:
+        with contextlib.suppress(Exception):
             candidates.append(urlsplit(server.api_url).hostname)
-        except Exception:
-            pass
     for raw in candidates:
         cand = str(raw or "").strip()
         if not cand:
@@ -310,10 +309,8 @@ def build_v2_topology_links(
         raw_blocked = rh_extra.get("blocked_eu_ids") or []
         blocked_eu_ids: set[int] = set()
         for raw_bid in raw_blocked:
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 blocked_eu_ids.add(int(raw_bid))
-            except (TypeError, ValueError):
-                pass
 
         available_eu = [item for item in valid_eu if item[0].id not in blocked_eu_ids]
         if available_eu:

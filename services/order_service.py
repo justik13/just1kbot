@@ -546,56 +546,16 @@ class OrderService:
             await session.flush()
             return
 
-        # Legacy external non-topup order (pre-deploy compatibility)
-        if order.payment_method != "wallet":
-            from services.referral_bonus import grant_referral_bonus_for_topup
-
-            grant_result = await grant_referral_bonus_for_topup(
-                session,
-                purchaser_user_id=order.user_id,
-                order_id=str(order.id),
-                topup_amount=order.amount_rub,
-            )
-            if (
-                grant_result.referrer_bonus > 0
-                and grant_result.referrer_user_id is not None
-            ):
-                referrer_meta = dict(order.metadata_ or {})
-                referrer_meta["referrer_notify_pending"] = {
-                    "user_id": grant_result.referrer_user_id,
-                    "telegram_id": grant_result.referrer_telegram_id,
-                    "bonus": str(grant_result.referrer_bonus),
-                    "bonus_rate_pct": grant_result.bonus_rate_pct,
-                    "tier_upgraded": grant_result.tier_upgraded,
-                    "new_tier_name": grant_result.new_tier_name,
-                    "new_rate_pct": grant_result.new_rate_pct,
-                }
-                order.metadata_ = referrer_meta
-
-        if order.status != "refunded":
-            try:
-                async with savepoint(session):
-                    await FulfillmentService.fulfill_order(session, order)
-            except Exception as exc:
-                logger.error(
-                    "Legacy order %s fulfillment failed: %s; crediting real balance",
-                    order.id,
-                    exc,
-                )
-                if order.payment_method != "wallet" and order.amount_rub > 0:
-                    await create_order_credit(
-                        session,
-                        user_id=order.user_id,
-                        amount_rub=order.amount_rub,
-                        order_id=order.id,
-                        metadata={"source": "legacy_fulfill_fallback"},
-                    )
-                err_meta = dict(order.metadata_ or {})
-                err_meta["fulfillment_error"] = str(exc) or "Не удалось активировать подписку"
-                err_meta["requires_manual_review"] = True
-                order.metadata_ = err_meta
-                if hasattr(order, "_sa_instance_state"):
-                    flag_modified(order, "metadata_")
+        logger.error(
+            "Unexpected non-topup order %s (%s) in _settle_benefits; flagging manual review",
+            order.id,
+            order.service_type,
+        )
+        err_meta = dict(order.metadata_ or {})
+        err_meta["requires_manual_review"] = True
+        order.metadata_ = err_meta
+        if hasattr(order, "_sa_instance_state"):
+            flag_modified(order, "metadata_")
         await session.flush()
 
     @staticmethod

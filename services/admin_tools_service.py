@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+import contextlib
 from datetime import timedelta
 from decimal import Decimal
 import html
@@ -187,14 +188,12 @@ async def _run_mass_bonus_worker(
             f"Уведомлений доставлено: <b>{notified}</b>\n"
             f"Ошибок: <b>{failed}</b>"
         )
-        try:
+        with contextlib.suppress(Exception):
             await safe_send_message(
                 bot,
                 admin_id,
                 summary,
             )
-        except Exception:
-            pass
 
 
 async def start_mass_bonus(
@@ -297,7 +296,6 @@ async def _run_mass_extend_worker(
                             tg_id,
                             days=days,
                             new_device_limit=target_limit,
-                            admin_id=admin_id,
                             reason=reason or f"mass_extend:{batch_id}",
                         )
                         if updated is not None:
@@ -354,14 +352,12 @@ async def _run_mass_extend_worker(
             f"Уведомлений доставлено: <b>{notified}</b>\n"
             f"Ошибок: <b>{failed}</b>"
         )
-        try:
+        with contextlib.suppress(Exception):
             await safe_send_message(
                 bot,
                 admin_id,
                 summary,
             )
-        except Exception:
-            pass
 
 
 async def start_mass_extend(
@@ -700,10 +696,8 @@ async def list_finances(
                 User.username.ilike(f"%{escaped_user_q}%", escape="\\"),
                 User.first_name.ilike(f"%{escaped_user_q}%", escape="\\"),
             ])
-        try:
+        with contextlib.suppress(ValueError):
             conds.append(Order.id == UUID(clean_q))
-        except ValueError:
-            pass
         if clean_q.isdigit():
             num = int(clean_q)
             if 0 < num <= _MAX_INT64:

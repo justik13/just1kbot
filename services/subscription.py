@@ -413,7 +413,6 @@ class SubscriptionService:
         telegram_id: int,
         days: int,
         new_device_limit: int | None = None,
-        admin_id: int | None = None,
         reason: str | None = None,
     ) -> User | None:
         if days < 0:

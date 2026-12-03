@@ -5,15 +5,10 @@ services:
       # loopback so sibling CI jobs/processes cannot reach the database.
       # Production compose intentionally does not publish PostgreSQL.
       - "127.0.0.1:5432:5432"
-  redis:
-    ports:
-      # CI-only compatibility for host-side smoke-test tooling. Bound to
-      # loopback; production compose intentionally does not publish Redis.
-      - "127.0.0.1:6379:6379"
   bot:
     environment:
       # Run the application startup path without making real Telegram API
-      # calls or starting polling. DB, Redis, migrations and HTTP health are
+      # calls or starting polling. DB, migrations and HTTP health are
       # still exercised by the Docker smoke test.
       CI_TEST_MODE: "true"
   caddy:

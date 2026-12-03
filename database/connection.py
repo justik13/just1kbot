@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -201,10 +201,8 @@ async def close_db():
     lock = _get_db_lock()
     async with lock:
         if _engine:
-            try:
+            with suppress(Exception):
                 await _engine.dispose()
-            except Exception:
-                pass
             _engine = None
             _sessionmaker = None
             _engine_loop = None

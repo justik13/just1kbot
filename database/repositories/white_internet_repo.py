@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 import logging
 import secrets
 from uuid import uuid4
@@ -14,7 +13,6 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from config.constants import (
     WHITE_INTERNET_BASE_DURATION_DAYS,
-    WHITE_INTERNET_BASE_PRICE_RUB,
     WHITE_INTERNET_BASE_TRAFFIC_BYTES,
     WHITE_INTERNET_EXTRA_DEVICE_TRAFFIC_BYTES,
     WHITE_INTERNET_MAX_DEVICE_LIMIT,
@@ -118,7 +116,7 @@ async def get_subscription_with_lock(
 
 
 async def get_available_quota_bytes(
-    session: AsyncSession, subscription_id: int, now: datetime | None = None
+    session: AsyncSession, subscription_id: int
 ) -> int:
     sub = await get_subscription_by_id(session, subscription_id)
     if sub is None:
@@ -133,7 +131,6 @@ async def expire_subscription_atomic(
     subscription_id: int,
     *,
     reason: str = "subscription_expired",
-    now: datetime | None = None,
 ) -> WhiteInternetSubscription:
     sub = await get_subscription_with_lock(session, subscription_id)
     if sub is None:
@@ -198,7 +195,6 @@ async def renew_subscription_atomic(
     session: AsyncSession,
     *,
     subscription_id: int,
-    price_rub: Decimal = WHITE_INTERNET_BASE_PRICE_RUB,
     duration_days: int = WHITE_INTERNET_BASE_DURATION_DAYS,
     base_bytes: int | None = None,
     target_device_limit: int | None = None,
@@ -480,7 +476,6 @@ async def topup_quota_atomic(
     *,
     subscription_id: int,
     pack_gb: int,
-    price_rub: Decimal,
 ) -> int:
     now = now_utc()
     sub = await get_subscription_with_lock(session, subscription_id)
