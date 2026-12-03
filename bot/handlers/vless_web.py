@@ -830,7 +830,7 @@ async def serve_unified_subscription_feed(
                         tier = "family"
                     else:
                         tier = "basic"
-                    prefix = tariff_clean if tariff_clean else tier.capitalize()
+                    prefix = tariff_clean if tariff_clean else "Стандарт"
                     device_str = format_plural(landing_std_limit, texts.LANDING_DEVICE_FORMS_LABELS)
                     tariff_badge = f"{prefix} · {device_str}"
                     page_title = texts.LANDING_VLESS_PAGE_TITLE

@@ -8,7 +8,6 @@ from sqlalchemy.orm.attributes import flag_modified
 from config.constants import (
     VLESS_PROTOCOL,
     WHITE_INTERNET_CAPABILITY,
-    XRAY_PROTOCOL,
 )
 from config.enums import ServerHealthState, ServerLifecycleStatus
 from database.models import Server
@@ -71,22 +70,6 @@ def is_vless_sync_target_server(server) -> bool:
     if not server:
         return False
     return get_server_role(server) == "ru_hub" and is_vless_capable_server(server)
-
-
-def is_white_internet_hub_server(server) -> bool:
-    """Whether a server is a ru_hub gateway for White Internet contour."""
-    if not server:
-        return False
-    if get_server_role(server) in ("eu_hub", "exit_node"):
-        return False
-    caps = getattr(server, "capabilities", None) or []
-    if not isinstance(caps, (list, tuple, set)):
-        caps = []
-    raw_proto = getattr(server, "protocol", None)
-    proto = raw_proto.strip().lower() if isinstance(raw_proto, str) else ""
-    if WHITE_INTERNET_CAPABILITY in caps:
-        return True
-    return proto == XRAY_PROTOCOL and not is_vless_capable_server(server)
 
 
 def get_server_xray_api_url(server) -> str | None:
@@ -321,7 +304,6 @@ async def get_wi_capable_ru_hubs(session: AsyncSession) -> list[Server]:
         await session.scalars(
             select(Server)
             .where(
-                Server.protocol.in_([XRAY_PROTOCOL, VLESS_PROTOCOL]),
                 Server.is_active.is_(True),
                 Server.health_state == ServerHealthState.ONLINE,
                 Server.lifecycle_status == ServerLifecycleStatus.ACTIVE,
@@ -342,7 +324,6 @@ async def get_wi_revocation_ru_hubs(session: AsyncSession) -> list[Server]:
         await session.scalars(
             select(Server)
             .where(
-                Server.protocol.in_([XRAY_PROTOCOL, VLESS_PROTOCOL]),
                 Server.lifecycle_status.in_(
                     [ServerLifecycleStatus.ACTIVE, ServerLifecycleStatus.DECOMMISSIONING]
                 ),

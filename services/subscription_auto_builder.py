@@ -22,7 +22,6 @@ from config.constants import (
     VALID_FRAGMENT_PACKETS,
     VLESS_PROTOCOL,
     VLESS_TLS_FINGERPRINT,
-    XRAY_PROTOCOL,
     normalize_int_or_range,
     resolve_client_fingerprint,
 )
@@ -826,7 +825,7 @@ def build_subscription_json_array(
         if isinstance(item, dict):
             entries.append(item)
             continue
-        if isinstance(item, str) and item.startswith((f"{VLESS_PROTOCOL}://", f"{XRAY_PROTOCOL}://")):
+        if isinstance(item, str) and item.startswith(f"{VLESS_PROTOCOL}://"):
             manual_idx += 1
             entries.append(_build_manual_json_entry(item, manual_idx, is_happ=is_happ))
 

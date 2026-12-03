@@ -264,12 +264,6 @@ def build_v2_topology_links(
             "incoming_hubs": incoming_hubs,
         }
 
-    incoming_ru = []
-    for rh in active_ru:
-        rh_uid = _extract_bridge_uuid(rh)
-        if rh_uid:
-            incoming_ru.append({"code": f"ru{rh.id}", "uuid": rh_uid})
-
     for eu, _eu_ip, _eu_dom, eu_uid in valid_eu:
         exit_specs = []
         routes_specs = []
@@ -293,7 +287,6 @@ def build_v2_topology_links(
             })
         payloads[eu.id] = {
             "allowed_ru_ips": list(dict.fromkeys(ru_ips)),
-            "incoming_ru_hubs": incoming_ru,
             "exit_nodes": exit_specs,
             "routes": routes_specs,
         }

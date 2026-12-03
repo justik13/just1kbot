@@ -537,9 +537,9 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
             <div class="field">
                 <span id="stdPresetsLabel" style="font-size:12px; color:var(--text-secondary);">Быстрый выбор</span>
                 <div class="filter-pills" role="group" aria-labelledby="stdPresetsLabel">
-                    <button type="button" class="pill-btn ${devices === 2 ? "active" : ""}" aria-pressed="${devices === 2 ? "true" : "false"}" data-preset="2">Базовый · 2</button>
-                    <button type="button" class="pill-btn ${devices === 5 ? "active" : ""}" aria-pressed="${devices === 5 ? "true" : "false"}" data-preset="5">Семейный · 5</button>
-                    <button type="button" class="pill-btn ${devices === 10 ? "active" : ""}" aria-pressed="${devices === 10 ? "true" : "false"}" data-preset="10">Pro · 10</button>
+                    <button type="button" class="pill-btn ${devices === 2 ? "active" : ""}" aria-pressed="${devices === 2 ? "true" : "false"}" data-preset="2">2 устр.</button>
+                    <button type="button" class="pill-btn ${devices === 5 ? "active" : ""}" aria-pressed="${devices === 5 ? "true" : "false"}" data-preset="5">5 устр.</button>
+                    <button type="button" class="pill-btn ${devices === 10 ? "active" : ""}" aria-pressed="${devices === 10 ? "true" : "false"}" data-preset="10">10 устр.</button>
                 </div>
             </div>
             <div class="field">

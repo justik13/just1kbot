@@ -35,7 +35,6 @@ from bot import texts
 from bot.keyboards.notifications import (
     get_referral_bonus_keyboard,
 )
-from bot.texts import get_tariff_display_name
 from config.constants import WORKER_ERROR_SLEEP_INTERVAL
 from database.connection import session_scope
 from database.models import AccountLedgerEntry, Order, User
@@ -210,10 +209,10 @@ def _format_credit_push_text(
             else:
                 operation = texts.PAYMENT_OP_TITLE_WI_BOUGHT
     else:
-        tariff_name = get_tariff_display_name(device_limit or 2)
+        limit_val = device_limit or 2
+        tariff_name = f"Стандарт ({limit_val} устр.)"
         if op_lower == "upgrade":
             operation = texts.PAYMENT_OP_TITLE_WI_ADD_SLOTS
-            tariff_name = f"{tariff_name} ({device_limit or 2} устр.)"
         elif is_tariff_change:
             operation = texts.PAYMENT_OP_TITLE_CHANGE
         elif is_renewal:

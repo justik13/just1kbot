@@ -62,7 +62,6 @@ from database.repositories.servers_repo import (
     is_v2_node_server,
     is_vless_capable_server,
     is_vless_sync_target_server,
-    is_white_internet_hub_server,
     merge_v2_extra_data,
     update_server,
     update_server_health_snapshot,
@@ -932,7 +931,6 @@ async def check_node_resources_and_alerts(bot: Bot):
 
         has_xray = (
             is_vless_capable_server(server)
-            or is_white_internet_hub_server(server)
             or is_v2_node_server(server)
         )
 
