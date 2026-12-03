@@ -33,15 +33,18 @@ def test_sanitize_ascii_header():
 def test_make_inline_stub_structure():
     stub = _make_inline_stub("Ваша подписка истекла", "Подробнее в боте")
     assert stub.startswith("vless://00000000-0000-0000-0000-000000000000@127.0.0.1:443?")
-    # Check that serverDescription appears before the # fragment
-    assert "&serverDescription=" in stub
+    # serverDescription appears after the # fragment so URI parsers read remarks and badge cleanly
     q_part, fragment = stub.split("#", 1)
-    assert urllib.parse.unquote(fragment) == "Ваша подписка истекла"
+    assert "serverDescription=" not in q_part
+    assert "?serverDescription=" in fragment
+    remarks_part, frag_qs = fragment.split("?", 1)
+    assert urllib.parse.unquote(remarks_part) == "Ваша подписка истекла"
 
-    # Decode serverDescription from query params
-    params = urllib.parse.parse_qs(q_part.split("?", 1)[1])
-    assert "serverDescription" in params
-    desc_decoded = base64.b64decode(params["serverDescription"][0]).decode("utf-8")
+    frag_params = dict(
+        p.partition("=")[::2] for p in frag_qs.split("&") if "=" in p
+    )
+    assert "serverDescription" in frag_params
+    desc_decoded = base64.b64decode(urllib.parse.unquote(frag_params["serverDescription"])).decode("utf-8")
     assert desc_decoded == "Подробнее в боте"
 
 

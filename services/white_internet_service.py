@@ -1006,19 +1006,7 @@ class WhiteInternetService:
         client_uuid: str | None = None,
         node_extra: dict[str, Any] | None = None,
         client_type: str = "incy",
-        *,
-        # Backward compatibility aliases
-        include_origin: bool | None = None,
-        origin_tag: str | None = None,
-        origin_badge: str | None = None,
-        origin_path: str | None = None,
     ) -> list[str]:
-        if include_origin is not None:
-            include_direct_hub = include_origin
-        effective_tag = direct_hub_tag or origin_tag
-        effective_badge = direct_hub_badge or origin_badge
-        effective_path = direct_hub_path or origin_path
-
         extra_dict, fp, alpn_list = WhiteInternetService.resolve_xhttp_client_params(
             cdn_type=cdn_type, node_extra=node_extra, client_type=client_type
         )
@@ -1031,19 +1019,19 @@ class WhiteInternetService:
 
         if include_direct_hub:
             hub_tag_str = (
-                effective_tag.strip()
-                if effective_tag and isinstance(effective_tag, str) and effective_tag.strip()
+                direct_hub_tag.strip()
+                if direct_hub_tag and isinstance(direct_hub_tag, str) and direct_hub_tag.strip()
                 else texts.WL_VLESS_TAG
             )
             hub_tag_str = WhiteInternetService._ensure_country_flag(hub_tag_str, "ru")
-            if effective_badge and isinstance(effective_badge, str) and effective_badge.strip().lower() == "none":
+            if direct_hub_badge and isinstance(direct_hub_badge, str) and direct_hub_badge.strip().lower() == "none":
                 final_badge = None
-            elif effective_badge and isinstance(effective_badge, str) and effective_badge.strip():
-                final_badge = effective_badge.strip()
+            elif direct_hub_badge and isinstance(direct_hub_badge, str) and direct_hub_badge.strip():
+                final_badge = direct_hub_badge.strip()
             else:
                 final_badge = None
             hub_tag_formatted = WhiteInternetService._format_vless_tag(hub_tag_str, final_badge)
-            standalone_path = effective_path or (
+            standalone_path = direct_hub_path or (
                 f"{base}/turboflare" if str(cdn_type or "").strip().lower() == "cdn_turboflare" else f"{base}/default"
             )
             hub_link = f"vless://{eff_uuid}@{cdn_domain}:{port}?encryption=none&security=tls&sni={cdn_domain}&alpn={alpn_param}&fp={fp}&type=xhttp&path={urllib.parse.quote(standalone_path, safe='')}&mode=packet-up&mux=false&extra={extra_param}#{hub_tag_formatted}"
@@ -1083,6 +1071,3 @@ class WhiteInternetService:
                 links.append(link)
 
         return links
-
-    # Backward compatibility alias
-    generate_vless_links = generate_xhttp_links

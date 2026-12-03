@@ -341,9 +341,8 @@ function _openAutoCardModal(autoCfg, settingsState, nodes, onDone) {
         <div class="field">
             <label for="autoCardMode">Кому показывать</label>
             <select id="autoCardMode" name="mode" class="input">
-                <option value="all" ${autoCfg.mode === "all" ? "selected" : ""}>Всем пользователям</option>
-                <option value="admins" ${autoCfg.mode === "admins" ? "selected" : ""}>Только админам (тест)</option>
-                <option value="off" ${(autoCfg.mode || "off") === "off" ? "selected" : ""}>Выключена</option>
+                <option value="all" ${autoCfg.mode === "all" ? "selected" : ""}>Включена (видят все)</option>
+                <option value="off" ${autoCfg.mode !== "all" ? "selected" : ""}>Выключена</option>
             </select>
         </div>
         <div class="modal-subhead-row">
@@ -383,9 +382,8 @@ function _openAutoCardModal(autoCfg, settingsState, nodes, onDone) {
         const warnLine = !hasExits
             ? `<div style="color:var(--accent-amber);">Сейчас нет активных нод этого тарифа — клиентам не попадёт.</div>`
             : "";
-        const scopeNote = mode === "admins" ? " · видят только админы" : "";
         previewEl.innerHTML = `
-            <div class="meta-text">Как будет выглядеть в клиенте${scopeNote}:</div>
+            <div class="meta-text">Как будет выглядеть в клиенте:</div>
             <div><b>${escapeHtml(title)}</b>${badge ? ` <span class="muted">(${escapeHtml(badge)})</span>` : ""}</div>
             ${warnLine}
         `;
@@ -594,18 +592,18 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
     const stdAuto = autoCardsMap.standard || {
         key: "auto:standard",
         contour: "standard",
-        mode: settings.auto_mode || "off",
+        mode: "off",
         title: "⚡ Авто · Стандарт",
         badge: "Автовыбор сервера",
-        ping_url: settings.auto_ping_url || "https://www.gstatic.com/generate_204",
+        ping_url: "https://www.gstatic.com/generate_204",
     };
     const biAuto = autoCardsMap.bi || {
         key: "auto:bi",
         contour: "bi",
-        mode: settings.auto_mode || "off",
+        mode: "off",
         title: "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ",
         badge: "Автовыбор сервера",
-        ping_url: settings.auto_ping_url || "https://www.gstatic.com/generate_204",
+        ping_url: "https://www.gstatic.com/generate_204",
     };
 
     const itemsMap = new Map();
@@ -1295,7 +1293,7 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             : renderFlagHtml(item.flag, 18);
         const displayTitle = item.isAuto ? item.title.replace(/^⚡\s*/, "") : item.title;
         const metaChips = item.isAuto
-            ? `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span><span class="chip ${item.mode === "all" ? "chip-ok" : "chip-warn"}">${item.mode === "all" ? "Всем" : "Админам"}</span>`
+            ? `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span><span class="chip ${item.mode === "all" ? "chip-ok" : "chip-warn"}">${item.mode === "all" ? "Вкл" : "Выкл"}</span>`
             : `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span>${!item.isActive ? `<span class="chip chip-warn">Выкл</span>` : ""}`;
 
         const editBtn = document.createElement("button");

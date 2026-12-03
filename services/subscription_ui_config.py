@@ -200,28 +200,19 @@ def _parse_json_dict(raw: object) -> dict[str, Any]:
     return {}
 
 
-def normalize_auto_cards_dict(
-    raw_data: object,
-    *,
-    fallback_mode: str = constants.DEFAULT_SUB_AUTO_MODE,
-    fallback_ping_url: str = constants.DEFAULT_AUTO_PING_URL,
-) -> dict[str, dict[str, str]]:
-    """Normalize stored auto cards config with backward-compatible defaults."""
+def normalize_auto_cards_dict(raw_data: object) -> dict[str, dict[str, str]]:
+    """Normalize stored auto cards config with defaults."""
     data = _parse_json_dict(raw_data)
-    eff_fallback_mode = (
-        fallback_mode if fallback_mode in constants.VALID_SUB_AUTO_MODES else constants.DEFAULT_SUB_AUTO_MODE
-    )
-    eff_fallback_ping = (fallback_ping_url or "").strip() or constants.DEFAULT_AUTO_PING_URL
 
     out: dict[str, dict[str, str]] = {}
     for scope, meta in AUTO_CARD_DEFAULTS.items():
         entry = data.get(scope) if isinstance(data.get(scope), dict) else {}
         raw_mode = str(entry.get("mode") or "").strip().lower()
-        mode = raw_mode if raw_mode in constants.VALID_SUB_AUTO_MODES else eff_fallback_mode
+        mode = raw_mode if raw_mode in constants.VALID_SUB_AUTO_MODES else constants.DEFAULT_SUB_AUTO_MODE
         title = str(entry.get("title") or "").strip()[:120] or meta["default_title"]
         badge_raw = entry.get("badge")
         badge = meta["default_badge"] if badge_raw is None else str(badge_raw).strip()[:30]
-        ping_url = str(entry.get("ping_url") or "").strip()[:300] or eff_fallback_ping
+        ping_url = str(entry.get("ping_url") or "").strip()[:300] or constants.DEFAULT_AUTO_PING_URL
         out[scope] = {
             "key": meta["key"],
             "contour": meta["contour"],
@@ -237,20 +228,9 @@ def normalize_auto_cards_dict(
 
 
 async def load_auto_cards_config(session: AsyncSession) -> dict[str, dict[str, str]]:
-    """Load per-contour Auto cards config from SystemSetting with legacy fallback."""
-    legacy_mode_raw = str(
-        await get_system_setting(session, "sub_auto_mode", constants.DEFAULT_SUB_AUTO_MODE) or ""
-    ).strip().lower()
-    legacy_ping = str(
-        await get_system_setting(session, "sub_auto_ping_url", constants.DEFAULT_AUTO_PING_URL)
-        or constants.DEFAULT_AUTO_PING_URL
-    ).strip()
+    """Load per-contour Auto cards config from SystemSetting."""
     raw_cfg = await get_system_setting(session, AUTO_CARDS_SETTING_KEY, None)
-    return normalize_auto_cards_dict(
-        raw_cfg,
-        fallback_mode=legacy_mode_raw,
-        fallback_ping_url=legacy_ping,
-    )
+    return normalize_auto_cards_dict(raw_cfg)
 
 
 async def save_auto_cards_config(
@@ -259,7 +239,7 @@ async def save_auto_cards_config(
     *,
     updated_by: int | None = None,
 ) -> dict[str, dict[str, str]]:
-    """Persist per-contour Auto cards config and keep legacy keys aligned."""
+    """Persist per-contour Auto cards config."""
     current = await load_auto_cards_config(session)
     merged: dict[str, dict[str, str]] = {}
     for scope, meta in AUTO_CARD_DEFAULTS.items():
@@ -294,16 +274,6 @@ async def save_auto_cards_config(
 
     encoded = json.dumps(merged, ensure_ascii=False, separators=(",", ":"))
     await set_system_setting(session, AUTO_CARDS_SETTING_KEY, encoded, updated_by=updated_by)
-
-    modes = {merged["standard"]["mode"], merged["bi"]["mode"]}
-    legacy_mode = "all" if "all" in modes else ("admins" if "admins" in modes else "off")
-    await set_system_setting(session, "sub_auto_mode", legacy_mode, updated_by=updated_by)
-    await set_system_setting(
-        session,
-        "sub_auto_ping_url",
-        merged["standard"]["ping_url"] or constants.DEFAULT_AUTO_PING_URL,
-        updated_by=updated_by,
-    )
     return normalize_auto_cards_dict(merged)
 
 

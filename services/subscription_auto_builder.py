@@ -601,13 +601,15 @@ def _parse_vless_uri_to_entry(
     remarks = urllib.parse.unquote(remarks_part).strip() or f"Server {index}"
     server_desc: str | None = None
     if frag_qs_raw:
-        frag_qs = urllib.parse.parse_qs(frag_qs_raw)
-        raw_desc = (frag_qs.get("serverDescription") or [""])[0]
-        if raw_desc:
-            try:
-                server_desc = base64.b64decode(raw_desc).decode("utf-8").strip() or None
-            except Exception:
-                server_desc = None
+        for param in frag_qs_raw.split("&"):
+            p_key, _, p_val = param.partition("=")
+            if p_key == "serverDescription" and p_val:
+                raw_desc = urllib.parse.unquote(p_val)
+                try:
+                    server_desc = base64.b64decode(raw_desc).decode("utf-8").strip() or None
+                except Exception:
+                    server_desc = None
+                break
 
     def _q(key: str, default: str = "") -> str:
         vals = qs.get(key)
@@ -722,18 +724,13 @@ def _build_manual_json_entry(link: str, index: int, *, is_happ: bool) -> dict[st
 
 def build_subscription_json_array(
     *,
-    auto_cards: list[dict[str, Any]] = (),
-    manual_links: list[str] = (),
+    ordered_items: list[dict[str, Any] | str],
     is_happ: bool,
-    ordered_items: list[dict[str, Any] | str] | None = None,
 ) -> str:
-    """Serialize Auto Full Config card(s) + manual links in exact display order."""
+    """Serialize ordered Auto Full Config card(s) and manual links into a JSON array."""
     entries: list[dict[str, Any]] = []
-    source_items: list[dict[str, Any] | str] = (
-        list(ordered_items) if ordered_items is not None else [*auto_cards, *manual_links]
-    )
     manual_idx = 0
-    for item in source_items:
+    for item in ordered_items:
         if isinstance(item, dict):
             entries.append(item)
             continue

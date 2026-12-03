@@ -126,7 +126,7 @@ DEFAULT_FRAGMENT_PACKETS = "tlshello"
 DEFAULT_FRAGMENT_LENGTH = "10-30"
 DEFAULT_FRAGMENT_INTERVAL = "5-15"
 
-VALID_SUB_AUTO_MODES = frozenset({"off", "admins", "all"})
+VALID_SUB_AUTO_MODES = frozenset({"off", "all"})
 DEFAULT_SUB_AUTO_MODE = "off"
 DEFAULT_AUTO_PING_URL = "https://www.gstatic.com/generate_204"
 AUTO_MAX_OUTBOUNDS = 9

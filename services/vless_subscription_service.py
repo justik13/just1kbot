@@ -154,15 +154,6 @@ class VlessSubscriptionService:
 
         return [payload for _, payload in [*ordered, *unkeyed]]
 
-    @classmethod
-    def sort_subscription_link_entries(
-        cls,
-        entries: list[tuple[str | None, str]],
-        custom_order: list[str] | None,
-    ) -> list[str]:
-        """Sort keyed feed link entries according to custom_order while preserving fallback positions."""
-        return cls.sort_subscription_entries(entries, custom_order)
-
     @staticmethod
     def _build_vless_fragment(
         flag: str | None,
@@ -199,7 +190,7 @@ class VlessSubscriptionService:
         except (ValueError, TypeError):
             port = 443
 
-        raw_fp = extra.get("fp") or extra.get("fingerprint") or ""
+        raw_fp = extra.get("fp") or ""
         fp = resolve_client_fingerprint(str(raw_fp), client_type=client_type, default=VLESS_TLS_FINGERPRINT)
         return port, fp
 
@@ -420,33 +411,6 @@ class VlessSubscriptionService:
                     entries.append((None, link))
 
         return entries
-
-    @staticmethod
-    def generate_bi_xhttp_links(
-        subscription: WhiteInternetSubscription,
-        server: Server,
-        exit_nodes: list[Server] | None = None,
-        *,
-        client_uuid: str | None = None,
-        cdn_label_mode: str = "name",
-        cdn_yandex_label: str = "Yandex",
-        cdn_turboflare_label: str = "Turboflare",
-        client_type: str = "incy",
-    ) -> list[str]:
-        """Generate 3-layer XHTTP links for White Internet using xhttp_locations."""
-        return [
-            link
-            for _, link in VlessSubscriptionService.generate_bi_xhttp_link_entries(
-                subscription,
-                server,
-                exit_nodes=exit_nodes,
-                client_uuid=client_uuid,
-                cdn_label_mode=cdn_label_mode,
-                cdn_yandex_label=cdn_yandex_label,
-                cdn_turboflare_label=cdn_turboflare_label,
-                client_type=client_type,
-            )
-        ]
 
     @staticmethod
     def generate_bi_xhttp_link_entries(
