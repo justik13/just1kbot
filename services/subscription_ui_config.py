@@ -29,14 +29,14 @@ AUTO_CARD_DEFAULTS: dict[str, dict[str, str]] = {
         "key": "auto:standard",
         "contour": "standard",
         "default_title": "⚡ Авто · Стандарт",
-        "default_badge": "Автовыбор канала",
+        "default_badge": "Автовыбор сервера",
         "default_ping_url": constants.DEFAULT_AUTO_PING_URL,
     },
     "bi": {
         "key": "auto:bi",
         "contour": "bi",
         "default_title": "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ",
-        "default_badge": "Автовыбор канала",
+        "default_badge": "Автовыбор сервера",
         "default_ping_url": constants.DEFAULT_AUTO_PING_URL,
     },
 }

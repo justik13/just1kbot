@@ -331,7 +331,7 @@ export function openLocationSubModal(node, onDone, { focusRoute = null } = {}) {
 function _openAutoCardModal(autoCfg, settingsState, nodes, onDone) {
     const scope = autoCfg.contour === "standard" ? "standard" : "bi";
     const defTitle = autoCfg.default_title || (scope === "standard" ? "⚡ Авто · Стандарт" : "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ");
-    const defBadge = autoCfg.default_badge ?? "Автовыбор канала";
+    const defBadge = autoCfg.default_badge ?? "Автовыбор сервера";
     const defPingUrl = autoCfg.default_ping_url || "https://www.gstatic.com/generate_204";
 
     const box = document.createElement("form");
@@ -596,7 +596,7 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
         contour: "standard",
         mode: settings.auto_mode || "off",
         title: "⚡ Авто · Стандарт",
-        badge: "Автовыбор канала",
+        badge: "Автовыбор сервера",
         ping_url: settings.auto_ping_url || "https://www.gstatic.com/generate_204",
     };
     const biAuto = autoCardsMap.bi || {
@@ -604,7 +604,7 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
         contour: "bi",
         mode: settings.auto_mode || "off",
         title: "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ",
-        badge: "Автовыбор канала",
+        badge: "Автовыбор сервера",
         ping_url: settings.auto_ping_url || "https://www.gstatic.com/generate_204",
     };
 
