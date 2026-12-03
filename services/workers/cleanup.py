@@ -3,6 +3,7 @@ import contextlib
 import logging
 import os
 import time
+import uuid
 from datetime import timedelta
 from typing import Any
 
@@ -29,6 +30,8 @@ logger = logging.getLogger(__name__)
 CLEANUP_START_DELAY = 60.0
 CLEANUP_LOOP_INTERVAL = 3600.0
 VLESS_RECONCILE_INTERVAL = 120.0
+VLESS_INVENTORY_DRIFT_INTERVAL = 600.0
+VLESS_INVENTORY_DRIFT_FAIL_BACKOFF = 120.0
 RECONCILE_LOOP_INTERVAL = 60.0
 OLD_RECORDS_INTERVAL = 86400.0
 
@@ -37,6 +40,8 @@ WEBHOOK_INBOX_RETENTION_DAYS = 30
 
 _last_vless_reconcile: float | None = None
 _last_old_cleanup: float = 0.0
+_last_vless_inventory_sweep_by_server: dict[int, float] = {}
+_vless_inventory_fail_backoff: dict[int, float] = {}
 _pending_order_backoff_cache: TTLCache[Any, float] = TTLCache(maxsize=2000, ttl=300.0)
 _pending_webhook_backoff_cache: TTLCache[Any, float] = TTLCache(maxsize=2000, ttl=300.0)
 
@@ -64,6 +69,7 @@ async def cleanup_expired_subscriptions_loop(
             if _last_vless_reconcile is None or (now - _last_vless_reconcile) >= VLESS_RECONCILE_INTERVAL:
                 await _cleanup_expired_vless_network_grace()
                 await _sweep_vless_pending_revocations()
+                await _reconcile_vless_inventory_drift()
                 await _apply_due_white_internet_downgrades()
                 await _apply_due_standard_downgrades()
                 _last_vless_reconcile = now
@@ -282,6 +288,333 @@ async def _sweep_vless_pending_revocations() -> None:
                 logger.warning("VLESS server epoch convergence failed for server %s: %s", srv_id, e)
     except Exception as e:
         logger.warning("Error in _sweep_vless_pending_revocations: %s", e)
+
+
+def _is_vless_inbound_tag(tag: str) -> bool:
+    return tag == "just1k-vless-direct" or tag.startswith("just1k-vless-")
+
+
+def _is_wi_inbound_tag(tag: str) -> bool:
+    return tag == "just1k-wl-default" or tag.startswith("just1k-wl-")
+
+
+async def _collect_expected_active_std_uuids() -> set[str]:
+    """Compute the full set of active Standard (:std) base and derived exit UUIDs from DB."""
+    from database.models import UserDevice
+    from services.vless_subscription_service import VlessSubscriptionService
+
+    user_devices_map: dict[int, list[str]] = {}
+    async with session_scope() as session:
+        stmt = (
+            select(VlessSubscription, User)
+            .join(User, User.id == VlessSubscription.user_id)
+            .where(
+                VlessSubscription.is_active.is_(True),
+                User.is_deleted.is_(False),
+                User.financial_hold.is_(False),
+            )
+        )
+        rows = (await session.execute(stmt)).all()
+
+        batch_user_ids = [user.id for _sub, user in rows]
+        if batch_user_ids:
+            dev_rows = (
+                await session.execute(
+                    select(UserDevice.user_id, UserDevice.device_uuid)
+                    .where(
+                        UserDevice.user_id.in_(batch_user_ids),
+                        UserDevice.device_uuid.is_not(None),
+                        UserDevice.std_priority >= 0,
+                    )
+                    .order_by(
+                        UserDevice.std_priority.desc(),
+                        UserDevice.first_seen_at.asc(),
+                        UserDevice.id.asc(),
+                    )
+                )
+            ).all()
+            for u_id, d_uuid in dev_rows:
+                clean_dev = str(d_uuid or "").strip()
+                if clean_dev:
+                    user_devices_map.setdefault(u_id, []).append(clean_dev)
+
+        exit_nodes = await VlessSubscriptionService.get_eligible_exit_nodes(session)
+        all_rev_exit_nodes = await VlessSubscriptionService.get_all_exit_nodes_for_revocation(session)
+
+    loc_codes, _ = VlessSubscriptionService._split_std_exit_location_codes(
+        exit_nodes, all_rev_exit_nodes
+    )
+
+    expected: set[str] = set()
+    for sub, user in rows:
+        if not SubscriptionService.check_vpn_access(user, vless_sub=sub):
+            continue
+        std_limit = max(
+            1,
+            int(
+                getattr(sub, "device_limit", None)
+                or getattr(user, "max_devices", None)
+                or 2
+            ),
+        )
+        for cl_uuid in user_devices_map.get(user.id, [])[:std_limit]:
+            clean_u = cl_uuid.strip().lower()
+            if not clean_u:
+                continue
+            expected.add(clean_u)
+            try:
+                base_u = uuid.UUID(clean_u)
+                for lc in loc_codes:
+                    expected.add(str(uuid.uuid5(base_u, lc)).lower())
+            except Exception:
+                pass
+
+    return expected
+
+
+async def _disable_orphaned_std_uuids_on_server(
+    client: Any,
+    server_id: int,
+    api_url: str,
+    api_key: str,
+    stale_uuids: list[str],
+    inv_versions_by_uuid: dict[str, int],
+    *,
+    node_epoch: str | None = None,
+) -> int:
+    """Deprovision orphaned Standard (:std) UUIDs on a single ru_hub with safe minimal monotonic versions."""
+    from services.xray_node_client import SyncResult, is_node_wide_batch_failure
+
+    version_by_uuid: dict[str, int] = {
+        u: (inv_versions_by_uuid[u] + 1) if inv_versions_by_uuid.get(u, 0) > 0 else 2
+        for u in stale_uuids
+    }
+    batch_payload: list[dict[str, Any]] = []
+    for u in stale_uuids:
+        item: dict[str, Any] = {
+            "uuid": u,
+            "is_active": False,
+            "desired_state": "disabled",
+            "version": version_by_uuid[u],
+            "service": "vless",
+        }
+        if node_epoch:
+            item["expected_node_epoch"] = node_epoch
+        batch_payload.append(item)
+
+    batch_supported, batch_succeeded, batch_failed = await client.batch_sync_clients(
+        api_url, api_key, batch_payload
+    )
+    deprovisioned = 0
+    if batch_supported:
+        deprovisioned += len(batch_succeeded)
+        if batch_failed and not batch_succeeded and is_node_wide_batch_failure(batch_failed):
+            logger.warning(
+                "Aborting Standard (:std) orphaned UUID cleanup on server %d due to node-wide batch failure: %s",
+                server_id,
+                next(iter(batch_failed.values())),
+            )
+            return deprovisioned
+        fallback_stale = [u for u in stale_uuids if u in batch_failed]
+    else:
+        fallback_stale = list(stale_uuids)
+
+    for stale_uuid in fallback_stale:
+        send_ver = version_by_uuid.get(stale_uuid, 2)
+        try:
+            resp = await client.sync_client(
+                api_url,
+                api_key,
+                stale_uuid,
+                is_active=False,
+                version=send_ver,
+                expected_node_epoch=node_epoch,
+                service="vless",
+            )
+            res = resp.result if hasattr(resp, "result") else resp[0]
+            if res == SyncResult.FENCED:
+                break
+            if res == SyncResult.ALREADY_NEWER:
+                raw_data = getattr(resp, "raw_data", None) or {}
+                if raw_data.get("state") == "disabled" and raw_data.get("all_inbounds_verified") is True:
+                    res = SyncResult.APPLIED
+                else:
+                    raw_v = raw_data.get("version")
+                    retry_ver = max(send_ver, int(raw_v) if isinstance(raw_v, int) else send_ver) + 1
+                    retry_resp = await client.sync_client(
+                        api_url,
+                        api_key,
+                        stale_uuid,
+                        is_active=False,
+                        version=retry_ver,
+                        expected_node_epoch=node_epoch,
+                        service="vless",
+                    )
+                    res = retry_resp.result if hasattr(retry_resp, "result") else retry_resp[0]
+                    if res == SyncResult.FENCED:
+                        break
+            if res == SyncResult.APPLIED:
+                deprovisioned += 1
+        except Exception as exc:
+            logger.warning(
+                "Failed deprovisioning orphaned Standard UUID %s*** on server %d: %s",
+                stale_uuid[:8],
+                server_id,
+                exc,
+            )
+
+    return deprovisioned
+
+
+async def _reconcile_vless_inventory_drift() -> int:
+    """Periodically reconcile Standard (:std) Xray inventory on active ru_hubs and deprovision orphaned UUIDs.
+
+    Fail-closed on DB or node API errors; strictly scoped to service='vless' (never touches white_internet).
+    """
+    from services.vless_subscription_service import VlessSubscriptionService
+    from services.xray_node_client import XrayNodeClient
+
+    try:
+        async with session_scope() as session:
+            servers = await VlessSubscriptionService.get_configured_vless_servers(session)
+            targets = VlessSubscriptionService._extract_node_targets(servers)
+    except Exception as exc:
+        logger.warning("Standard inventory drift check aborted (failed to load servers): %s", exc)
+        return 0
+
+    if not targets:
+        return 0
+
+    active_server_ids = {t[0] for t in targets}
+    for sid in list(_last_vless_inventory_sweep_by_server):
+        if sid not in active_server_ids:
+            _last_vless_inventory_sweep_by_server.pop(sid, None)
+    for sid in list(_vless_inventory_fail_backoff):
+        if sid not in active_server_ids:
+            _vless_inventory_fail_backoff.pop(sid, None)
+
+    now_mono = time.monotonic()
+    due_targets: list[tuple[int, str, str]] = []
+    for srv_id, api_url, api_key in targets:
+        backoff_until = _vless_inventory_fail_backoff.get(srv_id, 0.0)
+        if now_mono < backoff_until:
+            continue
+        last_ok = _last_vless_inventory_sweep_by_server.get(srv_id)
+        if last_ok is None or (now_mono - last_ok) >= VLESS_INVENTORY_DRIFT_INTERVAL:
+            due_targets.append((srv_id, api_url, api_key))
+
+    if not due_targets:
+        return 0
+
+    try:
+        expected_active_uuids = await _collect_expected_active_std_uuids()
+    except Exception as exc:
+        logger.warning("Standard inventory drift check aborted (DB error): %s", exc)
+        return 0
+
+    total_deprovisioned = 0
+    async with XrayNodeClient(timeout=15.0, max_retries=1) as client:
+        for server_id, api_url, api_key in due_targets:
+            try:
+                inv_ok, inv_data, inv_err = await client.get_inventory(
+                    api_url, api_key, service="vless"
+                )
+            except Exception as exc:
+                logger.debug("Standard inventory drift check skipped for server %d: %s", server_id, exc)
+                _vless_inventory_fail_backoff[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
+                continue
+
+            if not inv_ok or not isinstance(inv_data, dict) or not isinstance(inv_data.get("inventory"), dict):
+                if inv_err:
+                    logger.debug("Standard inventory drift check failed on server %d: %s", server_id, inv_err)
+                _vless_inventory_fail_backoff[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
+                continue
+
+            managed_inbounds = inv_data.get("managed_inbounds")
+            if managed_inbounds is not None and (
+                not isinstance(managed_inbounds, list)
+                or not any(_is_vless_inbound_tag(str(t)) for t in managed_inbounds)
+                or any(_is_wi_inbound_tag(str(t)) for t in managed_inbounds)
+            ):
+                logger.warning(
+                    "Standard inventory drift check skipped on server %d: unexpected managed_inbounds=%s",
+                    server_id,
+                    managed_inbounds,
+                )
+                _vless_inventory_fail_backoff[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
+                continue
+
+            _last_vless_inventory_sweep_by_server[server_id] = time.monotonic()
+            _vless_inventory_fail_backoff.pop(server_id, None)
+
+            inventory = inv_data["inventory"]
+            node_epoch = inv_data.get("node_epoch")
+            node_epoch_str = str(node_epoch).strip() if isinstance(node_epoch, str) and node_epoch.strip() else None
+
+            node_active_uuids: set[str] = set()
+            inv_versions_by_uuid: dict[str, int] = {}
+            for raw_cid, info in inventory.items():
+                if not isinstance(info, dict):
+                    continue
+                cid = str(raw_cid).strip().lower()
+                if not cid:
+                    continue
+                raw_ver = info.get("version")
+                if isinstance(raw_ver, int) and not isinstance(raw_ver, bool):
+                    inv_versions_by_uuid[cid] = raw_ver
+                if info.get("observed_state") not in ("active", "partial"):
+                    continue
+                inb_map = info.get("inbounds")
+                if isinstance(inb_map, dict) and inb_map:
+                    if not any(
+                        bool(present) and _is_vless_inbound_tag(str(tag))
+                        for tag, present in inb_map.items()
+                    ):
+                        continue
+                node_active_uuids.add(cid)
+
+            candidate_stale = sorted(node_active_uuids - expected_active_uuids)
+            if not candidate_stale:
+                continue
+
+            # Re-read DB truth immediately after get_inventory to close TOCTOU races (fail closed on error).
+            try:
+                fresh_expected = await _collect_expected_active_std_uuids()
+            except Exception as exc:
+                logger.warning(
+                    "Standard inventory drift revocation aborted on server %d (DB re-check error): %s",
+                    server_id,
+                    exc,
+                )
+                continue
+
+            stale_uuids = [u for u in candidate_stale if u not in fresh_expected]
+            if not stale_uuids:
+                continue
+
+            logger.info(
+                "Deprovisioning %d orphaned Standard (:std) UUIDs on server %d.",
+                len(stale_uuids),
+                server_id,
+            )
+            try:
+                total_deprovisioned += await _disable_orphaned_std_uuids_on_server(
+                    client,
+                    server_id,
+                    api_url,
+                    api_key,
+                    stale_uuids,
+                    inv_versions_by_uuid,
+                    node_epoch=node_epoch_str,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed deprovisioning orphaned Standard (:std) UUIDs on server %d: %s",
+                    server_id,
+                    exc,
+                )
+
+    return total_deprovisioned
 
 
 BATCH_DELETE_CHUNK_SIZE = 500

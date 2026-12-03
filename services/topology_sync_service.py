@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import ipaddress
+import json
 import logging
 import re
 import socket
@@ -76,10 +78,12 @@ _topology_sync_lock: asyncio.Lock | None = None
 _topology_sync_lock_loop: asyncio.AbstractEventLoop | None = None
 _topology_sync_running: bool = False
 _resync_requested: bool = False
+_resync_force_all: bool = False
 _sync_req_seq: int = 0
 _sync_completed_seq: int = 0
 _last_topology_sync_results: dict[int, bool] = {}
 _topology_retry_needed: bool = False
+_last_pushed_payload_hashes: dict[int, tuple[str | None, str]] = {}
 
 
 def is_topology_retry_pending() -> bool:
@@ -87,9 +91,19 @@ def is_topology_retry_pending() -> bool:
     return _topology_retry_needed
 
 
+def clear_topology_push_cache() -> None:
+    """Reset in-memory per-node last pushed topology payload hashes."""
+    _last_pushed_payload_hashes.clear()
+
+
+def _hash_topology_payload(payload: dict[str, Any]) -> str:
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
 def _get_topology_sync_lock() -> asyncio.Lock:
     global _topology_sync_lock, _topology_sync_lock_loop
-    global _topology_sync_running, _resync_requested, _sync_req_seq, _sync_completed_seq, _last_topology_sync_results, _topology_retry_needed
+    global _topology_sync_running, _resync_requested, _resync_force_all, _sync_req_seq, _sync_completed_seq, _last_topology_sync_results, _topology_retry_needed
     try:
         current_loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -99,10 +113,12 @@ def _get_topology_sync_lock() -> asyncio.Lock:
         _topology_sync_lock_loop = current_loop
         _topology_sync_running = False
         _resync_requested = False
+        _resync_force_all = False
         _sync_req_seq = 0
         _sync_completed_seq = 0
         _last_topology_sync_results = {}
         _topology_retry_needed = False
+        _last_pushed_payload_hashes.clear()
     return _topology_sync_lock
 
 
@@ -383,8 +399,13 @@ async def push_v2_topology_links(
     servers: list[Server],
     *,
     wi_secret_base_path: str | None = None,
+    only_changed: bool = False,
 ) -> dict[int, bool]:
-    """Compute and push v2 links.json to all eligible v2 nodes without holding a DB session."""
+    """Compute and push v2 links.json to all eligible v2 nodes without holding a DB session.
+
+    When ``only_changed=True``, nodes whose canonical payload hash and ``xray_instance_epoch``
+    match the last successfully pushed snapshot are skipped to avoid unnecessary Xray restarts.
+    """
     for srv in servers:
         if _is_node_eligible(srv) and not _extract_ipv4(srv):
             ip_res = await _extract_ipv4_async(srv)
@@ -394,7 +415,7 @@ async def push_v2_topology_links(
                 srv.extra_data = extra
     payloads = build_v2_topology_links(servers, wi_secret_base_path=wi_secret_base_path)
 
-    targets: list[tuple[int, str, str, dict[str, Any]]] = []
+    targets: list[tuple[int, str, str, dict[str, Any], str | None, str]] = []
     for srv in servers:
         if not srv.is_active or srv.health_state != ServerHealthState.ONLINE:
             continue
@@ -416,36 +437,53 @@ async def push_v2_topology_links(
                 srv.name,
             )
             continue
+        payload_hash = _hash_topology_payload(payload)
+        srv_epoch = getattr(srv, "xray_instance_epoch", None)
+        if only_changed and _last_pushed_payload_hashes.get(srv.id) == (srv_epoch, payload_hash):
+            continue
         api_url = get_server_xray_api_url(srv)
         if api_url and srv.api_key:
-            targets.append((srv.id, api_url, srv.api_key, payload))
+            targets.append((srv.id, api_url, srv.api_key, payload, srv_epoch, payload_hash))
 
     if not targets:
         return {}
 
-    async def _push_one(srv_id: int, api_url: str, api_key: str, payload: dict[str, Any]) -> tuple[int, bool]:
+    async def _push_one(
+        srv_id: int,
+        api_url: str,
+        api_key: str,
+        payload: dict[str, Any],
+        srv_epoch: str | None,
+        payload_hash: str,
+    ) -> tuple[int, bool]:
         try:
             async with XrayNodeClient(timeout=10.0) as client:
                 ok, _data, err = await client.update_node_links(api_url, api_key, payload)
-                if not ok:
+                if ok:
+                    _last_pushed_payload_hashes[srv_id] = (srv_epoch, payload_hash)
+                else:
                     logger.warning("Topology links sync failed for node %s (%s): %s", srv_id, _sanitize_url(api_url), err)
                 return srv_id, ok
         except Exception as exc:
             logger.warning("Topology links sync error for node %s (%s): %s", srv_id, _sanitize_url(api_url), exc)
             return srv_id, False
 
-    results = await asyncio.gather(*(_push_one(sid, url, key, pl) for sid, url, key, pl in targets))
+    results = await asyncio.gather(
+        *(_push_one(sid, url, key, pl, ep, ph) for sid, url, key, pl, ep, ph in targets)
+    )
     return dict(results)
 
 
-async def sync_v2_topology_to_nodes_nonblocking() -> dict[int, bool]:
+async def sync_v2_topology_to_nodes_nonblocking(*, only_changed: bool = False) -> dict[int, bool]:
     """Read servers in a short session and push v2 links.json outside any DB transaction."""
-    global _topology_sync_running, _resync_requested, _sync_req_seq, _sync_completed_seq, _last_topology_sync_results, _topology_retry_needed
+    global _topology_sync_running, _resync_requested, _resync_force_all, _sync_req_seq, _sync_completed_seq, _last_topology_sync_results, _topology_retry_needed
     from database.connection import session_scope
 
     lock = _get_topology_sync_lock()
     _sync_req_seq += 1
     my_seq = _sync_req_seq
+    if not only_changed:
+        _resync_force_all = True
     if _topology_sync_running or lock.locked():
         _resync_requested = True
 
@@ -456,6 +494,8 @@ async def sync_v2_topology_to_nodes_nonblocking() -> dict[int, bool]:
         try:
             while True:
                 _resync_requested = False
+                eff_only_changed = only_changed and not _resync_force_all
+                _resync_force_all = False
                 target_seq = _sync_req_seq
                 async with session_scope() as session:
                     servers = list(await get_all_servers(session))
@@ -472,6 +512,7 @@ async def sync_v2_topology_to_nodes_nonblocking() -> dict[int, bool]:
                 results = await push_v2_topology_links(
                     servers,
                     wi_secret_base_path=wi_secret_base_path,
+                    only_changed=eff_only_changed,
                 )
                 _last_topology_sync_results = dict(results)
                 _topology_retry_needed = any(not ok for ok in results.values())
