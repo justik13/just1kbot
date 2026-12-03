@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramForbiddenError
-from sqlalchemy import String, and_, cast, desc, func, or_, select, update
+from sqlalchemy import String, and_, cast, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.keyboards.notifications import (
@@ -30,6 +30,7 @@ from database.models import (
     WhiteInternetSubscription,
 )
 from database.repositories.account_ledger_repo import create_admin_adjustment
+from database.repositories.users_repo import mark_users_bot_blocked
 from database.repositories.vless_subscription_repo import get_or_create_subscription
 from services.audit_service import AuditService
 from services.broadcast_service import get_audience_targets
@@ -93,9 +94,7 @@ async def send_direct_message(
         )
     except TelegramForbiddenError as exc:
         async with session_scope() as session:
-            await session.execute(
-                update(User).where(User.id == user_id).values(is_bot_blocked=True)
-            )
+            await mark_users_bot_blocked(session, user_id)
         raise ValueError("Пользователь заблокировал бота") from exc
 
     async with session_scope() as session:
@@ -109,6 +108,14 @@ async def send_direct_message(
         )
 
     return {"user_id": user_id, "telegram_id": tg_id, "sent": True}
+
+
+async def _mark_user_blocked_detached(user_id: int) -> None:
+    try:
+        async with session_scope() as session:
+            await mark_users_bot_blocked(session, user_id)
+    except Exception:
+        pass
 
 
 async def _run_mass_bonus_worker(
@@ -167,13 +174,7 @@ async def _run_mass_bonus_worker(
                 )
                 notified += 1
             except TelegramForbiddenError:
-                try:
-                    async with session_scope() as session:
-                        await session.execute(
-                            update(User).where(User.id == uid).values(is_bot_blocked=True)
-                        )
-                except Exception:
-                    pass
+                await _mark_user_blocked_detached(uid)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -339,13 +340,7 @@ async def _run_mass_extend_worker(
                 )
                 notified += 1
             except TelegramForbiddenError:
-                try:
-                    async with session_scope() as session:
-                        await session.execute(
-                            update(User).where(User.id == uid).values(is_bot_blocked=True)
-                        )
-                except Exception:
-                    pass
+                await _mark_user_blocked_detached(uid)
             except asyncio.CancelledError:
                 raise
             except Exception:

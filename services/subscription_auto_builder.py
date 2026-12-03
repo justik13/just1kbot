@@ -586,6 +586,21 @@ def build_bi_auto_card(
     )
 
 
+def _parse_fragment_config(pkt_raw: str, len_raw: str, int_raw: str) -> dict[str, str]:
+    """Normalize fragment parameters from Happ or explicit URI query args."""
+    clean_pkt = pkt_raw.strip().lower()
+    pkt = clean_pkt if clean_pkt in VALID_FRAGMENT_PACKETS else DEFAULT_FRAGMENT_PACKETS
+    try:
+        f_len = normalize_int_or_range(len_raw, min_val=1, max_val=1500) or DEFAULT_FRAGMENT_LENGTH
+    except ValueError:
+        f_len = DEFAULT_FRAGMENT_LENGTH
+    try:
+        f_int = normalize_int_or_range(int_raw, min_val=1, max_val=500) or DEFAULT_FRAGMENT_INTERVAL
+    except ValueError:
+        f_int = DEFAULT_FRAGMENT_INTERVAL
+    return {"length": f_len, "interval": f_int, "packets": pkt}
+
+
 def _parse_vless_uri_to_entry(
     raw_link: str, index: int, *, client_type: str = "incy"
 ) -> tuple[str, str | None, dict[str, Any]]:
@@ -601,13 +616,15 @@ def _parse_vless_uri_to_entry(
     remarks = urllib.parse.unquote(remarks_part).strip() or f"Server {index}"
     server_desc: str | None = None
     if frag_qs_raw:
-        frag_qs = urllib.parse.parse_qs(frag_qs_raw)
-        raw_desc = (frag_qs.get("serverDescription") or [""])[0]
-        if raw_desc:
-            try:
-                server_desc = base64.b64decode(raw_desc).decode("utf-8").strip() or None
-            except Exception:
-                server_desc = None
+        for param in frag_qs_raw.split("&"):
+            p_key, _, p_val = param.partition("=")
+            if p_key == "serverDescription" and p_val:
+                raw_desc = urllib.parse.unquote(p_val)
+                try:
+                    server_desc = base64.b64decode(raw_desc).decode("utf-8").strip() or None
+                except Exception:
+                    server_desc = None
+                break
 
     def _q(key: str, default: str = "") -> str:
         vals = qs.get(key)
@@ -651,34 +668,13 @@ def _parse_vless_uri_to_entry(
     if happ_frag:
         parts = [p.strip() for p in happ_frag.split(",")]
         if len(parts) >= 3:
-            pkt = parts[2].lower() if parts[2].lower() in VALID_FRAGMENT_PACKETS else DEFAULT_FRAGMENT_PACKETS
-            try:
-                f_len = normalize_int_or_range(parts[0], min_val=1, max_val=1500) or DEFAULT_FRAGMENT_LENGTH
-            except ValueError:
-                f_len = DEFAULT_FRAGMENT_LENGTH
-            try:
-                f_int = normalize_int_or_range(parts[1], min_val=1, max_val=500) or DEFAULT_FRAGMENT_INTERVAL
-            except ValueError:
-                f_int = DEFAULT_FRAGMENT_INTERVAL
-            frag_cfg = {"length": f_len, "interval": f_int, "packets": pkt}
+            frag_cfg = _parse_fragment_config(parts[2], parts[0], parts[1])
     elif _q("fragmentPackets") or _q("fragmentLength") or _q("fragmentInterval"):
-        pkt_raw = _q("fragmentPackets", DEFAULT_FRAGMENT_PACKETS).strip().lower()
-        pkt = pkt_raw if pkt_raw in VALID_FRAGMENT_PACKETS else DEFAULT_FRAGMENT_PACKETS
-        try:
-            f_len = (
-                normalize_int_or_range(_q("fragmentLength"), min_val=1, max_val=1500)
-                or DEFAULT_FRAGMENT_LENGTH
-            )
-        except ValueError:
-            f_len = DEFAULT_FRAGMENT_LENGTH
-        try:
-            f_int = (
-                normalize_int_or_range(_q("fragmentInterval"), min_val=1, max_val=500)
-                or DEFAULT_FRAGMENT_INTERVAL
-            )
-        except ValueError:
-            f_int = DEFAULT_FRAGMENT_INTERVAL
-        frag_cfg = {"length": f_len, "interval": f_int, "packets": pkt}
+        frag_cfg = _parse_fragment_config(
+            _q("fragmentPackets", DEFAULT_FRAGMENT_PACKETS),
+            _q("fragmentLength"),
+            _q("fragmentInterval"),
+        )
 
     flow = _q("flow", "xtls-rprx-vision").strip()
     outbound = _build_tcp_tls_outbound(
@@ -722,24 +718,17 @@ def _build_manual_json_entry(link: str, index: int, *, is_happ: bool) -> dict[st
 
 def build_subscription_json_array(
     *,
-    auto_cards: list[dict[str, Any]] = (),
-    manual_links: list[str] = (),
+    ordered_items: list[dict[str, Any] | str],
     is_happ: bool,
-    ordered_items: list[dict[str, Any] | str] | None = None,
 ) -> str:
-    """Serialize Auto Full Config card(s) + manual links in exact display order."""
+    """Serialize ordered Auto Full Config card(s) and manual links into a JSON array."""
     entries: list[dict[str, Any]] = []
-    source_items: list[dict[str, Any] | str] = (
-        list(ordered_items) if ordered_items is not None else [*auto_cards, *manual_links]
-    )
     manual_idx = 0
-    for item in source_items:
+    for item in ordered_items:
         if isinstance(item, dict):
             entries.append(item)
             continue
-        if isinstance(item, str) and (
-            item.startswith(f"{VLESS_PROTOCOL}://") or item.startswith(f"{XRAY_PROTOCOL}://")
-        ):
+        if isinstance(item, str) and item.startswith((f"{VLESS_PROTOCOL}://", f"{XRAY_PROTOCOL}://")):
             manual_idx += 1
             entries.append(_build_manual_json_entry(item, manual_idx, is_happ=is_happ))
 

@@ -33,15 +33,18 @@ def test_sanitize_ascii_header():
 def test_make_inline_stub_structure():
     stub = _make_inline_stub("Ваша подписка истекла", "Подробнее в боте")
     assert stub.startswith("vless://00000000-0000-0000-0000-000000000000@127.0.0.1:443?")
-    # Check that serverDescription appears before the # fragment
-    assert "&serverDescription=" in stub
+    # serverDescription appears after the # fragment so URI parsers read remarks and badge cleanly
     q_part, fragment = stub.split("#", 1)
-    assert urllib.parse.unquote(fragment) == "Ваша подписка истекла"
+    assert "serverDescription=" not in q_part
+    assert "?serverDescription=" in fragment
+    remarks_part, frag_qs = fragment.split("?", 1)
+    assert urllib.parse.unquote(remarks_part) == "Ваша подписка истекла"
 
-    # Decode serverDescription from query params
-    params = urllib.parse.parse_qs(q_part.split("?", 1)[1])
-    assert "serverDescription" in params
-    desc_decoded = base64.b64decode(params["serverDescription"][0]).decode("utf-8")
+    frag_params = dict(
+        p.partition("=")[::2] for p in frag_qs.split("&") if "=" in p
+    )
+    assert "serverDescription" in frag_params
+    desc_decoded = base64.b64decode(urllib.parse.unquote(frag_params["serverDescription"])).decode("utf-8")
     assert desc_decoded == "Подробнее в боте"
 
 
@@ -92,7 +95,7 @@ def test_security_is_ip_allowed():
     assert is_ip_allowed(pub_ip)
 
 
-def test_generate_vless_links_standard_tcp_vision():
+def test_generate_vless_link_entries_standard_tcp_vision():
     from database.models import Server, VlessSubscription
     from config.enums import ServerHealthState, ServerLifecycleStatus
     from services.vless_subscription_service import VlessSubscriptionService
@@ -120,7 +123,7 @@ def test_generate_vless_links_standard_tcp_vision():
         extra_data={"location_code": "ee", "vless_name": "Эстония Exit"},
     )
 
-    links = VlessSubscriptionService.generate_vless_links(sub, [ru_hub], [ee_exit])
+    links = [lk for _, lk in VlessSubscriptionService.generate_vless_link_entries(sub, [ru_hub], [ee_exit])]
     assert len(links) == 1
     link = links[0]
     assert "type=tcp" in link
@@ -190,10 +193,211 @@ def test_get_server_load_score_and_dynamic_bypass():
     )
 
     sub = VlessSubscription(uuid="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
-    links = VlessSubscriptionService.generate_vless_links(sub, [s_overloaded, s_healthy], [ee_exit])
+    links = [lk for _, lk in VlessSubscriptionService.generate_vless_link_entries(sub, [s_overloaded, s_healthy], [ee_exit])]
     assert len(links) == 1
     # Must choose healthy hub instead of overloaded hub
     assert "goodhub.just1k.pro" in links[0]
     assert "badhub.just1k.pro" not in links[0]
 
 
+
+
+def test_resolve_client_fingerprint_variants():
+    from config.constants import (
+        DEFAULT_VLESS_TLS_FINGERPRINT,
+        WHITE_INTERNET_TLS_FINGERPRINT,
+        resolve_client_fingerprint,
+    )
+
+    assert resolve_client_fingerprint("firefox", client_type="incy") == "firefox"
+    assert resolve_client_fingerprint("firefox", client_type="happ") == "firefox"
+    assert resolve_client_fingerprint("hellochrome_155", client_type="incy") == "hellochrome_155"
+    assert (
+        resolve_client_fingerprint("hellochrome_155", client_type="happ")
+        == DEFAULT_VLESS_TLS_FINGERPRINT
+    )
+    assert resolve_client_fingerprint("chrome", client_type="incy") == DEFAULT_VLESS_TLS_FINGERPRINT
+    assert (
+        resolve_client_fingerprint(
+            "chrome_155", client_type="incy", default=WHITE_INTERNET_TLS_FINGERPRINT
+        )
+        == WHITE_INTERNET_TLS_FINGERPRINT
+    )
+    assert resolve_client_fingerprint(None, client_type="incy", default="hellochrome_155") == "hellochrome_155"
+    assert (
+        resolve_client_fingerprint(None, client_type="happ", default="hellochrome_155")
+        == DEFAULT_VLESS_TLS_FINGERPRINT
+    )
+    assert resolve_client_fingerprint(None, default="safari") == DEFAULT_VLESS_TLS_FINGERPRINT
+
+
+def test_normalize_auto_cards_dict():
+    from config.constants import DEFAULT_SUB_AUTO_MODE
+    from services.subscription_ui_config import AUTO_CARD_DEFAULTS, normalize_auto_cards_dict
+
+    cfg = normalize_auto_cards_dict(
+        {
+            "standard": {
+                "mode": "admins",
+                "title": "X" * 150,
+                "badge": "",
+                "ping_url": "https://example.com/" + ("a" * 320),
+            },
+            "bi": {
+                "mode": "all",
+                "title": "",
+                "badge": None,
+                "ping_url": "",
+            },
+        }
+    )
+
+    assert cfg["standard"]["mode"] == DEFAULT_SUB_AUTO_MODE
+    assert len(cfg["standard"]["title"]) == 120
+    assert cfg["standard"]["badge"] == ""
+    assert len(cfg["standard"]["ping_url"]) == 300
+
+    assert cfg["bi"]["mode"] == "all"
+    assert cfg["bi"]["title"] == AUTO_CARD_DEFAULTS["bi"]["default_title"]
+    assert cfg["bi"]["badge"] == AUTO_CARD_DEFAULTS["bi"]["default_badge"]
+    assert cfg["bi"]["ping_url"] == AUTO_CARD_DEFAULTS["bi"]["default_ping_url"]
+
+
+def test_build_standard_auto_card_limits_and_multi_tier():
+    from config.constants import AUTO_MAX_OUTBOUNDS
+    from config.enums import ServerHealthState, ServerLifecycleStatus
+    from database.models import Server, VlessSubscription
+    from services.subscription_auto_builder import build_standard_auto_card
+
+    sub = VlessSubscription(uuid="11111111-2222-3333-4444-555555555555")
+    hubs = [
+        Server(
+            id=i,
+            name=f"RU-{i}",
+            role="ru_hub",
+            is_active=True,
+            health_state=ServerHealthState.ONLINE,
+            lifecycle_status=ServerLifecycleStatus.ACTIVE,
+            extra_data={
+                "role": "ru_hub",
+                "domain": f"ru{i}.example.com",
+                "vless_port": 443,
+                "fp": "hellochrome_155",
+            },
+        )
+        for i in range(1, 4)
+    ]
+    exits = [
+        Server(
+            id=10 + i,
+            name=f"Exit-{i}",
+            role="exit_node",
+            is_active=True,
+            health_state=ServerHealthState.ONLINE,
+            lifecycle_status=ServerLifecycleStatus.ACTIVE,
+            extra_data={"role": "exit_node", "location_code": f"e{i}"},
+        )
+        for i in range(1, 5)
+    ]
+
+    assert build_standard_auto_card(sub, [hubs[0]], exits) is None
+
+    card_incy = build_standard_auto_card(
+        sub,
+        hubs,
+        exits,
+        client_type="incy",
+        server_description="Тест + канал",
+    )
+    assert card_incy is not None
+    assert card_incy["meta"] == {"serverDescription": "Тест + канал"}
+    proxy_obs = [ob for ob in card_incy["outbounds"] if ob["tag"].startswith("proxy-")]
+    assert 2 <= len(proxy_obs) <= AUTO_MAX_OUTBOUNDS
+    assert all(ob["streamSettings"]["tlsSettings"]["fingerprint"] == "hellochrome_155" for ob in proxy_obs)
+    assert card_incy["routing"]["balancers"][0]["strategy"]["type"] == "leastLoad"
+
+    card_happ = build_standard_auto_card(sub, hubs, exits, client_type="happ")
+    assert card_happ is not None
+    happ_proxy_obs = [ob for ob in card_happ["outbounds"] if ob["tag"].startswith("proxy-")]
+    assert all(ob["streamSettings"]["tlsSettings"]["fingerprint"] == "firefox" for ob in happ_proxy_obs)
+
+
+def test_build_bi_auto_card_and_subscription_json_array_plus_b64():
+    import base64
+    import json
+
+    from config.constants import AUTO_MAX_OUTBOUNDS
+    from config.enums import ServerHealthState, ServerLifecycleStatus
+    from database.models import Server, WhiteInternetSubscription
+    from services.subscription_auto_builder import (
+        build_bi_auto_card,
+        build_subscription_json_array,
+    )
+    from services.white_internet_service import WhiteInternetService
+
+    wi = WhiteInternetSubscription(uuid="22222222-3333-4444-5555-666666666666")
+    hubs = [
+        Server(
+            id=i,
+            name=f"BI-RU-{i}",
+            role="ru_hub",
+            is_active=True,
+            health_state=ServerHealthState.ONLINE,
+            lifecycle_status=ServerLifecycleStatus.ACTIVE,
+            extra_data={
+                "role": "ru_hub",
+                "cdn_domains": {
+                    "cdn_yandex": f"ya{i}.example.com",
+                    "cdn_turboflare": f"tf{i}.example.com",
+                },
+                "secret_base_path": "/assets/v1",
+                "wi_fp": "hellochrome_155",
+                "xhttp_locations": [
+                    {"cdn": "cdn_yandex", "location_code": "nl", "path": f"/assets/v1/ya-{i}"},
+                    {"cdn": "cdn_turboflare", "location_code": "nl", "path": f"/assets/v1/tf-{i}"},
+                ],
+            },
+        )
+        for i in range(1, 3)
+    ]
+    exits = [
+        Server(
+            id=20,
+            name="NL",
+            role="exit_node",
+            is_active=True,
+            health_state=ServerHealthState.ONLINE,
+            lifecycle_status=ServerLifecycleStatus.ACTIVE,
+            extra_data={"role": "exit_node", "location_code": "nl"},
+        )
+    ]
+
+    auto_card = build_bi_auto_card(wi, hubs, exits, client_type="incy")
+    assert auto_card is not None
+    bi_proxy_obs = [ob for ob in auto_card["outbounds"] if ob["tag"].startswith("proxy-bi-")]
+    assert 2 <= len(bi_proxy_obs) <= AUTO_MAX_OUTBOUNDS
+    ya_extra, _, _ = WhiteInternetService.resolve_xhttp_client_params(
+        cdn_type="cdn_yandex", node_extra=hubs[0].extra_data, client_type="incy"
+    )
+    assert any(ob["streamSettings"]["xhttpSettings"]["extra"] == ya_extra for ob in bi_proxy_obs)
+
+    desc_text = "ab>"
+    desc_b64 = base64.b64encode(desc_text.encode("utf-8")).decode("ascii")
+    assert "+" in desc_b64
+    manual_link = (
+        "vless://33333333-4444-5555-6666-777777777777@edge.example.com:443"
+        f"?security=tls&type=tcp&sni=edge.example.com&fp=hellochrome_155#Edge?serverDescription={desc_b64}"
+    )
+
+    incy_payload = json.loads(
+        build_subscription_json_array(ordered_items=[auto_card, manual_link], is_happ=False)
+    )
+    assert len(incy_payload) == 2
+    assert incy_payload[1]["remarks"] == "Edge"
+    assert incy_payload[1]["meta"] == {"serverDescription": desc_text}
+    assert incy_payload[1]["outbounds"][0]["streamSettings"]["tlsSettings"]["fingerprint"] == "hellochrome_155"
+
+    happ_payload = json.loads(
+        build_subscription_json_array(ordered_items=[auto_card, manual_link], is_happ=True)
+    )
+    assert happ_payload[1]["outbounds"][0]["streamSettings"]["tlsSettings"]["fingerprint"] == "firefox"

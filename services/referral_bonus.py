@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import uuid
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.constants import (
@@ -17,11 +16,10 @@ from config.constants import (
     REFERRAL_TIERS,
 )
 from config.enums import AdminAuditAction
-from database.models import AccountLedgerEntry, User
+from database.models import User
 
 _logger = logging.getLogger(__name__)
 
-REFERRAL_BONUS_RATE = REFERRAL_DEFAULT_RATE
 REFERRAL_BONUS_SOURCE = "referral_bonus"
 
 
@@ -341,155 +339,4 @@ async def grant_referral_bonus_for_topup(
         new_tier_name=new_tier_name,
         new_rate_pct=new_rate_pct,
     )
-
-
-async def reverse_referral_bonus_for_topup(
-    session: AsyncSession,
-    *,
-    payment_id: int | None = None,
-    order_id: str | uuid.UUID | None = None,
-    refund_id: str | None = None,
-) -> Decimal:
-    """Debit/reverse the referral bonus previously credited for a top-up if the top-up is refunded."""
-    if payment_id is None and order_id is None:
-        return Decimal(0)
-
-    order_str: str | None = None
-    if order_id is not None:
-        try:
-            order_uuid = (
-                uuid.UUID(str(order_id))
-                if not isinstance(order_id, uuid.UUID)
-                else order_id
-            )
-            order_str = str(order_uuid)
-        except (ValueError, TypeError, AttributeError) as err:
-            raise ValueError(f"Invalid order_id for referral reversal: {order_id}") from err
-
-    op_id = order_str if order_str is not None else str(payment_id)
-
-    if order_str is not None:
-        metadata_filter = {
-            "topup_order_id": order_str,
-            "source_type": REFERRAL_BONUS_SOURCE,
-        }
-    else:
-        metadata_filter = {
-            "topup_payment_id": payment_id,
-            "source_type": REFERRAL_BONUS_SOURCE,
-        }
-
-    credits = (
-        await session.scalars(
-            select(AccountLedgerEntry).where(
-                AccountLedgerEntry.entry_type == "admin_adjustment",
-                AccountLedgerEntry.amount > 0,
-                text("metadata @> CAST(:metadata_filter AS jsonb)").bindparams(
-                    metadata_filter=json.dumps(metadata_filter)
-                ),
-            )
-        )
-    ).all()
-
-    total_reversed = Decimal(0)
-    ref_suffix = f":{refund_id}" if refund_id else ""
-
-    for credit in credits:
-        idempotency_key = f"referral-bonus-reversal:{op_id}:{credit.user_id}{ref_suffix}"
-
-        existing = await session.scalar(
-            select(AccountLedgerEntry).where(
-                AccountLedgerEntry.user_id == credit.user_id,
-                AccountLedgerEntry.entry_type == "admin_adjustment",
-                AccountLedgerEntry.amount < 0,
-                AccountLedgerEntry.idempotency_key == idempotency_key,
-            )
-        )
-        if (
-            existing is not None
-            and getattr(existing, "entry_type", None) == "admin_adjustment"
-            and isinstance(getattr(existing, "amount", None), (int, float, Decimal))
-        ):
-            _logger.debug(
-                "Referral bonus reversal already exists for credit_id=%s, user_id=%s, op_id=%s, refund_id=%s",
-                credit.id,
-                credit.user_id,
-                op_id,
-                refund_id,
-            )
-            total_reversed += Decimal(abs(existing.amount))
-            continue
-
-        orig_credit_filter = json.dumps({"original_credit_id": credit.id})
-        prev_reversals = (
-            await session.scalars(
-                select(AccountLedgerEntry).where(
-                    AccountLedgerEntry.user_id == credit.user_id,
-                    AccountLedgerEntry.entry_type == "admin_adjustment",
-                    AccountLedgerEntry.amount < 0,
-                    text("metadata @> CAST(:orig_credit_filter AS jsonb)").bindparams(
-                        orig_credit_filter=orig_credit_filter
-                    ),
-                )
-            )
-        ).all()
-        already_reversed = sum(
-            (abs(Decimal(r.amount)) for r in prev_reversals if getattr(r, "amount", 0) < 0),
-            Decimal(0),
-        )
-        max_can_reverse = max(Decimal(0), Decimal(credit.amount) - already_reversed)
-        if max_can_reverse <= Decimal(0):
-            _logger.debug(
-                "Referral bonus credit_id=%s already fully reversed (%s / %s)",
-                credit.id,
-                already_reversed,
-                credit.amount,
-            )
-            continue
-
-        reversal_val = max_can_reverse
-        if reversal_val <= Decimal(0):
-            continue
-
-        reversal_amount = -abs(reversal_val)
-        meta_payment_id = payment_id or (credit.metadata_ or {}).get("topup_payment_id")
-        meta_order_id = order_str or (credit.metadata_ or {}).get("topup_order_id")
-        from database.repositories.account_ledger_repo import create_admin_adjustment
-
-        rev_entry, _ = await create_admin_adjustment(
-            session,
-            user_id=credit.user_id,
-            signed_amount=reversal_amount,
-            idempotency_key=idempotency_key,
-            metadata={
-                "source": REFERRAL_BONUS_SOURCE,
-                "source_type": REFERRAL_BONUS_SOURCE,
-                "reason": "topup_refund_reversal",
-                "topup_payment_id": meta_payment_id,
-                "topup_order_id": meta_order_id,
-                "original_credit_id": credit.id,
-                "refund_id": refund_id,
-            },
-            cap_to_available=True,
-        )
-        actual_rev = abs(Decimal(rev_entry.amount)) if rev_entry is not None else Decimal(0)
-        if actual_rev < max_can_reverse:
-            _logger.warning(
-                "Referral bonus reversal capped for user_id=%s, op_id=%s: requested=%s, reversed=%s (already spent)",
-                credit.user_id,
-                op_id,
-                max_can_reverse,
-                actual_rev,
-            )
-        _logger.debug(
-            "Referral bonus reversal for credit_id=%s, user_id=%s, op_id=%s, reversed=%s",
-            credit.id,
-            credit.user_id,
-            op_id,
-            actual_rev,
-        )
-        total_reversed += actual_rev
-
-    await session.flush()
-    return total_reversed
 

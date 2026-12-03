@@ -13,7 +13,7 @@ from aiogram.exceptions import (
     TelegramForbiddenError,
     TelegramRetryAfter,
 )
-from sqlalchemy import desc, func, select, text as sa_text, update
+from sqlalchemy import desc, func, select, text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.keyboards.notifications import (
@@ -29,6 +29,7 @@ from database.repositories.users_repo import (
     get_effective_inactive_condition,
     get_effective_never_condition,
     get_effective_wi_active_condition,
+    mark_users_bot_blocked,
 )
 from services.audit_service import AuditService
 from utils.datetime_helpers import now_utc
@@ -337,11 +338,7 @@ async def _run_broadcast_worker(bot: Bot, broadcast_id: int) -> None:
 
             async with session_scope() as session:
                 if blocked_user_ids:
-                    await session.execute(
-                        update(User)
-                        .where(User.id.in_(blocked_user_ids))
-                        .values(is_bot_blocked=True)
-                    )
+                    await mark_users_bot_blocked(session, *blocked_user_ids)
                 bp = await session.get(BroadcastProgress, broadcast_id)
                 if bp is None:
                     return
@@ -363,11 +360,7 @@ async def _run_broadcast_worker(bot: Bot, broadcast_id: int) -> None:
             try:
                 async with session_scope() as session:
                     if blocked_user_ids:
-                        await session.execute(
-                            update(User)
-                            .where(User.id.in_(blocked_user_ids))
-                            .values(is_bot_blocked=True)
-                        )
+                        await mark_users_bot_blocked(session, *blocked_user_ids)
                     bp = await session.get(BroadcastProgress, broadcast_id)
                     if bp is not None:
                         if max_uid > (bp.last_processed_id or 0):

@@ -214,14 +214,9 @@ async def _read_incy_settings_dict(session: AsyncSession) -> dict[str, Any]:
     interval_raw = await get_system_setting(session, "vless_profile_update_interval", default_interval)
     support_url = await get_system_setting(session, "vless_support_url", "")
     web_page_url = await get_system_setting(session, "vless_web_page_url", "")
-    cdn_label_mode = await get_system_setting(session, "bi_cdn_label_mode", "name")
-    cdn_yandex_label = await get_system_setting(session, "bi_cdn_yandex_label", "Yandex")
-    cdn_turboflare_label = await get_system_setting(session, "bi_cdn_turboflare_label", "Turboflare")
     mtproto_proxy_url = await get_system_setting(session, "mtproto_proxy_url", "")
     auto_cards = await load_auto_cards_config(session)
     stubs_map = await load_stub_texts_map(session)
-    auto_mode = auto_cards["standard"]["mode"]
-    auto_ping_url = auto_cards["standard"]["ping_url"]
 
     interval_val = int(interval_raw) if str(interval_raw or "").strip().isdigit() else int(default_interval)
     return {
@@ -233,12 +228,7 @@ async def _read_incy_settings_dict(session: AsyncSession) -> dict[str, Any]:
         "profile_update_interval": max(1, min(24, interval_val)),
         "support_url": str(support_url or ""),
         "web_page_url": str(web_page_url or ""),
-        "cdn_label_mode": str(cdn_label_mode or "name"),
-        "cdn_yandex_label": str(cdn_yandex_label or "Yandex"),
-        "cdn_turboflare_label": str(cdn_turboflare_label or "Turboflare"),
         "mtproto_proxy_url": str(mtproto_proxy_url or ""),
-        "auto_mode": auto_mode,
-        "auto_ping_url": auto_ping_url,
         "auto_cards": auto_cards,
         "stubs": list(stubs_map.values()),
     }
@@ -273,9 +263,6 @@ async def api_admin_incy_put_handler(request: web.Request) -> web.Response:
             ("announce_url", "vless_announce_url", ""),
             ("support_url", "vless_support_url", ""),
             ("web_page_url", "vless_web_page_url", ""),
-            ("cdn_label_mode", "bi_cdn_label_mode", "name"),
-            ("cdn_yandex_label", "bi_cdn_yandex_label", "Yandex"),
-            ("cdn_turboflare_label", "bi_cdn_turboflare_label", "Turboflare"),
             ("mtproto_proxy_url", "mtproto_proxy_url", ""),
         )
         for field_name, setting_key, default_val in str_fields:
@@ -302,19 +289,6 @@ async def api_admin_incy_put_handler(request: web.Request) -> web.Response:
                 k: {kk: v[kk] for kk in ("mode", "title", "badge", "ping_url")}
                 for k, v in saved_cards.items()
             }
-        elif payload.auto_mode is not None or payload.auto_ping_url is not None:
-            legacy_patch: dict[str, Any] = {}
-            if payload.auto_mode is not None:
-                legacy_patch["mode"] = payload.auto_mode
-                changed["auto_mode"] = payload.auto_mode
-            if payload.auto_ping_url is not None:
-                legacy_patch["ping_url"] = payload.auto_ping_url
-                changed["auto_ping_url"] = payload.auto_ping_url
-            await save_auto_cards_config(
-                session,
-                {"standard": dict(legacy_patch), "bi": dict(legacy_patch)},
-                updated_by=ctx.telegram_id,
-            )
 
         if payload.stub_texts is not None:
             stub_patch = {

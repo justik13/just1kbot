@@ -46,7 +46,7 @@ def _normalize_wi_secret_base_path(value: Any) -> str | None:
         return None
     if ".." in clean or "//" in clean or "/./" in clean:
         return None
-    if clean == "/sub" or clean.startswith("/sub/") or clean == "/std" or clean.startswith("/std/"):
+    if clean in ("/sub", "/std") or clean.startswith(("/sub/", "/std/")):
         return None
     return clean
 

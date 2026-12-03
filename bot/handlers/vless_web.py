@@ -46,7 +46,6 @@ from services.subscription_ui_config import (
     render_stub_template,
 )
 from services.vless_subscription_service import VlessSubscriptionService
-from utils.admin import is_admin
 from utils.client_parser import extract_device_metadata, parse_client_from_user_agent
 from utils.datetime_helpers import is_permanent_subscription, now_utc
 from utils.formatters import format_plural
@@ -222,8 +221,6 @@ async def _load_subscription_ui_settings(session) -> dict[str, object]:
         "announce_mode": announce_mode,
         "support_url": str(await get_system_setting(session, "vless_support_url", "") or "").strip(),
         "web_page_url": str(await get_system_setting(session, "vless_web_page_url", "") or "").strip(),
-        "auto_mode": auto_cards["standard"]["mode"],
-        "auto_ping_url": auto_cards["standard"]["ping_url"],
         "auto_cards": auto_cards,
         "stubs": stubs_map,
     }
@@ -454,13 +451,14 @@ def _format_announce_summary(
 
 
 def _make_inline_stub(text: str, description: str = "") -> str:
-    """Build a non-routable stub VLESS URI with optional base64 serverDescription before #."""
+    """Build a non-routable stub VLESS URI with optional base64 serverDescription after #."""
     query = "encryption=none&security=none&type=tcp"
+    fragment = urllib.parse.quote(text)
     clean_desc = description.strip()[:30]
     if clean_desc:
         desc_b64 = base64.b64encode(clean_desc.encode("utf-8")).decode("ascii")
-        query = f"{query}&serverDescription={desc_b64}"
-    return f"vless://00000000-0000-0000-0000-000000000000@127.0.0.1:443?{query}#{urllib.parse.quote(text)}"
+        fragment = f"{fragment}?serverDescription={desc_b64}"
+    return f"vless://00000000-0000-0000-0000-000000000000@127.0.0.1:443?{query}#{fragment}"
 
 
 def _build_unified_notice_response(
@@ -924,7 +922,6 @@ async def serve_unified_subscription_feed(
             current_dev_info is not None and int(current_dev_info.get("bi_priority") or 0) < 0
         )
 
-        is_admin_user = is_admin(user.telegram_id)
         client_type = "happ" if is_happ else "incy"
 
         # 4. Generate links for active options (with independent per-option stubs)
@@ -1021,9 +1018,6 @@ async def serve_unified_subscription_feed(
                             wi_sub,
                             wi_server,
                             exit_nodes=exit_nodes,
-                            cdn_label_mode="name",
-                            cdn_yandex_label="Yandex",
-                            cdn_turboflare_label="Turboflare",
                             client_uuid=device_client_uuid,
                             client_type=client_type,
                         )
@@ -1155,7 +1149,7 @@ async def serve_unified_subscription_feed(
         if not no_servers_mode:
             std_cfg = auto_cards_cfg.get("standard") or {}
             std_mode = str(std_cfg.get("mode") or constants.DEFAULT_SUB_AUTO_MODE)
-            if (std_mode == "all" or (std_mode == "admins" and is_admin_user)) and (
+            if std_mode == "all" and (
                 std_active and is_std_assigned and vless_sub is not None and std_servers
             ):
                 std_auto = build_standard_auto_card(
@@ -1174,7 +1168,7 @@ async def serve_unified_subscription_feed(
 
             bi_cfg = auto_cards_cfg.get("bi") or {}
             bi_mode = str(bi_cfg.get("mode") or constants.DEFAULT_SUB_AUTO_MODE)
-            if (bi_mode == "all" or (bi_mode == "admins" and is_admin_user)) and (
+            if bi_mode == "all" and (
                 wi_active and is_bi_assigned and wi_sub is not None and ready_hubs
             ):
                 bi_auto = build_bi_auto_card(

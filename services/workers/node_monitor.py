@@ -341,15 +341,6 @@ async def _probe_http_endpoint(
     return (False, "UNKNOWN")
 
 
-async def _probe_single_ingress_endpoint(
-    session: aiohttp.ClientSession,
-    domain: str,
-    sub_prefix: str,
-) -> tuple[bool, str]:
-    """Synthetic HTTP probe for a single White Internet subscription endpoint."""
-    return await _probe_http_endpoint(session, f"https://{domain}{sub_prefix}/ping", xhttp_mode=False)
-
-
 def _collect_xhttp_paths_by_cdn(extra_dict: dict[str, Any]) -> list[tuple[str, str]]:
     """Collect all unique (cdn_type, normalized_path) pairs from xhttp_locations."""
     xhttp_locations = extra_dict.get("xhttp_locations")

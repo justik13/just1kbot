@@ -10,7 +10,7 @@
 > > ⚠️ **Актуализация контрактов продакшена (27.11.2026):**
 > > - **Без Premium / Provider ID:** В проекте не используются ни платный Premium-провайдер INCY, ни `Provider ID` Happ. Из-за этого Happ тихо игнорирует `No-Limit-*`, `Server-Address-Resolve-*`, `fragmentation-enable`, `Per-App-Proxy-*`, `subscriptions-sort-type` (в Happ без `Provider ID` работают только стандартные заголовки вроде `Routing-Enable: 0`, `Profile-*`, `Subscription-Userinfo`, `Support-Url`, `Announce`), тогда как INCY применяет `No-Limit-Enabled: 1`, `Server-Address-Resolve-*`, `fragmentation-enable`, `Per-App-Proxy-*`, `Hide-Url: 1`, `Routing: off` бесплатно.
 > > - **`mux=false` vs `xmux`:** Параметр URL `&mux=false` отключает транспортное мультиплексирование **Mux.Cool**, тогда как объект `xmux` внутри `&extra=...` управляет собственным пулом соединений XHTTP (SplitHTTP). Это разные механизмы (`just1kbot` отключает Mux.Cool через `&mux=false` и явно ограничивает `xmux` в `extra`).
-> > - **Роутинг и фрагментация по умолчанию:** В боте по умолчанию отдаётся `Routing: off` (+ `Routing-Enable: 0` для Happ) — маршрутизация РФ выполняется на `ru_hub` (с периодическим обновлением `geoip.dat`/`geosite.dat`), а `vless_fragmentation_enabled` по умолчанию выключен (`false`).
+> > - **Роутинг и фрагментация по умолчанию:** В боте по умолчанию отдаётся `Routing: off` (+ `Routing-Enable: 0` для Happ) — маршрутизация РФ выполняется на `ru_hub` (с периодическим обновлением `geoip.dat`/`geosite.dat`), а per-node фрагментация на `ru_hub` (`fragment_enabled`) по умолчанию выключена (`false`).
 
 ---
 

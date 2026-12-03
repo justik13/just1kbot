@@ -31,7 +31,7 @@ class SyncResult(str, enum.Enum):
 
 
 class SyncResponse:
-    """Structured response from sync_client, unpacking as (result, error) for backwards compatibility."""
+    """Structured response returned by `sync_client`."""
 
     def __init__(
         self,
@@ -48,12 +48,6 @@ class SyncResponse:
         self.verified_inbounds = verified_inbounds or []
         self.all_inbounds_verified = all_inbounds_verified
         self.raw_data = raw_data or {}
-
-    def __iter__(self):
-        return iter((self.result, self.error))
-
-    def __getitem__(self, idx):
-        return (self.result, self.error)[idx]
 
     def __repr__(self):
         return f"<SyncResponse result={self.result} epoch={self.verified_epoch} inbounds={self.verified_inbounds}>"

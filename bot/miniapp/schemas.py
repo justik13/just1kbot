@@ -79,13 +79,13 @@ def _validate_http_url_ascii(value: str | None) -> str | None:
     if not clean:
         return ""
     lowered = clean.lower()
-    if not (lowered.startswith("https://") or lowered.startswith("http://")) or not clean.isascii():
+    if not lowered.startswith(("https://", "http://")) or not clean.isascii():
         raise ValueError("URL должен начинаться с http:// или https:// (ASCII)")
     return clean
 
 
 class AutoCardConfigPatch(BaseModel):
-    mode: Literal["off", "admins", "all"] | None = None
+    mode: Literal["off", "all"] | None = None
     title: str | None = Field(default=None, max_length=120)
     badge: str | None = Field(default=None, max_length=30)
     ping_url: str | None = Field(default=None, max_length=300)
@@ -111,12 +111,7 @@ class IncyGlobalSettingsPayload(BaseModel):
     profile_update_interval: int | None = Field(default=None, ge=1, le=24)
     support_url: str | None = Field(default=None, max_length=500)
     web_page_url: str | None = Field(default=None, max_length=500)
-    cdn_label_mode: Literal["badge", "name", "none"] | None = None
-    cdn_yandex_label: str | None = Field(default=None, max_length=32)
-    cdn_turboflare_label: str | None = Field(default=None, max_length=32)
     mtproto_proxy_url: str | None = Field(default=None, max_length=500)
-    auto_mode: Literal["off", "admins", "all"] | None = None
-    auto_ping_url: str | None = Field(default=None, max_length=300)
     auto_cards: dict[Literal["standard", "bi"], AutoCardConfigPatch] | None = None
     stub_texts: dict[str, StubItemPatch] | None = None
 
@@ -141,16 +136,12 @@ class IncyGlobalSettingsPayload(BaseModel):
         if not clean:
             return ""
         lowered = clean.lower()
-        if not (lowered.startswith("https://t.me/proxy?") or lowered.startswith("tg://proxy?")):
+        if not lowered.startswith(("https://t.me/proxy?", "tg://proxy?")):
             raise ValueError(
                 "Ссылка должна начинаться с https://t.me/proxy? или tg://proxy?"
             )
         return clean
 
-    @field_validator("auto_ping_url")
-    @classmethod
-    def check_auto_ping_url(cls, value: str | None) -> str | None:
-        return _validate_http_url_ascii(value)
 
 
 class SubscriptionOrderPayload(BaseModel):

@@ -37,7 +37,7 @@ from database.connection import session_scope
 from database.models import Order, User, VlessSubscription
 from utils.datetime_helpers import is_permanent_subscription, now_utc
 from utils.formatters import format_tg_time
-from utils.rate_limiter import global_send_limiter
+from utils.rate_limiter import transactional_send_limiter
 from utils.telegram import is_terminal_telegram_error, safe_send_message
 
 logger = logging.getLogger(__name__)
@@ -225,7 +225,7 @@ async def _send_autorenew_notice(
     reply_markup: InlineKeyboardMarkup | None = None,
 ) -> None:
     try:
-        await global_send_limiter.acquire()
+        await transactional_send_limiter.acquire()
         await safe_send_message(
             bot,
             telegram_id,
@@ -701,7 +701,7 @@ async def _send_pre_expiry_notifications(
             send_ok = False
             send_err: Exception | None = None
             try:
-                await global_send_limiter.acquire()
+                await transactional_send_limiter.acquire()
                 await safe_send_message(
                     bot,
                     telegram_id,
@@ -844,7 +844,7 @@ async def _send_post_expiry_notifications(
             send_ok = False
             send_err: Exception | None = None
             try:
-                await global_send_limiter.acquire()
+                await transactional_send_limiter.acquire()
                 await safe_send_message(
                     bot,
                     telegram_id,
@@ -1052,7 +1052,7 @@ async def _send_white_internet_notifications(
             send_ok = False
             send_err: Exception | None = None
             try:
-                await global_send_limiter.acquire()
+                await transactional_send_limiter.acquire()
                 wi_kb = (
                     get_post_expiry_keyboard()
                     if notify_type == "expired"
