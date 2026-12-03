@@ -21,8 +21,6 @@ if str(REPO_ROOT) not in sys.path:
 os.environ.setdefault("BOT_TOKEN", "123456:TEST_AUDIT_TOKEN")
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://user:pass@localhost:5432/db")
 os.environ.setdefault("DB_ENCRYPTION_KEY", "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=")
-os.environ.setdefault("REDIS_URL", "redis://localhost:6379/0")
-os.environ.setdefault("REDIS_PASSWORD", "secret")
 os.environ.setdefault("YOOKASSA_SHOP_ID", "12345")
 os.environ.setdefault("YOOKASSA_SECRET_KEY", "secret")
 os.environ.setdefault("YOOKASSA_RETURN_URL", "https://t.me/{bot_username}")
@@ -117,9 +115,8 @@ def _check_text_compliance(
     if "прокси" in low:
         violations.append(f"[{label}] Contains forbidden 'прокси'")
 
-    if strict_checkout:
-        if "обход" in low:
-            violations.append(f"[{label}] Checkout description contains forbidden 'обход'")
+    if strict_checkout and "обход" in low:
+        violations.append(f"[{label}] Checkout description contains forbidden 'обход'")
 
     return violations
 

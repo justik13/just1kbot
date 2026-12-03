@@ -3,18 +3,16 @@
 """
 Comprehensive Invariant Scanner for just1kbot Subsystems.
 
-Verifies 12 critical database, domain, cryptographic, and accounting invariants:
+Verifies 10 critical database, domain, cryptographic, and accounting invariants:
   2. Server Lifecycle & Health Status Invariant
   3. White Internet Subscription State Invariant
   4. White Internet Quota Grant Conservation Invariant
   5. White Internet Traffic Event Conservation Invariant
   6. Traffic Event Idempotency Key Uniqueness Invariant
   7. Subscription Period Usage Non-Negativity Invariant
-  8. Origin Node Capability & Existence Invariant
  10. Account Balance Non-Negativity Invariant
  11. Account Ledger Entry Conservation Invariant
  13. VPN Server Protocol Invariant (Strictly VLESS/Xray)
- 14. Origin Server Capacity Non-Breach Invariant
  15. Alembic Migration Single Head Invariant
 """
 
@@ -224,14 +222,6 @@ async def assert_inv_7_subscription_period_usage(session: AsyncSession) -> Invar
     )
 
 
-async def assert_inv_8_origin_node_capabilities(session: AsyncSession) -> InvariantResult:
-    """Inv 8: Multi-hub architecture — WI subscriptions are no longer pinned to a single hub server."""
-    return InvariantResult(
-        8, "Origin Node Capabilities", True, "Multi-hub architecture: server pinning removed"
-    )
-
-
-
 async def assert_inv_10_account_balance_non_negativity(session: AsyncSession) -> InvariantResult:
     """Inv 10: Real and bonus buckets satisfy non-negativity (real debt only from refund_debit)."""
     refund_allowance = func.coalesce(
@@ -339,13 +329,6 @@ async def assert_inv_13_vpn_protocol(session: AsyncSession) -> InvariantResult:
     )
 
 
-async def assert_inv_14_origin_server_capacity(session: AsyncSession) -> InvariantResult:
-    """Inv 14: Origin server capacity (deprecated - legacy max_clients constraint removed)."""
-    return InvariantResult(
-        14, "Origin Server Capacity", True, "Legacy max_clients constraint removed"
-    )
-
-
 def _inspect_alembic_head() -> list[str]:
     ini_path = _PROJECT_ROOT / "alembic.ini"
     config_path = str(ini_path) if ini_path.is_file() else "alembic.ini"
@@ -380,11 +363,9 @@ ALL_INVARIANT_CHECKS = [
     assert_inv_5_subscription_counter_monotonicity,
     assert_inv_6_subscription_live_uniqueness,
     assert_inv_7_subscription_period_usage,
-    assert_inv_8_origin_node_capabilities,
     assert_inv_10_account_balance_non_negativity,
     assert_inv_11_account_ledger_conservation,
     assert_inv_13_vpn_protocol,
-    assert_inv_14_origin_server_capacity,
     assert_inv_15_alembic_single_head,
 ]
 

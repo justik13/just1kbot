@@ -53,33 +53,6 @@ services:
       timeout: 5s
       retries: 5
 
-  redis:
-    image: redis:7.4-alpine@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
-    container_name: just1kbot_redis
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    logging: *default-logging
-    networks:
-      - backend_net
-    command: >
-      /bin/sh -c 'umask 077 && printf "requirepass \"%s\"\n" "$$REDIS_PASSWORD" > /tmp/redis.conf && exec redis-server /tmp/redis.conf
-      --maxmemory 384mb
-      --maxmemory-policy noeviction'
-    environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
-    deploy:
-      resources:
-        limits:
-          memory: "512M"
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
   migrate:
     build:
       context: .
@@ -95,7 +68,6 @@ services:
       PYTHONUNBUFFERED: "1"
       DOCKER_DEPLOYMENT: "true"
       POSTGRES_HOST: "db"
-      REDIS_HOST: "redis"
     cap_drop:
       - ALL
     security_opt:
@@ -126,7 +98,6 @@ services:
       YOOKASSA_WEBHOOK_PORT: "8080"
       WEBHOOK_HOST: "0.0.0.0"
       POSTGRES_HOST: "db"
-      REDIS_HOST: "redis"
       ALLOW_LOCAL_HTTP: ${ALLOW_LOCAL_HTTP:-false}
       JUST1KBOT_HEARTBEAT_FILE: "/tmp/heartbeat"
     cap_drop:
@@ -144,8 +115,6 @@ services:
       migrate:
         condition: service_completed_successfully
       db:
-        condition: service_healthy
-      redis:
         condition: service_healthy
 
   caddy:
@@ -268,6 +237,5 @@ services:
 
 volumes:
   postgres_data:
-  redis_data:
   caddy_data:
   caddy_config:

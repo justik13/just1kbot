@@ -47,29 +47,10 @@ title() {
 }
 
 
-# --- Гарантия персистентного значения vm.overcommit_memory=1 ---
-# Boot-time источник для systemd: /etc/sysctl.d/*.conf (sysctl.d(5)); файлы
-# упорядочиваются лексикографически и более позднее имя побеждает, поэтому
-# 99-just1kbot.conf перекрывает типовые дистрибутивные файлы (10-90).
-# /etc/sysctl.conf нормализуется ДОПОЛНИТЕЛЬНО: его читает procps-ng
-# (sysctl --system/-p, применяет последним) и старые сборки systemd —
-# так stale `= 0` не сможет выиграть ни в одном из путей загрузки.
-# Свертываются ВСЕ записи в одну `= 1`: наличие `= 1` не гарантирует
-# ничего, если за ней следует `= 0` (sysctl применяет файл последовательно).
-normalize_overcommit_file() {
-    local file="$1"
-    mkdir -p "$(dirname "$file")" 2>/dev/null || return 1
-    if grep -Eq '^[[:space:]]*vm\.overcommit_memory[[:space:]]*=' "$file" 2>/dev/null; then
-        sed -i -E '/^[[:space:]]*vm\.overcommit_memory[[:space:]]*=/d' "$file" || return 1
-    fi
-    echo "vm.overcommit_memory = 1" >> "$file" 2>/dev/null || return 1
-    return 0
-}
-
+# --- Гарантия персистентности сетевых параметров sysctl (ICMP stealth + IPv6 leak protection) ---
 normalize_sysctl_dropin() {
     local file="$1"
     mkdir -p "$(dirname "$file")" 2>/dev/null || return 1
-    normalize_overcommit_file "$file" || return 1
     if grep -Eq '^[[:space:]]*net\.ipv4\.icmp_echo_ignore_all[[:space:]]*=' "$file" 2>/dev/null; then
         sed -i -E '/^[[:space:]]*net\.ipv4\.icmp_echo_ignore_all[[:space:]]*=/d' "$file" || return 1
     fi
@@ -83,10 +64,8 @@ normalize_sysctl_dropin() {
     return 0
 }
 
-ensure_overcommit_persistence() {
-    local custom_conf="${1:-}"
+ensure_sysctl_persistence() {
     normalize_sysctl_dropin "${JUST1KBOT_SYSCTL_D_CONF:-/etc/sysctl.d/99-just1kbot.conf}" || return 1
-    normalize_overcommit_file "${custom_conf:-${JUST1KBOT_SYSCTL_CONF:-/etc/sysctl.conf}}" || return 1
     local ufw_conf="${JUST1KBOT_UFW_SYSCTL_CONF:-/etc/ufw/sysctl.conf}"
     if [[ -f "$ufw_conf" ]]; then
         if grep -Eq '^[#[:space:]]*net/ipv4/icmp_echo_ignore_all[[:space:]]*=' "$ufw_conf" 2>/dev/null; then
@@ -97,30 +76,11 @@ ensure_overcommit_persistence() {
     return 0
 }
 
-# --- Гарантия настройки vm.overcommit_memory=1 и net.ipv4.icmp_echo_ignore_all=1 ---
-# Persistence проверяется и чинится ВСЕГДА, независимо от текущего runtime:
-# сценарий «runtime=1 (например, установлен вручную до запуска установщика),
-# persistent=0» иначе пережил бы установку и откатился после перезагрузки.
+# --- Гарантия настройки net.ipv4.icmp_echo_ignore_all=1 и отключения IPv6 ---
 # Пути переопределяются для тестируемости:
-#   JUST1KBOT_PROC_OVERCOMMIT - stub /proc/sys/vm/overcommit_memory
 #   JUST1KBOT_PROC_ICMP_IGNORE - stub /proc/sys/net/ipv4/icmp_echo_ignore_all
-#   JUST1KBOT_SYSCTL_CONF     - stub /etc/sysctl.conf
-configure_overcommit_memory() {
-    local runtime_file="${JUST1KBOT_PROC_OVERCOMMIT:-/proc/sys/vm/overcommit_memory}"
+configure_sysctl_hardening() {
     local icmp_runtime_file="${JUST1KBOT_PROC_ICMP_IGNORE:-/proc/sys/net/ipv4/icmp_echo_ignore_all}"
-    local conf_file="${JUST1KBOT_SYSCTL_CONF:-/etc/sysctl.conf}"
-    [[ -f "$runtime_file" ]] || return 0
-
-    local current_overcommit
-    current_overcommit="$(cat "$runtime_file" 2>/dev/null || echo "0")"
-    if [[ "$current_overcommit" != "1" ]]; then
-        info "Включение vm.overcommit_memory=1 для стабильной работы Redis..."
-        # Honest failure handling: a silent false positive here would let
-        # Redis BGSAVE fail under memory pressure after install.
-        if ! sysctl -w vm.overcommit_memory=1 >/dev/null 2>&1; then
-            error "Не удалось применить 'sysctl -w vm.overcommit_memory=1' (проверьте права root и ограничения хоста). Настройте параметр вручную и запустите установщик снова."
-        fi
-    fi
 
     # Stealth hardening: disable ICMP ping responses from external scanners
     if [[ -f "$icmp_runtime_file" ]]; then
@@ -142,20 +102,11 @@ configure_overcommit_memory() {
     sysctl -w net.ipv6.conf.default.disable_ipv6=1 >/dev/null 2>&1 || true
     sysctl -w net.ipv6.conf.lo.disable_ipv6=1 >/dev/null 2>&1 || true
 
-    # Persistence must pin the VALUE 1 unconditionally: a pre-existing `= 0`
-    # entry must be replaced, not merely detected, and this must happen even
-    # when the runtime value is already 1.
-    if ! ensure_overcommit_persistence "$conf_file"; then
-        error "Не удалось закрепить vm.overcommit_memory=1 в персистентной конфигурации — настройка не переживёт перезагрузку. Добавьте её вручную и запустите установщик снова."
+    if ! ensure_sysctl_persistence; then
+        error "Не удалось закрепить сетевые параметры sysctl в персистентной конфигурации — настройка не переживёт перезагрузку. Добавьте её вручную и запустите установщик снова."
     fi
 
-    # Belt-and-braces: runtime must be 1 after all of the above.
-    current_overcommit="$(cat "$runtime_file" 2>/dev/null || echo "0")"
-    if [[ "$current_overcommit" != "1" ]]; then
-        error "vm.overcommit_memory=1 не применилось к runtime — проверьте 'sysctl -w vm.overcommit_memory=1' вручную и запустите установщик снова."
-    fi
-
-    log "Параметры ядра vm.overcommit_memory=1 и net.ipv4.icmp_echo_ignore_all=1 настроены (runtime + persistence)."
+    log "Параметры ядра net.ipv4.icmp_echo_ignore_all=1 и отключение IPv6 настроены (runtime + persistence)."
 }
 
 # --- Очистка временных ресурсов при сбое ---
@@ -380,8 +331,8 @@ install_dependencies() {
         log "Порты 80/tcp и 443/tcp разрешены в UFW."
     fi
 
-    # Настройка ядра для Redis (overcommit_memory)
-    configure_overcommit_memory
+    # Сетевые параметры ядра (ICMP stealth + отключение IPv6)
+    configure_sysctl_hardening
 
     check_ports_available
 }
@@ -667,9 +618,8 @@ generate_secrets() {
     # Гарантируем URL-safe Base64 для Fernet через Python
     DB_ENCRYPTION_KEY=$(python3 -c "import secrets, base64; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())" 2>/dev/null || openssl rand -base64 32 | tr '+/' '-_')
 
-    log "Генерация паролей для PostgreSQL и Redis..."
+    log "Генерация пароля для PostgreSQL..."
     POSTGRES_PASSWORD=$(openssl rand -hex 16)
-    REDIS_PASSWORD=$(openssl rand -hex 16)
     POSTGRES_USER="just1kbot"
     POSTGRES_DB="just1kbot_bot"
 
@@ -730,8 +680,8 @@ SUPPORT_USERNAME='${SUPPORT_USERNAME}'
 
 # ------------------------------------------------------------
 # База данных PostgreSQL
-# При запуске в Docker Compose параметры хостов автоматически
-# переопределяются на db:5432 и redis:6379 скриптом docker-entrypoint.sh.
+# При запуске в Docker Compose параметр хоста автоматически
+# переопределяется на db:5432 скриптом docker-entrypoint.sh.
 # ------------------------------------------------------------
 DATABASE_URL='postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@localhost:5432/${POSTGRES_DB}'
 POSTGRES_USER='${POSTGRES_USER}'
@@ -743,12 +693,6 @@ POSTGRES_DB='${POSTGRES_DB}'
 # ------------------------------------------------------------
 DB_ENCRYPTION_KEY='${DB_ENCRYPTION_KEY}'
 TRUSTED_PROXIES='127.0.0.1,::1,172.16.0.0/12'
-
-# ------------------------------------------------------------
-# Redis
-# ------------------------------------------------------------
-REDIS_URL='redis://:${REDIS_PASSWORD}@localhost:6379/0'
-REDIS_PASSWORD='${REDIS_PASSWORD}'
 
 # ------------------------------------------------------------
 # YooKassa и внутренний баланс
@@ -826,13 +770,11 @@ start_project() {
 
     while [ "$elapsed" -lt "$timeout" ]; do
         local db_health
-        local redis_health
         local bot_health
         local caddy_status
         local migrate_state
 
         db_health="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_db 2>/dev/null || echo starting)"
-        redis_health="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_redis 2>/dev/null || echo starting)"
         bot_health="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_app 2>/dev/null || echo starting)"
         caddy_status="$(docker inspect --format='{{.State.Status}}' just1kbot_caddy 2>/dev/null || echo starting)"
         migrate_state="$(docker inspect --format='{{.State.Status}}/{{.State.ExitCode}}' just1kbot_migrate 2>/dev/null || echo missing)"
@@ -854,7 +796,7 @@ start_project() {
             caddy_failed=true
         fi
 
-        if [ "$db_health" = "unhealthy" ] || [ "$redis_health" = "unhealthy" ] || [ "$bot_health" = "unhealthy" ] || [ "$caddy_failed" = "true" ]; then
+        if [ "$db_health" = "unhealthy" ] || [ "$bot_health" = "unhealthy" ] || [ "$caddy_failed" = "true" ]; then
             echo ""
             docker compose ps
             echo ""
@@ -862,7 +804,7 @@ start_project() {
             error "Один из ключевых сервисов завершился аварийно или не прошел healthcheck."
         fi
 
-        if [ "$db_health" = "healthy" ] && [ "$redis_health" = "healthy" ] && [ "$bot_health" = "healthy" ] && [ "$caddy_ok" = "true" ]; then
+        if [ "$db_health" = "healthy" ] && [ "$bot_health" = "healthy" ] && [ "$caddy_ok" = "true" ]; then
             echo ""
             log "Все сервисы успешно запущены и находятся в статусе Healthy!"
             success=true

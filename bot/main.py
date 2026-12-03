@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import html
 import logging
 import os
@@ -398,10 +399,8 @@ async def main():
             shutdown_event.set()
 
         for sig in (signal.SIGTERM, signal.SIGINT):
-            try:
+            with contextlib.suppress(NotImplementedError):
                 loop.add_signal_handler(sig, _signal_handler)
-            except NotImplementedError:
-                pass
 
         if ci_test_mode:
             logger.info(
@@ -464,15 +463,11 @@ async def main():
 
         if shutdown_event.is_set():
             logger.info("Shutdown requested, stopping polling...")
-            try:
+            with contextlib.suppress(RuntimeError):
                 await dp.stop_polling()
-            except RuntimeError:
-                pass
             polling_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await polling_task
-            except asyncio.CancelledError:
-                pass
         else:
             if polling_task.cancelled():
                 raise RuntimeError("Telegram polling was cancelled unexpectedly")

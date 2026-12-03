@@ -63,9 +63,7 @@ def is_ip_allowed(ip, *, allow_local: bool = False) -> bool:
         return False
     if ip.is_loopback or ip.is_private or ip.is_unspecified:
         return allow_local
-    if not ip.is_global:
-        return False
-    return True
+    return ip.is_global
 
 
 class SafeResolver(DefaultResolver):
@@ -170,10 +168,7 @@ def normalize_hostname(raw: str | None) -> str | None:
     if "://" not in val and "@" in val:
         return None
     try:
-        if "://" in val:
-            parsed = urlparse(val)
-        else:
-            parsed = urlparse(f"//{val}")
+        parsed = urlparse(val) if "://" in val else urlparse(f"//{val}")
         _ = parsed.port
         host = parsed.hostname
         if not host:
@@ -228,9 +223,7 @@ def validate_public_fqdn(host: str | None) -> bool:
         if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?", label):
             return False
     tld = labels[-1]
-    if not re.fullmatch(r"([a-z]{2,}|xn--[a-z0-9]+)", tld):
-        return False
-    return True
+    return bool(re.fullmatch(r"([a-z]{2,}|xn--[a-z0-9]+)", tld))
 
 
 def normalize_public_domain(raw: str | None, require_fqdn: bool = True) -> str | None:

@@ -1016,12 +1016,11 @@ async def _send_white_internet_notifications(
                     if not sub.notified_1d:
                         notify_type = "1d"
                         msg = NOTIFY_WI_1D.format(countdown=_format_countdown(time_left))
-                elif time_left <= timedelta(days=3):
-                    if not sub.notified_3d:
-                        notify_type = "3d"
-                        msg = NOTIFY_WI_3D.format(
-                            date=format_tg_time(sub.expires_at)
-                        )
+                elif time_left <= timedelta(days=3) and not sub.notified_3d:
+                    notify_type = "3d"
+                    msg = NOTIFY_WI_3D.format(
+                        date=format_tg_time(sub.expires_at)
+                    )
 
                 if not notify_type or not msg:
                     if time_left.total_seconds() <= 0:

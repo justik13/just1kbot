@@ -536,7 +536,7 @@ async def _traffic_sync_once(bot: Bot | None = None):
                             )
 
             if wi_stats:
-                wi_matching_uuids = {u for u in wi_stats.keys() if isinstance(u, str) and u.strip()}
+                wi_matching_uuids = {u for u in wi_stats if isinstance(u, str) and u.strip()}
                 if wi_matching_uuids:
                     # 2. Process White Internet Subscriptions across all active WI ru_hubs
                     async with session_scope() as session:

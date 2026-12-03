@@ -67,7 +67,7 @@ def _is_parse_error(exc: Exception) -> bool:
     return "can't parse" in err or "parse entities" in err or "parse error" in err
 
 
-async def resolve_audience_label(session: AsyncSession, target_audience: str) -> str:
+async def resolve_audience_label(target_audience: str) -> str:
     """Return human-readable label for a broadcast audience code."""
     if target_audience in AUDIENCE_LABELS:
         return AUDIENCE_LABELS[target_audience]
@@ -75,7 +75,6 @@ async def resolve_audience_label(session: AsyncSession, target_audience: str) ->
 
 
 async def apply_audience_filter(
-    session: AsyncSession,
     stmt: Any,
     target_audience: str,
     *,
@@ -131,7 +130,6 @@ async def count_broadcast_audience(
 ) -> int:
     stmt = select(func.count(User.id))
     stmt = await apply_audience_filter(
-        session,
         stmt,
         target_audience,
         admin_id=admin_id,
@@ -163,7 +161,6 @@ async def get_audience_targets(
     """Return list of (user.id, user.telegram_id, user.is_bot_blocked) ordered by User.id ASC."""
     stmt = select(User.id, User.telegram_id, User.is_bot_blocked).where(User.id > last_user_id)
     stmt = await apply_audience_filter(
-        session,
         stmt,
         target_audience,
         admin_id=admin_id,
@@ -441,7 +438,7 @@ async def create_and_start_broadcast(
         if total_count <= 0:
             raise ValueError("Нет доступных получателей для выбранной аудитории")
 
-        label = await resolve_audience_label(session, target_audience)
+        label = await resolve_audience_label(target_audience)
         bp = BroadcastProgress(
             admin_id=admin_id,
             total_count=total_count,

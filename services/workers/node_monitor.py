@@ -913,9 +913,12 @@ async def check_node_resources_and_alerts(bot: Bot):
             st.last_alert_sent_state = None
 
         # 2. Неблокирующая проверка временных интервалов (WAITING_CONFIRMATION)
-        if st.health_state == ServerHealthState.WAITING_CONFIRMATION:
-            if st.next_check_at and now_m < st.next_check_at:
-                return
+        if (
+            st.health_state == ServerHealthState.WAITING_CONFIRMATION
+            and st.next_check_at
+            and now_m < st.next_check_at
+        ):
+            return
 
         # Захватываем ожидаемое состояние ТОЧНО перед выполнением сетевой проверки
         expected_health_state = st.health_state
@@ -974,10 +977,7 @@ async def check_node_resources_and_alerts(bot: Bot):
                 )
                 xray_ok = False
 
-        if has_xray:
-            is_healthy = xray_ok
-        else:
-            is_healthy = False
+        is_healthy = xray_ok if has_xray else False
 
         # 4b. Изолированная синтетическая проверка Ingress (публичный CDN / Nginx шлюза)
         # Сбои на синтетическом эндпоинте не аффектят статус ядра и выполняются независимо.
@@ -1349,8 +1349,12 @@ async def check_node_resources_and_alerts(bot: Bot):
                 except Exception as e:
                     logger.error("Failed to deliver %s alert for server %d: %s", alert_kind, server.id, e)
 
-        if is_healthy and get_server_role(server) == "ru_hub" and isinstance(xray_data, dict) and isinstance(xray_data.get("bridge_health"), dict):
-            if await _evaluate_ru_hub_bridge_health(
+        if (
+            is_healthy
+            and get_server_role(server) == "ru_hub"
+            and isinstance(xray_data, dict)
+            and isinstance(xray_data.get("bridge_health"), dict)
+            and await _evaluate_ru_hub_bridge_health(
                 bot,
                 server,
                 xray_data["bridge_health"],
@@ -1358,8 +1362,9 @@ async def check_node_resources_and_alerts(bot: Bot):
                 eu_hubs_by_ip,
                 eu_hubs_by_domain,
                 all_enabled_eu_ids,
-            ):
-                topology_dirty = True
+            )
+        ):
+            topology_dirty = True
 
         hosting_auto_disabled = False
         if is_healthy:
@@ -1567,31 +1572,30 @@ async def check_node_resources_and_alerts(bot: Bot):
                 st.next_check_at = None
 
         # Повторная попытка отправки не доставленных алертов или напоминаний о сбое
-        if not alerts_to_send:
-            if st.health_state == ServerHealthState.PROBLEM:
-                if st.last_alert_sent_state != ServerHealthState.PROBLEM:
+        if not alerts_to_send and st.health_state == ServerHealthState.PROBLEM:
+            if st.last_alert_sent_state != ServerHealthState.PROBLEM:
+                alerts_to_send.append({
+                    "text": ALERT_SERVER_PROBLEM.format(
+                        server_name=safe(server.name),
+                        server_id=server.id,
+                    ),
+                    "target_alert_state": ServerHealthState.PROBLEM,
+                })
+            else:
+                last_rem = st.last_core_reminder_at
+                if last_rem is None:
+                    st.last_core_reminder_at = now_m
+                elif (now_m - last_rem) >= OUTAGE_REMINDER_INTERVAL_SECONDS:
+                    outage_dur = (now_m - st.problem_started_at) if st.problem_started_at else (now_m - last_rem)
                     alerts_to_send.append({
-                        "text": ALERT_SERVER_PROBLEM.format(
+                        "text": ALERT_SERVER_OUTAGE_REMINDER.format(
                             server_name=safe(server.name),
                             server_id=server.id,
+                            hours_text=_format_outage_duration(outage_dur),
                         ),
-                        "target_alert_state": ServerHealthState.PROBLEM,
+                        "is_reminder": True,
+                        "reminder_ts": now_m,
                     })
-                else:
-                    last_rem = st.last_core_reminder_at
-                    if last_rem is None:
-                        st.last_core_reminder_at = now_m
-                    elif (now_m - last_rem) >= OUTAGE_REMINDER_INTERVAL_SECONDS:
-                        outage_dur = (now_m - st.problem_started_at) if st.problem_started_at else (now_m - last_rem)
-                        alerts_to_send.append({
-                            "text": ALERT_SERVER_OUTAGE_REMINDER.format(
-                                server_name=safe(server.name),
-                                server_id=server.id,
-                                hours_text=_format_outage_duration(outage_dur),
-                            ),
-                            "is_reminder": True,
-                            "reminder_ts": now_m,
-                        })
 
         # 5. ЕДИНСТВЕННОЕ АТОМАРНОЕ ОБНОВЛЕНИЕ БД НА КАЖДУЮ ПРОВЕРКУ (СНАЧАЛА CAS UPDATE)
         update_kwargs = {
@@ -1608,11 +1612,10 @@ async def check_node_resources_and_alerts(bot: Bot):
 
         if is_healthy:
             update_kwargs["last_successful_check"] = now_utc()
-            if is_xray_node and xray_data:
-                if xray_data.get("role") or xray_data.get("capabilities"):
-                    derived_caps = derive_v2_capabilities(None, xray_data)
-                    if derived_caps and sorted(derived_caps) != sorted(server.capabilities or []):
-                        update_kwargs["capabilities"] = derived_caps
+            if is_xray_node and xray_data and (xray_data.get("role") or xray_data.get("capabilities")):
+                derived_caps = derive_v2_capabilities(None, xray_data)
+                if derived_caps and sorted(derived_caps) != sorted(server.capabilities or []):
+                    update_kwargs["capabilities"] = derived_caps
 
             if st.health_state == ServerHealthState.ONLINE:
                 update_kwargs["problem_started_at"] = None

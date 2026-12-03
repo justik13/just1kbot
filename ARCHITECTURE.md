@@ -4,17 +4,17 @@
 
 `just1kbot` — монолитная платформа управления подписками (Standard VLESS TLS и White Internet VLESS XHTTP), биллингом (ЮKassa + внутренний баланс), HWID-устройствами и оркестрацией v2-топологии нод (`just1knode`). В одном Python-процессе работают Telegram-бот (polling), HTTP-сервер (Mini App + REST API, фиды подписок, вебхуки ЮKassa, `/health`) и супервизор фоновых воркеров.
 
-- **Стек (`pyproject.toml`, `requirements.txt`, `Dockerfile`):** Python 3.12, `aiogram` 3, `aiohttp`, `SQLAlchemy` 2 (async) + `asyncpg`, `Alembic`, `Pydantic` v2 / `pydantic-settings`, `cryptography` (Fernet/MultiFernet), `redis` (asyncio), `cachetools`, `aiofiles`. Фронтенд — vanilla ES-modules JS + CSS без сборщика (`frontend/miniapp/`, `bot/templates/vless_landing/`).
+- **Стек (`pyproject.toml`, `requirements.txt`, `Dockerfile`):** Python 3.12, `aiogram` 3, `aiohttp`, `SQLAlchemy` 2 (async) + `asyncpg`, `Alembic`, `Pydantic` v2 / `pydantic-settings`, `cryptography` (Fernet/MultiFernet), `cachetools`, `aiofiles`. Фронтенд — vanilla ES-modules JS + CSS без сборщика (`frontend/miniapp/`, `bot/templates/vless_landing/`).
 - **Точка входа приложения:** `python -m bot.main` (`bot/main.py`).
 - **Docker Compose (`docker-compose.yml`, `docker-entrypoint.sh`):**
-  - `db` (PostgreSQL 16), `redis` (Redis 7.4, `maxmemory-policy noeviction`);
+  - `db` (PostgreSQL 16);
   - `migrate` — одноразовый контейнер `alembic upgrade head` (миграции намеренно вынесены из процесса бота; `bot` ждёт `service_completed_successfully`);
-  - `bot` — read-only контейнер (`Dockerfile`), `docker-entrypoint.sh` валидирует обязательные env, собирает URL-кодированные `DATABASE_URL`/`REDIS_URL` и запускает `python -m bot.main`; `HEALTHCHECK` ходит на `GET /health`;
+  - `bot` — read-only контейнер (`Dockerfile`), `docker-entrypoint.sh` валидирует обязательные env, собирает URL-кодированный `DATABASE_URL` и запускает `python -m bot.main`; `HEALTHCHECK` ходит на `GET /health`;
   - `caddy` (`Dockerfile.caddy`, `Caddyfile`, `caddy_conf.d/`) — TLS-терминация (`strict_sni_host`, `GODEBUG=multipathtcp=0`), security headers, IP-фильтр вебхуков ЮKassa, `import conf.d/*.caddy`, проксирование `/webhook/*`, `/yookassa/*`, `/sub/*`, `{$WHITE_INTERNET_SUB_PATH_PREFIX:/sub/wl}/*`, `/app*`, `/api/app/*` на `bot:8080`;
   - профиль `tools`: `backup` (`Dockerfile.backup`, `scripts/docker/backup.sh`) — `pg_dump` + `gzip` + `age`-шифрование, опциональная выгрузка по `BACKUP_REMOTE_URI` или в Google Drive (`rclone`);
   - профиль `nodes`: локальный dev-запуск нод из соседнего `../just1knode` (`DEV_NODE_API_KEY`).
 - **Управляющие и сервисные скрипты (`scripts/`):**
-  - `scripts/setup.sh` — первичная установка и настройка хоста (включая `vm.overcommit_memory=1`);
+  - `scripts/setup.sh` — первичная установка и настройка хоста (ICMP stealth и отключение IPv6);
   - `scripts/cli.sh` — CLI `just1kbot`: жизненный цикл (`start`, `stop`, `restart`, `status`, `logs`, `version`), обслуживание и деплой (`update` с двухфазным `_update-post`, `preflight`, `config`, `doctor`, `uninstall`), бэкапы (`backup`, `gdrive`, `restore`);
   - `scripts/audit_invariants.py` — проверка доменных, финансовых и БД-инвариантов;
   - `scripts/reencrypt_database.py` — поэтапная перешифровка БД при ротации `DB_ENCRYPTION_KEY`;
@@ -62,7 +62,7 @@
 
 ### Платежи, вебхуки и `/health`
 - Вход: `POST /webhook/yookassa`, `POST /yookassa/webhook`, `GET /health` (`bot/handlers/webhook.py`).
-- `GET /health`: короткий in-memory кэш под single-flight lock; проверяет PostgreSQL (`SELECT 1`), Redis (`ping`) и свежесть `JUST1KBOT_HEARTBEAT_FILE` (при `STOPPED` или устаревании → `503`).
+- `GET /health`: короткий in-memory кэш под single-flight lock; проверяет PostgreSQL (`SELECT 1`) и свежесть `JUST1KBOT_HEARTBEAT_FILE` (при `STOPPED` или устаревании → `503`).
 - Проверка источника вебхуков: `Caddyfile` (`remote_ip`) + проверка в приложении по `YOOKASSA_IP_RANGES` + `YOOKASSA_EXTRA_IPS` через `get_trusted_client_ip`.
 - Идемпотентность: канонический SHA-256 `event_key` в `webhook_inbox` с `SELECT ... FOR UPDATE`; поддерживаются события `payment.waiting_for_capture`, `payment.succeeded`, `payment.canceled`, `refund.succeeded`.
 - Обработка (`services/order_service.py`, `services/fulfillment_service.py`, `services/referral_bonus.py`):
@@ -103,7 +103,6 @@
 ## 4. Хранение данных, внешние интеграции и переменные окружения
 
 - **СУБД:** PostgreSQL 16 (`asyncpg`, пул соединений с `statement_timeout` и `idle_in_transaction_session_timeout`), SQLAlchemy 2 Async ORM (`database/models.py`), миграции Alembic (`alembic/versions/`).
-- **Redis:** поднимается в `docker-compose.yml`, обязателен в `Settings` и пингуется в `/health`, но в текущем прикладном коде как кэш/брокер не используется (кэши и rate-limiter'ы работают в памяти процесса).
 - **Ключевые таблицы (`database/models.py`) и репозитории (`database/repositories/`):**
   - `users` (`users_repo.py`) — Telegram-профиль, `referred_by`, флаги `financial_hold`/`topup_blocked`/`is_bot_blocked`/`is_deleted`, счётчики трафика;
   - `servers` (`servers_repo.py`) — v2-ноды (`role`, unique `api_url`, `api_key` через `EncryptedString(critical=True)`, `health_state`, `lifecycle_status`, `capabilities`/`extra_data` JSONB включая per-node `ru_hub` параметры `fp`/`wi_fp`/`fragment_*`, `xray_instance_epoch`/`boot_id`/`starttime`);
@@ -118,7 +117,7 @@
   - `broadcast_progress` — персистентное состояние рассылок (резюмируются при старте бота).
 - **Внешние интеграции:** Telegram Bot API (`aiogram` + Mini App `initData`), YooKassa API v3 (`integrations/payment_gateways/yookassa.py` — HTTP Basic Auth + `Idempotence-Key` + входящие вебхуки), Just1kNode v2 API (`services/xray_node_client.py`), CDN-контуры Yandex Cloud CDN и Turboflare (через профили XHTTP в `config/constants.py` и метаданные нод), удалённые бэкапы (`age` + HTTPS PUT / Google Drive `rclone`).
 - **Критичные переменные окружения (имена из кода и конфигов):**
-  - Обязательные (`config/settings.py`, `docker-entrypoint.sh`): `BOT_TOKEN`, `ADMIN_IDS`, `SUPPORT_USERNAME`, `DB_ENCRYPTION_KEY`, `DATABASE_URL` (в Docker из `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_HOST`), `REDIS_URL`, `REDIS_PASSWORD` (в Docker также `REDIS_HOST`), `YOOKASSA_SHOP_ID`, `YOOKASSA_SECRET_KEY`, `YOOKASSA_RETURN_URL` (обязателен плейсхолдер `{bot_username}`), `YOOKASSA_WEBHOOK_PORT`, `DOMAIN`, `SSL_EMAIL`.
+  - Обязательные (`config/settings.py`, `docker-entrypoint.sh`): `BOT_TOKEN`, `ADMIN_IDS`, `SUPPORT_USERNAME`, `DB_ENCRYPTION_KEY`, `DATABASE_URL` (в Docker из `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_HOST`), `YOOKASSA_SHOP_ID`, `YOOKASSA_SECRET_KEY`, `YOOKASSA_RETURN_URL` (обязателен плейсхолдер `{bot_username}`), `YOOKASSA_WEBHOOK_PORT`, `DOMAIN`, `SSL_EMAIL`.
   - Безопасность, прокси, ноды: `DB_ENCRYPTION_KEYS`, `TRUSTED_PROXIES`, `CADDY_TRUSTED_PROXIES`, `YOOKASSA_EXTRA_IPS` (строго через пробел, без запятых/`;` — требование Caddy `remote_ip`), `XRAY_NODE_CA_FILE`, `XRAY_NODE_ALLOW_INSECURE_TLS`, `ALLOW_LOCAL_HTTP`, `ALLOW_LOCAL_HTTPS`, `WEBHOOK_HOST`, `BOT_PORT`, `DEV_NODE_API_KEY`.
   - Подписки, WI и UI: `BOT_USERNAME`, `SUBSCRIPTION_DOMAIN`, `SUBSCRIPTION_BACKUP_DOMAIN`, `WHITE_INTERNET_CDN_DOMAIN`, `WHITE_INTERNET_SUB_PATH_PREFIX`, `WHITE_INTERNET_XHTTP_PATH`, `WHITE_INTERNET_PATH`, `VLESS_TLS_FINGERPRINT`, `WHITE_INTERNET_TLS_FINGERPRINT`, `VLESS_PROFILE_TITLE`, `VLESS_PROFILE_UPDATE_INTERVAL`, параметры тарифов/XHTTP `WHITE_INTERNET_*` в `config/constants.py`.
   - Эксплуатация и бэкапы: `LOG_LEVEL`, `DOCKER_DEPLOYMENT`, `JUST1KBOT_CONFIG_DIR`, `JUST1KBOT_HEARTBEAT_FILE`, `CI_TEST_MODE`, `BACKUP_AGE_RECIPIENT`, `BACKUP_REMOTE_URI`, `BACKUP_REMOTE_TOKEN`, `GDRIVE_BACKUP_ENABLED`, `GDRIVE_RETENTION_DAYS`.

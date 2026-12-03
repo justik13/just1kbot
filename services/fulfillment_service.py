@@ -72,15 +72,9 @@ class FulfillmentService:
                     vless_sub.expires_at = base + timedelta(days=order.duration_days)
                 if order.device_limit:
                     target_limit = int(order.device_limit)
-                    if not is_sub_active:
-                        vless_sub.device_limit = target_limit
-                        vless_sub.pending_device_limit = None
-                        vless_sub.pending_from = None
-                    elif target_limit > prev_limit:
-                        vless_sub.device_limit = target_limit
-                        vless_sub.pending_device_limit = None
-                        vless_sub.pending_from = None
-                    elif target_limit < prev_limit and meta.get("apply_pending_downgrade"):
+                    if not is_sub_active or target_limit > prev_limit or (
+                        target_limit < prev_limit and meta.get("apply_pending_downgrade")
+                    ):
                         vless_sub.device_limit = target_limit
                         vless_sub.pending_device_limit = None
                         vless_sub.pending_from = None

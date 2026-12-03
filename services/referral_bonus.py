@@ -134,7 +134,6 @@ async def _has_other_qualifying_topup(
     *,
     user_id: int,
     exclude_order_id: str | uuid.UUID | None,
-    exclude_payment_id: int | None,
 ) -> bool:
     """True if the user has any qualifying paid activity besides the current operation.
 
@@ -258,7 +257,6 @@ async def grant_referral_bonus_for_topup(
         session,
         user_id=purchaser.id,
         exclude_order_id=order_id,
-        exclude_payment_id=payment_id,
     )
     current_qualifies = Decimal(str(topup_amount)) >= REFERRAL_ACTIVE_MIN_TOPUP_RUB
     if first_activation and current_qualifies:

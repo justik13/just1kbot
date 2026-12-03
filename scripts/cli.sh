@@ -539,7 +539,7 @@ cmd_preflight() {
     fi
 
     # 3. Обязательные переменные окружения
-    local req_vars=(BOT_TOKEN POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB REDIS_PASSWORD DB_ENCRYPTION_KEY BACKUP_AGE_RECIPIENT SUPPORT_USERNAME YOOKASSA_SHOP_ID YOOKASSA_SECRET_KEY YOOKASSA_RETURN_URL DOMAIN SSL_EMAIL)
+    local req_vars=(BOT_TOKEN POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB DB_ENCRYPTION_KEY BACKUP_AGE_RECIPIENT SUPPORT_USERNAME YOOKASSA_SHOP_ID YOOKASSA_SECRET_KEY YOOKASSA_RETURN_URL DOMAIN SSL_EMAIL)
     for var_name in "${req_vars[@]}"; do
         local val
         val=$(grep -E "^${var_name}=" "${PROJECT_DIR}/.env" 2>/dev/null | cut -d'=' -f2- | tr -d " '\"" || true)
@@ -549,9 +549,9 @@ cmd_preflight() {
         fi
     done
 
-    # 3.1. Проверка идентификаторов администратора (ADMIN_IDS или ADMIN_TELEGRAM_ID)
+    # 3.1. Проверка идентификаторов администратора (ADMIN_IDS)
     local admin_raw
-    admin_raw=$(grep -E "^(ADMIN_IDS|ADMIN_TELEGRAM_ID)=" "${PROJECT_DIR}/.env" 2>/dev/null | cut -d'=' -f2- | tr -d " '\"[]" || true)
+    admin_raw=$(grep -E "^ADMIN_IDS=" "${PROJECT_DIR}/.env" 2>/dev/null | cut -d'=' -f2- | tr -d " '\"[]" || true)
     if [[ -z "$admin_raw" ]]; then
         error "В .env отсутствует обязательная переменная администратора: ADMIN_IDS='[123456789]'"
         has_errors=true
@@ -565,14 +565,6 @@ cmd_preflight() {
             fi
         done
     fi
-
-    # 4. Проверка устаревших/неподдерживаемых переменных
-    local legacy_vars=(AMNEZIA_API_URL AMNEZIA_API_KEY WEBHOOK_URL INCY_HOST INCY_API_KEY AMNEZIA_BRIDGE_HMAC_SECRET)
-    for legacy_name in "${legacy_vars[@]}"; do
-        if grep -Eq "^${legacy_name}=" "${PROJECT_DIR}/.env" 2>/dev/null; then
-            warn "Обнаружена устаревшая переменная $legacy_name в .env. Она больше не поддерживается проектом."
-        fi
-    done
 
     # 5. Проверка формата SSL_EMAIL (если задан)
     local ssl_email
@@ -699,9 +691,8 @@ _rollback_services_after_db_failure() {
     local mig_healthy=false
 
     while [ "$mig_elapsed" -lt "$mig_timeout" ]; do
-        local m_db m_redis m_bot m_caddy
+        local m_db m_bot m_caddy
         m_db="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_db 2>/dev/null || echo starting)"
-        m_redis="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_redis 2>/dev/null || echo starting)"
         m_bot="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_app 2>/dev/null || echo starting)"
         m_caddy="$(docker inspect --format='{{.State.Status}}' just1kbot_caddy 2>/dev/null || echo starting)"
 
@@ -710,7 +701,7 @@ _rollback_services_after_db_failure() {
             m_caddy_ok=true
         fi
 
-        if [ "$m_db" = "healthy" ] && [ "$m_redis" = "healthy" ] && [ "$m_bot" = "healthy" ] && [ "$m_caddy_ok" = "true" ]; then
+        if [ "$m_db" = "healthy" ] && [ "$m_bot" = "healthy" ] && [ "$m_caddy_ok" = "true" ]; then
             mig_healthy=true
             break
         fi
@@ -734,14 +725,13 @@ _rollback_services_after_db_failure() {
     fi
 }
 
-# --- Настройка системных параметров ядра (Redis + ICMP Stealth + IPv6 Leak Protection) ---
+# --- Настройка системных параметров ядра (ICMP Stealth + IPv6 Leak Protection) ---
 apply_sysctl_hardening() {
     local sysctl_file="${JUST1KBOT_SYSCTL_D_CONF:-/etc/sysctl.d/99-just1kbot.conf}"
     local needs_update=0
     if [[ ! -f "$sysctl_file" ]]; then
         needs_update=1
-    elif ! grep -Eq '^[[:space:]]*vm\.overcommit_memory[[:space:]]*=[[:space:]]*1' "$sysctl_file" 2>/dev/null || \
-         ! grep -Eq '^[[:space:]]*net\.ipv4\.icmp_echo_ignore_all[[:space:]]*=[[:space:]]*1' "$sysctl_file" 2>/dev/null || \
+    elif ! grep -Eq '^[[:space:]]*net\.ipv4\.icmp_echo_ignore_all[[:space:]]*=[[:space:]]*1' "$sysctl_file" 2>/dev/null || \
          ! grep -Eq '^[[:space:]]*net\.ipv6\.conf\.all\.disable_ipv6[[:space:]]*=[[:space:]]*1' "$sysctl_file" 2>/dev/null || \
          ! grep -Eq '^[[:space:]]*net\.ipv6\.conf\.default\.disable_ipv6[[:space:]]*=[[:space:]]*1' "$sysctl_file" 2>/dev/null || \
          ! grep -Eq '^[[:space:]]*net\.ipv6\.conf\.lo\.disable_ipv6[[:space:]]*=[[:space:]]*1' "$sysctl_file" 2>/dev/null; then
@@ -756,9 +746,6 @@ apply_sysctl_hardening() {
         }
         if [[ -f "$sysctl_file" ]]; then
             cat "$sysctl_file" > "$tmp_sysctl" 2>/dev/null || true
-            if grep -Eq '^[[:space:]]*vm\.overcommit_memory[[:space:]]*=' "$tmp_sysctl" 2>/dev/null; then
-                sed -i -E '/^[[:space:]]*vm\.overcommit_memory[[:space:]]*=/d' "$tmp_sysctl" 2>/dev/null || true
-            fi
             if grep -Eq '^[[:space:]]*net\.ipv4\.icmp_echo_ignore_all[[:space:]]*=' "$tmp_sysctl" 2>/dev/null; then
                 sed -i -E '/^[[:space:]]*net\.ipv4\.icmp_echo_ignore_all[[:space:]]*=/d' "$tmp_sysctl" 2>/dev/null || true
             fi
@@ -766,7 +753,6 @@ apply_sysctl_hardening() {
                 sed -i -E '/^[[:space:]]*net\.ipv6\.conf\.(all|default|lo)\.disable_ipv6[[:space:]]*=/d' "$tmp_sysctl" 2>/dev/null || true
             fi
         fi
-        echo "vm.overcommit_memory = 1" >> "$tmp_sysctl"
         echo "net.ipv4.icmp_echo_ignore_all = 1" >> "$tmp_sysctl"
         echo "net.ipv6.conf.all.disable_ipv6 = 1" >> "$tmp_sysctl"
         echo "net.ipv6.conf.default.disable_ipv6 = 1" >> "$tmp_sysctl"
@@ -793,7 +779,6 @@ apply_sysctl_hardening() {
     fi
 
     if command -v sysctl >/dev/null 2>&1; then
-        run_privileged sysctl -w vm.overcommit_memory=1 >/dev/null 2>&1 || true
         run_privileged sysctl -w net.ipv4.icmp_echo_ignore_all=1 >/dev/null 2>&1 || true
         run_privileged sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null 2>&1 || true
         run_privileged sysctl -w net.ipv6.conf.default.disable_ipv6=1 >/dev/null 2>&1 || true
@@ -1123,9 +1108,9 @@ cmd_update_post() {
     if [[ "$need_network_recreate" == "true" ]]; then
         warn "Обновление изменило параметры docker-сетей — пересоздаю сети (краткий даунтайм ~1 мин, данные в volumes сохраняются)..."
         docker compose down
-        dc_up
+        dc_up --remove-orphans
     else
-        dc_up
+        dc_up --remove-orphans
     fi
 
     info "Шаг 6/6. Проверка статуса здоровья сервисов (Healthcheck)..."
@@ -1135,13 +1120,11 @@ cmd_update_post() {
 
     while [ "$elapsed" -lt "$timeout" ]; do
         local db_h
-        local redis_h
         local bot_h
         local caddy_s
         local migrate_s
 
         db_h="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_db 2>/dev/null || echo starting)"
-        redis_h="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_redis 2>/dev/null || echo starting)"
         bot_h="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_app 2>/dev/null || echo starting)"
         caddy_s="$(docker inspect --format='{{.State.Status}}' just1kbot_caddy 2>/dev/null || echo starting)"
         migrate_s="$(docker inspect --format='{{.State.Status}}/{{.State.ExitCode}}' just1kbot_migrate 2>/dev/null || echo missing)"
@@ -1159,7 +1142,7 @@ cmd_update_post() {
             break
         fi
 
-        if [ "$db_h" = "healthy" ] && [ "$redis_h" = "healthy" ] && [ "$bot_h" = "healthy" ] && [ "$caddy_ok" = "true" ]; then
+        if [ "$db_h" = "healthy" ] && [ "$bot_h" = "healthy" ] && [ "$caddy_ok" = "true" ]; then
             update_ok=true
             break
         fi
@@ -1239,9 +1222,8 @@ cmd_update_post() {
             local rb_healthy=false
 
             while [ "$rb_elapsed" -lt "$rb_timeout" ]; do
-                local rb_db rb_redis rb_bot rb_caddy
+                local rb_db rb_bot rb_caddy
                 rb_db="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_db 2>/dev/null || echo starting)"
-                rb_redis="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_redis 2>/dev/null || echo starting)"
                 rb_bot="$(docker inspect --format='{{.State.Health.Status}}' just1kbot_app 2>/dev/null || echo starting)"
                 rb_caddy="$(docker inspect --format='{{.State.Status}}' just1kbot_caddy 2>/dev/null || echo starting)"
 
@@ -1250,7 +1232,7 @@ cmd_update_post() {
                     rb_caddy_ok=true
                 fi
 
-                if [ "$rb_db" = "healthy" ] && [ "$rb_redis" = "healthy" ] && [ "$rb_bot" = "healthy" ] && [ "$rb_caddy_ok" = "true" ]; then
+                if [ "$rb_db" = "healthy" ] && [ "$rb_bot" = "healthy" ] && [ "$rb_caddy_ok" = "true" ]; then
                     rb_healthy=true
                     break
                 fi
@@ -1957,16 +1939,7 @@ cmd_doctor() {
         info "Версия ядра Linux: $kernel_ver"
     fi
 
-    # 0.1 Проверка памяти ядра для Redis и защиты от сканирования (ICMP)
-    if [[ -f /proc/sys/vm/overcommit_memory ]]; then
-        local overcommit
-        overcommit="$(cat /proc/sys/vm/overcommit_memory 2>/dev/null || echo '0')"
-        if [[ "$overcommit" == "1" ]]; then
-            log "Параметр ядра vm.overcommit_memory=1 активен (Redis BGSAVE защищен)."
-        else
-            warn "vm.overcommit_memory=$overcommit. Рекомендуется установить 'sysctl vm.overcommit_memory=1' для предотвращения сбоев Redis BGSAVE."
-        fi
-    fi
+    # 0.1 Проверка параметров ядра защиты от сканирования (ICMP)
     local sysctl_file="${JUST1KBOT_SYSCTL_D_CONF:-/etc/sysctl.d/99-just1kbot.conf}"
     local icmp_ignore="0"
     if [[ -f /proc/sys/net/ipv4/icmp_echo_ignore_all ]]; then
@@ -2322,12 +2295,12 @@ cmd_uninstall() {
     echo -e "Вы собираетесь полностью удалить Just1kBot с сервера (${BOLD}${PROJECT_DIR}${NC})."
     echo ""
     echo -e "${BOLD}Что будет остановлено и удалено без остатка:${NC}"
-    echo -e "  1. ${BOLD}Docker-контейнеры:${NC} just1kbot_app, just1kbot_db, just1kbot_redis, just1kbot_caddy, just1kbot_migrate, just1kbot_backup"
-    echo -e "  2. ${BOLD}Docker-тома (Volumes):${NC} постоянные хранилища БД PostgreSQL, кэш Redis, сертификаты Caddy (только проекта Just1kBot)"
+    echo -e "  1. ${BOLD}Docker-контейнеры:${NC} just1kbot_app, just1kbot_db, just1kbot_caddy, just1kbot_migrate, just1kbot_backup"
+    echo -e "  2. ${BOLD}Docker-тома (Volumes):${NC} постоянные хранилища БД PostgreSQL и сертификаты Caddy (только проекта Just1kBot)"
     echo -e "  3. ${BOLD}Docker-сети:${NC} изолированные сети проекта (backend_net, frontend_net)"
     echo -e "  4. ${BOLD}Планировщик crontab:${NC} автозадачи резервного копирования базы данных"
     echo -e "  5. ${BOLD}Веб-сервер Nginx:${NC} виртуальные хосты /etc/nginx/sites-*/just1kbot.conf (если настраивались)"
-    echo -e "  6. ${BOLD}Конфигурация ядра:${NC} /etc/sysctl.d/99-just1kbot.conf (vm.overcommit_memory)"
+    echo -e "  6. ${BOLD}Конфигурация ядра:${NC} /etc/sysctl.d/99-just1kbot.conf (ICMP/IPv6 hardening)"
     echo -e "  7. ${BOLD}Глобальная команда:${NC} исполняемый скрипт /usr/local/bin/just1kbot"
     echo -e "  8. ${BOLD}Временные файлы:${NC} блокировки и временные дампы /tmp/just1kbot*"
     echo -e "  9. ${BOLD}Бэкапы БД:${NC} каталог ${PROJECT_DIR}/backups (по умолчанию защищаются сохранением в /root/just1kbot_backups_saved)"
@@ -2628,7 +2601,7 @@ interactive_menu() {
         fi
         echo ""
         echo -e "  [${BOLD}1${NC}] 📊 ${BOLD}Статус системы${NC} (Healthcheck контейнеров, RAM/CPU, бэкапы)"
-        echo -e "  [${BOLD}2${NC}] 📜 ${BOLD}Просмотр логов${NC} (Live stream: Bot, Caddy, Postgres, Redis)"
+        echo -e "  [${BOLD}2${NC}] 📜 ${BOLD}Просмотр логов${NC} (Live stream: Bot, Caddy, Postgres)"
         echo -e "  [${BOLD}3${NC}] 🔄 ${BOLD}Безопасное обновление${NC} (Auto-backup -> Git pull -> Rebuild)"
         echo -e "  [${BOLD}4${NC}] 💾 ${BOLD}Управление бэкапами${NC} (Создать бэкап сейчас / Восстановить БД)"
         echo -e "  [${BOLD}5${NC}] ⚡ ${BOLD}Перезапуск сервисов${NC} (Restart Bot / Restart All)"
@@ -2650,14 +2623,12 @@ interactive_menu() {
                 echo "  [1] Бот (bot) [По умолчанию]"
                 echo "  [2] Caddy (caddy)"
                 echo "  [3] PostgreSQL (db)"
-                echo "  [4] Redis (redis)"
-                echo "  [5] Все сервисы одновременно"
-                read -r -p "Сервис [1-5]: " srv_choice
+                echo "  [4] Все сервисы одновременно"
+                read -r -p "Сервис [1-4]: " srv_choice
                 case "$srv_choice" in
                     2) cmd_logs "caddy" ;;
                     3) cmd_logs "db" ;;
-                    4) cmd_logs "redis" ;;
-                    5) cmd_logs "all" ;;
+                    4) cmd_logs "all" ;;
                     *) cmd_logs "bot" ;;
                 esac
                 ;;

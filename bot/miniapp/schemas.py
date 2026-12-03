@@ -307,9 +307,10 @@ class AdminUserAdjustPayload(BaseModel):
                 self.gb is None or self.gb < 1
             ):
                 raise ValueError("gb (>= 1) is required for add_gb/deduct_extra_gb/set_base_gb")
-        elif self.action == "restrictions":
-            if self.financial_hold is None and self.topup_blocked is None:
-                raise ValueError("financial_hold or topup_blocked is required for restrictions")
+        elif self.action == "restrictions" and (
+            self.financial_hold is None and self.topup_blocked is None
+        ):
+            raise ValueError("financial_hold or topup_blocked is required for restrictions")
         return self
 
 

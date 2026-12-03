@@ -1304,7 +1304,7 @@ class VlessSubscriptionService:
     @classmethod
     async def sync_all_active_to_server(cls, server_id: int) -> int:
         """Provisions all active VLESS subscriptions onto a newly added/updated node.
-        
+
         Only targets ru_hub servers that host individual user VLESS client credentials.
         """
         from database.connection import session_scope

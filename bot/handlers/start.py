@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 
@@ -54,10 +55,8 @@ _LAST_START_MESSAGES: TTLCache[int, int] = TTLCache(maxsize=10000, ttl=172800)
 async def _safe_delete_message(bot, chat_id: int, message_id: int) -> None:
     if bot is None:
         return
-    try:
+    with contextlib.suppress(Exception):
         await bot.delete_message(chat_id, message_id)
-    except Exception:
-        pass
 
 
 def parse_referral_id(command_args: str) -> int | None:

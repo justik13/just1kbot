@@ -9,7 +9,6 @@ from pathlib import Path
 import time
 import uuid
 
-import redis.asyncio as aioredis
 from aiohttp import ClientError as AiohttpClientError, web
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
@@ -22,7 +21,6 @@ from database.models import WebhookInbox
 from utils.http_rate_limiter import get_trusted_client_ip
 
 logger = logging.getLogger(__name__)
-_healthcheck_redis = None
 
 OFFICIAL_YOOKASSA_EVENTS = {
     "payment.waiting_for_capture",
@@ -754,15 +752,6 @@ async def healthcheck_handler(
             _healthcheck_cache = (now, 503, "Unhealthy")
             return web.Response(status=503, text="Unhealthy")
 
-        # Проверка Redis
-        try:
-            r = _get_healthcheck_redis()
-            await r.ping()
-        except Exception as e:
-            logger.warning("Healthcheck Redis failed: %s", e)
-            _healthcheck_cache = (now, 503, "Unhealthy")
-            return web.Response(status=503, text="Unhealthy")
-
         # Проверка Workers Heartbeat (если файл настроен или существует)
         content = await asyncio.to_thread(_read_worker_heartbeat)
         if content is not None:
@@ -795,25 +784,6 @@ def _read_worker_heartbeat() -> str | None:
     return None
 
 
-def _get_healthcheck_redis():
-    global _healthcheck_redis
-    if _healthcheck_redis is None:
-        settings = get_settings()
-        _healthcheck_redis = aioredis.from_url(
-            settings.REDIS_URL,
-            socket_timeout=2.0,
-            socket_connect_timeout=2.0,
-        )
-    return _healthcheck_redis
-
-
-async def _close_healthcheck_redis(app: web.Application) -> None:
-    global _healthcheck_redis
-    if _healthcheck_redis is not None:
-        await _healthcheck_redis.aclose()
-        _healthcheck_redis = None
-
-
 def setup_webhook_routes(app: web.Application):
     app.router.add_post(
         "/webhook/yookassa",
@@ -824,7 +794,6 @@ def setup_webhook_routes(app: web.Application):
         yookassa_webhook_handler,
     )
     app.router.add_get("/health", healthcheck_handler)
-    app.on_cleanup.append(_close_healthcheck_redis)
     logger.info("YooKassa webhook route registered: POST /webhook/yookassa & POST /yookassa/webhook")
     logger.info("Healthcheck endpoint registered: GET /health")
 
