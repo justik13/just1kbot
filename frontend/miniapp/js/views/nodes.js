@@ -1797,7 +1797,6 @@ function _nodeScopeBadges(node) {
     const hasStd = caps.includes("vless") || caps.includes("standard") || Boolean(links.standard && Object.keys(links.standard).length);
     const hasBi = caps.includes("white_internet") || Boolean(links.bi && Object.keys(links.bi).length);
     const badges = [];
-    if (node.test_only) badges.push(`<span class="chip chip-warn">Тест</span>`);
     if (hasStd) badges.push(`<span class="chip chip-muted">Стандарт</span>`);
     if (hasBi) badges.push(`<span class="chip chip-wi">БИ</span>`);
     if (node.std_fp) badges.push(`<span class="chip chip-muted">FP: ${escapeHtml(node.std_fp)}</span>`);

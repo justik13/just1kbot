@@ -248,28 +248,12 @@ def serialize_server_node(server: Server) -> dict[str, Any]:
         "wi_yandex_badge": str(extra.get("wi_yandex_badge") or "").strip(),
         "wi_turboflare_name": str(extra.get("wi_turboflare_name") or "").strip(),
         "wi_turboflare_badge": str(extra.get("wi_turboflare_badge") or "").strip(),
-        "test_only": bool(extra.get("test_only", False)),
         "std_fp": str(extra.get("fp") or "").strip().lower(),
         "fragment_enabled": bool(extra.get("fragment_enabled", False)),
         "fragment_packets": str(extra.get("fragment_packets") or "").strip().lower(),
         "fragment_length": str(extra.get("fragment_length") or "").strip(),
         "fragment_interval": str(extra.get("fragment_interval") or "").strip(),
         "wi_fp": str(extra.get("wi_fp") or "").strip().lower(),
-        "wi_alpn": str(extra.get("wi_alpn") or "").strip().lower(),
-        "wi_sc_min_posts_interval_ms": str(extra.get("wi_sc_min_posts_interval_ms") or "").strip(),
-        "wi_sc_max_each_post_bytes": (
-            int(extra["wi_sc_max_each_post_bytes"])
-            if str(extra.get("wi_sc_max_each_post_bytes") or "").isdigit()
-            else None
-        ),
-        "wi_xpadding_bytes": str(extra.get("wi_xpadding_bytes") or "").strip(),
-        "wi_xmux_max_connections": (
-            int(extra["wi_xmux_max_connections"])
-            if str(extra.get("wi_xmux_max_connections") or "").isdigit()
-            else None
-        ),
-        "wi_xmux_c_max_reuse_times": str(extra.get("wi_xmux_c_max_reuse_times") or "").strip(),
-        "wi_xmux_h_max_request_times": str(extra.get("wi_xmux_h_max_request_times") or "").strip(),
         "domain": extra.get("domain") or "",
         "cdn_domain": extra.get("cdn_domain") or "",
         "cdn_domains": extra.get("cdn_domains") if isinstance(extra.get("cdn_domains"), dict) else {},
@@ -651,20 +635,12 @@ async def update_node_settings(
     wi_yandex_badge: str | None = None,
     wi_turboflare_name: str | None = None,
     wi_turboflare_badge: str | None = None,
-    test_only: bool | None = None,
     std_fp: str | None = None,
     fragment_enabled: bool | None = None,
     fragment_packets: str | None = None,
     fragment_length: str | None = None,
     fragment_interval: str | None = None,
     wi_fp: str | None = None,
-    wi_alpn: str | None = None,
-    wi_sc_min_posts_interval_ms: str | None = None,
-    wi_sc_max_each_post_bytes: int | None = None,
-    wi_xpadding_bytes: str | None = None,
-    wi_xmux_max_connections: int | None = None,
-    wi_xmux_c_max_reuse_times: str | None = None,
-    wi_xmux_h_max_request_times: str | None = None,
 ) -> dict[str, Any]:
     """Update admin-editable node metadata and credentials, probing changed endpoints outside DB tx."""
     clean_url: str | None = None
@@ -752,20 +728,12 @@ async def update_node_settings(
             wi_yandex_badge,
             wi_turboflare_name,
             wi_turboflare_badge,
-            test_only,
             std_fp,
             fragment_enabled,
             fragment_packets,
             fragment_length,
             fragment_interval,
             wi_fp,
-            wi_alpn,
-            wi_sc_min_posts_interval_ms,
-            wi_sc_max_each_post_bytes,
-            wi_xpadding_bytes,
-            wi_xmux_max_connections,
-            wi_xmux_c_max_reuse_times,
-            wi_xmux_h_max_request_times,
         )
         if any(v is not None for v in extra_fields):
             base_extra = updates.get("extra_data")
@@ -778,25 +746,11 @@ async def update_node_settings(
                 extra["in_standard"] = bool(in_standard)
             if in_white_internet is not None:
                 extra["in_white_internet"] = bool(in_white_internet)
-            if test_only is not None:
-                if test_only:
-                    extra["test_only"] = True
-                else:
-                    extra.pop("test_only", None)
             if fragment_enabled is not None:
                 if fragment_enabled:
                     extra["fragment_enabled"] = True
                 else:
                     extra.pop("fragment_enabled", None)
-            for key, raw_int in (
-                ("wi_sc_max_each_post_bytes", wi_sc_max_each_post_bytes),
-                ("wi_xmux_max_connections", wi_xmux_max_connections),
-            ):
-                if raw_int is not None:
-                    if int(raw_int) > 0:
-                        extra[key] = int(raw_int)
-                    else:
-                        extra.pop(key, None)
             for key, raw_val, max_len in (
                 ("vless_name", vless_name, 120),
                 ("server_description", server_description, 30),
@@ -809,11 +763,6 @@ async def update_node_settings(
                 ("fragment_length", fragment_length, 32),
                 ("fragment_interval", fragment_interval, 32),
                 ("wi_fp", wi_fp, 32),
-                ("wi_alpn", wi_alpn, 32),
-                ("wi_sc_min_posts_interval_ms", wi_sc_min_posts_interval_ms, 32),
-                ("wi_xpadding_bytes", wi_xpadding_bytes, 32),
-                ("wi_xmux_c_max_reuse_times", wi_xmux_c_max_reuse_times, 32),
-                ("wi_xmux_h_max_request_times", wi_xmux_h_max_request_times, 32),
             ):
                 if raw_val is not None:
                     clean_val = raw_val.strip()[:max_len]

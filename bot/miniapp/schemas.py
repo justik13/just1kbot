@@ -185,21 +185,13 @@ class UpdateNodePayload(BaseModel):
     wi_yandex_badge: str | None = Field(default=None, max_length=30)
     wi_turboflare_name: str | None = Field(default=None, max_length=120)
     wi_turboflare_badge: str | None = Field(default=None, max_length=30)
-    # Client-side per-node anti-TSPU / test isolation controls (just1kbot only)
-    test_only: bool | None = None
+    # Client-side per-node anti-TSPU controls (just1kbot only)
     std_fp: str | None = Field(default=None, max_length=32)
     fragment_enabled: bool | None = None
     fragment_packets: str | None = Field(default=None, max_length=16)
     fragment_length: str | None = Field(default=None, max_length=32)
     fragment_interval: str | None = Field(default=None, max_length=32)
     wi_fp: str | None = Field(default=None, max_length=32)
-    wi_alpn: str | None = Field(default=None, max_length=32)
-    wi_sc_min_posts_interval_ms: str | None = Field(default=None, max_length=32)
-    wi_sc_max_each_post_bytes: int | None = Field(default=None, ge=0, le=65536)
-    wi_xpadding_bytes: str | None = Field(default=None, max_length=32)
-    wi_xmux_max_connections: int | None = Field(default=None, ge=0, le=8)
-    wi_xmux_c_max_reuse_times: str | None = Field(default=None, max_length=32)
-    wi_xmux_h_max_request_times: str | None = Field(default=None, max_length=32)
 
     @field_validator("std_fp", "wi_fp")
     @classmethod
@@ -210,7 +202,8 @@ class UpdateNodePayload(BaseModel):
         if not clean:
             return ""
         if clean not in constants.VALID_VLESS_TLS_FINGERPRINTS:
-            raise ValueError(f"Неизвестный uTLS fingerprint: {clean}")
+            allowed = ", ".join(sorted(constants.VALID_VLESS_TLS_FINGERPRINTS))
+            raise ValueError(f"uTLS fingerprint '{clean}' не поддерживается (допустимо: {allowed})")
         return clean
 
     @field_validator("fragment_packets")
@@ -237,55 +230,6 @@ class UpdateNodePayload(BaseModel):
     def check_fragment_interval(cls, value: str | None) -> str | None:
         return constants.normalize_int_or_range(
             value, min_val=1, max_val=500, field_label="fragment_interval"
-        )
-
-    @field_validator("wi_alpn")
-    @classmethod
-    def check_wi_alpn(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        clean = value.strip().lower()
-        if not clean:
-            return ""
-        if clean not in constants.VALID_WI_ALPN_OPTIONS:
-            raise ValueError("wi_alpn: допустимо h2,http/1.1, h2 или http/1.1")
-        return clean
-
-    @field_validator("wi_sc_min_posts_interval_ms")
-    @classmethod
-    def check_wi_interval(cls, value: str | None) -> str | None:
-        return constants.normalize_int_or_range(
-            value, min_val=0, max_val=1000, field_label="scMinPostsIntervalMs"
-        )
-
-    @field_validator("wi_sc_max_each_post_bytes")
-    @classmethod
-    def check_wi_post_bytes(cls, value: int | None) -> int | None:
-        if value is None or value == 0:
-            return value
-        if value < 1024 or value > 65536:
-            raise ValueError("scMaxEachPostBytes: допустимо 0 (сброс) или 1024–65536")
-        return value
-
-    @field_validator("wi_xpadding_bytes")
-    @classmethod
-    def check_wi_xpadding(cls, value: str | None) -> str | None:
-        return constants.normalize_int_or_range(
-            value, min_val=100, max_val=1000, field_label="xPaddingBytes"
-        )
-
-    @field_validator("wi_xmux_c_max_reuse_times")
-    @classmethod
-    def check_wi_c_reuse(cls, value: str | None) -> str | None:
-        return constants.normalize_int_or_range(
-            value, min_val=0, max_val=10000, field_label="xmux.cMaxReuseTimes"
-        )
-
-    @field_validator("wi_xmux_h_max_request_times")
-    @classmethod
-    def check_wi_h_reqs(cls, value: str | None) -> str | None:
-        return constants.normalize_int_or_range(
-            value, min_val=0, max_val=100000, field_label="xmux.hMaxRequestTimes"
         )
 
 

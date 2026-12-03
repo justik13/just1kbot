@@ -117,20 +117,12 @@ async def api_admin_nodes_patch_handler(request: web.Request) -> web.Response:
             wi_yandex_badge=payload.wi_yandex_badge,
             wi_turboflare_name=payload.wi_turboflare_name,
             wi_turboflare_badge=payload.wi_turboflare_badge,
-            test_only=payload.test_only,
             std_fp=payload.std_fp,
             fragment_enabled=payload.fragment_enabled,
             fragment_packets=payload.fragment_packets,
             fragment_length=payload.fragment_length,
             fragment_interval=payload.fragment_interval,
             wi_fp=payload.wi_fp,
-            wi_alpn=payload.wi_alpn,
-            wi_sc_min_posts_interval_ms=payload.wi_sc_min_posts_interval_ms,
-            wi_sc_max_each_post_bytes=payload.wi_sc_max_each_post_bytes,
-            wi_xpadding_bytes=payload.wi_xpadding_bytes,
-            wi_xmux_max_connections=payload.wi_xmux_max_connections,
-            wi_xmux_c_max_reuse_times=payload.wi_xmux_c_max_reuse_times,
-            wi_xmux_h_max_request_times=payload.wi_xmux_h_max_request_times,
         )
         return web.json_response({"ok": True, "node": node})
     except AdminNodeServiceError as exc:

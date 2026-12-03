@@ -396,22 +396,8 @@ function _openEditModal(node, onDone) {
 
 const _UTLS_FINGERPRINT_OPTIONS = [
     ["", "По умолчанию (firefox)"],
-    ["firefox", "firefox"],
-    ["chrome", "chrome"],
-    ["hellochrome_155", "hellochrome_155 (INCY 4.0+ · для Happ -> 133)"],
-    ["hellofirefox_148", "hellofirefox_148"],
-    ["hellofirefox_120", "hellofirefox_120 (без ML-KEM, 1 пакет)"],
-    ["hellochrome_133", "hellochrome_133"],
-    ["hellochrome_131", "hellochrome_131"],
-    ["hellochrome_120", "hellochrome_120"],
-    ["hellosafari_26_3", "hellosafari_26_3"],
-    ["edge", "edge"],
-    ["ios", "ios"],
-    ["safari", "safari"],
-    ["android", "android"],
-    ["random", "random"],
-    ["randomized", "randomized"],
-    ["randomizednoalpn", "randomizednoalpn"],
+    ["firefox", "firefox (актуальный Firefox 148+)"],
+    ["hellochrome_155", "hellochrome_155 (INCY 4.0+ · для Happ -> firefox)"],
 ];
 
 function _fpOptionsHtml(currentVal) {
@@ -428,30 +414,15 @@ function _renderRuAntiTspuCard(node) {
     const fragLabel = node.fragment_enabled
         ? `${escapeHtml(node.fragment_packets || "tlshello")} · len ${escapeHtml(node.fragment_length || "10-30")} · int ${escapeHtml(node.fragment_interval || "5-15")}`
         : "выключена";
-    const wiFpLabel = node.wi_fp ? escapeHtml(node.wi_fp) : "по умолч.";
-    const wiAlpnLabel = node.wi_alpn ? escapeHtml(node.wi_alpn) : "по умолч. (h2,http/1.1)";
-    const wiIntervalLabel = node.wi_sc_min_posts_interval_ms ? escapeHtml(node.wi_sc_min_posts_interval_ms) : "по умолч.";
-    const wiBytesLabel = node.wi_sc_max_each_post_bytes ? escapeHtml(String(node.wi_sc_max_each_post_bytes)) : "по умолч.";
-    const wiPadLabel = node.wi_xpadding_bytes ? escapeHtml(node.wi_xpadding_bytes) : "по умолч. (100-1000)";
-    const xmuxParts = [];
-    if (node.wi_xmux_max_connections) xmuxParts.push(`conn=${node.wi_xmux_max_connections}`);
-    if (node.wi_xmux_c_max_reuse_times) xmuxParts.push(`cReuse=${node.wi_xmux_c_max_reuse_times}`);
-    if (node.wi_xmux_h_max_request_times) xmuxParts.push(`hReq=${node.wi_xmux_h_max_request_times}`);
-    const xmuxLabel = xmuxParts.length ? escapeHtml(xmuxParts.join(", ")) : "по умолч.";
+    const wiFpLabel = node.wi_fp ? escapeHtml(node.wi_fp) : "по умолч. (firefox)";
 
     return `
         <section class="card">
-            <div class="row" style="align-items:center;">
-                <h2 class="card-title">Клиентские анти-ТСПУ параметры</h2>
-                ${node.test_only ? `<span class="chip chip-warn">Только для тестов</span>` : `<span class="chip chip-muted">В выдаче</span>`}
-            </div>
+            <h2 class="card-title">Клиентские анти-ТСПУ параметры</h2>
             <div class="detail-grid" style="margin-top:8px;">
                 <div class="detail-item"><span class="detail-label">Стандарт uTLS (fp)</span><span class="mono">${stdFpLabel}</span></div>
                 <div class="detail-item"><span class="detail-label">Фрагментация ClientHello</span><span class="mono">${fragLabel}</span></div>
-                <div class="detail-item"><span class="detail-label">БИ uTLS / ALPN</span><span class="mono">${wiFpLabel} · ${wiAlpnLabel}</span></div>
-                <div class="detail-item"><span class="detail-label">БИ интервал / чанк</span><span class="mono">${wiIntervalLabel} мс · ${wiBytesLabel} Б</span></div>
-                <div class="detail-item"><span class="detail-label">БИ padding [100–1000]</span><span class="mono">${wiPadLabel}</span></div>
-                <div class="detail-item"><span class="detail-label">БИ xmux</span><span class="mono">${xmuxLabel}</span></div>
+                <div class="detail-item"><span class="detail-label">БИ uTLS (wi_fp)</span><span class="mono">${wiFpLabel}</span></div>
             </div>
             <div class="actions-row" style="margin-top:10px;">
                 <button type="button" id="detailAntiTspuBtn" class="btn btn-sm btn-primary">Настроить анти-ТСПУ</button>
@@ -465,13 +436,7 @@ function _openRuAntiTspuModal(node, onDone) {
     box.className = "field";
     box.style.gap = "10px";
     const curFragPkts = String(node.fragment_packets || "tlshello").toLowerCase();
-    const curWiAlpn = String(node.wi_alpn || "").toLowerCase();
     box.innerHTML = `
-        <label for="ruTestOnlyCb" class="checkbox-row">
-            <input id="ruTestOnlyCb" name="test_only" type="checkbox" ${node.test_only ? "checked" : ""}>
-            <span>Только для тестов (скрыть ноду от обычных пользователей)</span>
-        </label>
-        <hr style="border:none; border-top:1px solid var(--border-subtle); margin:2px 0;">
         <div class="meta-text" style="font-weight:600;">Стандарт (TCP TLS)</div>
         <div class="field">
             <label for="ruStdFpSelect">uTLS Fingerprint (fp)</label>
@@ -501,51 +466,12 @@ function _openRuAntiTspuModal(node, onDone) {
             </div>
         </div>
         <hr style="border:none; border-top:1px solid var(--border-subtle); margin:2px 0;">
-        <div class="meta-text" style="font-weight:600;">БЕЛЫЙ ИНТЕРНЕТ (клиентские параметры XHTTP)</div>
-        <div class="grid-2">
-            <div class="field">
-                <label for="ruWiFpSelect">БИ uTLS Fingerprint</label>
-                <select id="ruWiFpSelect" name="wi_fp" class="input">${_fpOptionsHtml(node.wi_fp)}</select>
-            </div>
-            <div class="field">
-                <label for="ruWiAlpnSelect">БИ ALPN</label>
-                <select id="ruWiAlpnSelect" name="wi_alpn" class="input">
-                    <option value="" ${curWiAlpn === "" ? "selected" : ""}>По умолчанию (h2,http/1.1)</option>
-                    <option value="h2,http/1.1" ${curWiAlpn === "h2,http/1.1" ? "selected" : ""}>h2,http/1.1</option>
-                    <option value="h2" ${curWiAlpn === "h2" ? "selected" : ""}>h2</option>
-                    <option value="http/1.1" ${curWiAlpn === "http/1.1" ? "selected" : ""}>http/1.1</option>
-                </select>
-            </div>
+        <div class="meta-text" style="font-weight:600;">БЕЛЫЙ ИНТЕРНЕТ (XHTTP over TLS)</div>
+        <div class="field">
+            <label for="ruWiFpSelect">БИ uTLS Fingerprint</label>
+            <select id="ruWiFpSelect" name="wi_fp" class="input">${_fpOptionsHtml(node.wi_fp)}</select>
         </div>
-        <div class="grid-3">
-            <div class="field">
-                <label for="ruWiInterval">scMinPostsIntervalMs</label>
-                <input id="ruWiInterval" name="wi_sc_min_posts_interval_ms" class="input mono" maxlength="32" value="${escapeHtml(node.wi_sc_min_posts_interval_ms || "")}" placeholder="по умолч. (напр. 10-25)">
-            </div>
-            <div class="field">
-                <label for="ruWiBytes">scMaxEachPostBytes</label>
-                <input id="ruWiBytes" name="wi_sc_max_each_post_bytes" class="input mono" type="number" min="0" max="65536" value="${node.wi_sc_max_each_post_bytes != null ? escapeHtml(String(node.wi_sc_max_each_post_bytes)) : ""}" placeholder="1024–65536">
-            </div>
-            <div class="field">
-                <label for="ruWiPad">xPaddingBytes (100–1000)</label>
-                <input id="ruWiPad" name="wi_xpadding_bytes" class="input mono" maxlength="32" value="${escapeHtml(node.wi_xpadding_bytes || "")}" placeholder="100-1000">
-            </div>
-        </div>
-        <div class="grid-3">
-            <div class="field">
-                <label for="ruXmuxConn">xmux.maxConnections</label>
-                <input id="ruXmuxConn" name="wi_xmux_max_connections" class="input mono" type="number" min="0" max="8" value="${node.wi_xmux_max_connections != null ? escapeHtml(String(node.wi_xmux_max_connections)) : ""}" placeholder="1–8 (0=сброс)">
-            </div>
-            <div class="field">
-                <label for="ruXmuxCreuse">cMaxReuseTimes</label>
-                <input id="ruXmuxCreuse" name="wi_xmux_c_max_reuse_times" class="input mono" maxlength="32" value="${escapeHtml(node.wi_xmux_c_max_reuse_times || "")}" placeholder="10-20">
-            </div>
-            <div class="field">
-                <label for="ruXmuxHreq">hMaxRequestTimes</label>
-                <input id="ruXmuxHreq" name="wi_xmux_h_max_request_times" class="input mono" maxlength="32" value="${escapeHtml(node.wi_xmux_h_max_request_times || "")}" placeholder="300-500 / 600-900">
-            </div>
-        </div>
-        <div class="meta-text">Пустые поля и 0 сбрасывают значение на глобальный профиль по умолчанию. xPaddingBytes ограничен [100–1000] совместимо с текущим сервером.</div>
+        <div class="meta-text">Пустое значение сбрасывает отпечаток на значение по умолчанию (firefox).</div>
         <button type="submit" class="btn btn-primary">Сохранить параметры ноды</button>
     `;
     const close = openModal(`Анти-ТСПУ · ${node.name} (#${node.id})`, box);
@@ -553,25 +479,15 @@ function _openRuAntiTspuModal(node, onDone) {
         e.preventDefault();
         const fd = new FormData(box);
         const btn = box.querySelector("button[type='submit']");
-        const rawBytes = String(fd.get("wi_sc_max_each_post_bytes") || "").trim();
-        const rawMaxConn = String(fd.get("wi_xmux_max_connections") || "").trim();
         await withButtonLoading(btn, "Сохранение...", async () => {
             try {
                 const payload = {
-                    test_only: Boolean(box.querySelector("#ruTestOnlyCb")?.checked),
                     std_fp: String(fd.get("std_fp") || "").trim(),
                     fragment_enabled: Boolean(box.querySelector("#ruFragCb")?.checked),
                     fragment_packets: String(fd.get("fragment_packets") || "").trim(),
                     fragment_length: String(fd.get("fragment_length") || "").trim(),
                     fragment_interval: String(fd.get("fragment_interval") || "").trim(),
                     wi_fp: String(fd.get("wi_fp") || "").trim(),
-                    wi_alpn: String(fd.get("wi_alpn") || "").trim(),
-                    wi_sc_min_posts_interval_ms: String(fd.get("wi_sc_min_posts_interval_ms") || "").trim(),
-                    wi_sc_max_each_post_bytes: rawBytes === "" ? 0 : Number(rawBytes),
-                    wi_xpadding_bytes: String(fd.get("wi_xpadding_bytes") || "").trim(),
-                    wi_xmux_max_connections: rawMaxConn === "" ? 0 : Number(rawMaxConn),
-                    wi_xmux_c_max_reuse_times: String(fd.get("wi_xmux_c_max_reuse_times") || "").trim(),
-                    wi_xmux_h_max_request_times: String(fd.get("wi_xmux_h_max_request_times") || "").trim(),
                 };
                 await api.patchNode(node.id, payload);
                 showToast("Клиентские анти-ТСПУ параметры сохранены");

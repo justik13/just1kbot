@@ -21,7 +21,6 @@ from config.constants import (
     CANONICAL_XHTTP_PROFILE,
     CANONICAL_XHTTP_TURBOFLARE_PROFILE,
     DEFAULT_WHITE_INTERNET_PATH,
-    VALID_WI_ALPN_OPTIONS,
     WHITE_INTERNET_BASE_DURATION_DAYS,
     WHITE_INTERNET_BASE_TRAFFIC_BYTES,
     WHITE_INTERNET_MAX_DEVICE_LIMIT,
@@ -31,8 +30,6 @@ from config.constants import (
     WHITE_INTERNET_TOPUP_PACKS,
     VLESS_PROTOCOL,
     XRAY_PROTOCOL,
-    normalize_int_or_range,
-    parse_int_or_range_for_json,
     resolve_client_fingerprint,
 )
 from config.enums import (
@@ -982,66 +979,12 @@ class WhiteInternetService:
             if str(proto).strip()
         ] or ["h2", "http/1.1"]
 
-        if isinstance(node_extra, dict):
-            if node_extra.get("wi_fp"):
-                fp = resolve_client_fingerprint(
-                    str(node_extra.get("wi_fp") or ""),
-                    client_type=client_type,
-                    default=fp,
-                )
-
-            raw_alpn = str(node_extra.get("wi_alpn") or "").strip().lower()
-            if raw_alpn in VALID_WI_ALPN_OPTIONS:
-                alpn_list = [p.strip() for p in raw_alpn.split(",") if p.strip()]
-
-            raw_post_bytes = node_extra.get("wi_sc_max_each_post_bytes")
-            if raw_post_bytes is not None:
-                try:
-                    post_bytes = int(raw_post_bytes)
-                    if 1024 <= post_bytes <= 65536:
-                        extra_dict["scMaxEachPostBytes"] = post_bytes
-                except (TypeError, ValueError):
-                    pass
-
-            try:
-                norm_interval = normalize_int_or_range(
-                    node_extra.get("wi_sc_min_posts_interval_ms"), min_val=0, max_val=1000
-                )
-                if norm_interval:
-                    extra_dict["scMinPostsIntervalMs"] = parse_int_or_range_for_json(norm_interval)
-            except ValueError:
-                pass
-
-            try:
-                norm_pad = normalize_int_or_range(
-                    node_extra.get("wi_xpadding_bytes"), min_val=100, max_val=1000
-                )
-                if norm_pad:
-                    extra_dict["xPaddingBytes"] = norm_pad
-            except ValueError:
-                pass
-
-            raw_max_conn = node_extra.get("wi_xmux_max_connections")
-            if raw_max_conn is not None:
-                try:
-                    max_conn = int(raw_max_conn)
-                    if 1 <= max_conn <= 8:
-                        xmux_cfg["maxConnections"] = max_conn
-                except (TypeError, ValueError):
-                    pass
-
-            for extra_key, xmux_key, max_bound in (
-                ("wi_xmux_c_max_reuse_times", "cMaxReuseTimes", 10000),
-                ("wi_xmux_h_max_request_times", "hMaxRequestTimes", 100000),
-            ):
-                try:
-                    norm_x = normalize_int_or_range(
-                        node_extra.get(extra_key), min_val=0, max_val=max_bound
-                    )
-                    if norm_x:
-                        xmux_cfg[xmux_key] = parse_int_or_range_for_json(norm_x)
-                except ValueError:
-                    pass
+        if isinstance(node_extra, dict) and node_extra.get("wi_fp"):
+            fp = resolve_client_fingerprint(
+                str(node_extra.get("wi_fp") or ""),
+                client_type=client_type,
+                default=fp,
+            )
 
         return extra_dict, fp, alpn_list
 
