@@ -1699,6 +1699,8 @@ async def check_node_resources_and_alerts(bot: Bot):
                             flag_modified(updated_srv, "extra_data")
                             server.extra_data = extra
                             await session.flush()
+                            if "relay_port" in extra_patch and get_server_role(updated_srv) == "eu_hub":
+                                topology_dirty = True
                         update_kwargs.pop("extra_data", None)
 
                     # Trigger VLESS re-provisioning only if epoch changed or is unsynced on a VLESS sync target server (ru_hub)
@@ -1722,6 +1724,12 @@ async def check_node_resources_and_alerts(bot: Bot):
                 if applied and db_server is not None:
                     server.health_state = db_server.health_state
                     server.is_active = db_server.is_active
+                    if (
+                        isinstance(update_kwargs.get("extra_data"), dict)
+                        and "relay_port" in update_kwargs["extra_data"]
+                        and get_server_role(db_server) == "eu_hub"
+                    ):
+                        topology_dirty = True
                 if applied and expected_health_state != st.health_state:
                     topology_states = (ServerHealthState.PROBLEM, ServerHealthState.MANUAL_DISABLED)
                     if (

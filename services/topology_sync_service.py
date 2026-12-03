@@ -197,6 +197,20 @@ def _extract_bridge_uuid(server: Server) -> str | None:
         return None
 
 
+def _resolve_eu_relay_port(eu_extra: dict[str, Any] | None) -> int:
+    """Return validated EU hub relay port (1..65535), falling back to 443."""
+    if isinstance(eu_extra, dict):
+        raw = eu_extra.get("relay_port")
+        if raw is not None and not isinstance(raw, bool):
+            try:
+                port = int(str(raw).strip())
+                if 1 <= port <= 65535:
+                    return port
+            except (TypeError, ValueError):
+                pass
+    return 443
+
+
 def _deterministic_route_uuid(eu_hub_id: int, exit_node_id: int, eu_bridge_uuid: str) -> str:
     return str(
         uuid.uuid5(_ROUTE_UUID_NAMESPACE, f"{eu_hub_id}:{exit_node_id}:{eu_bridge_uuid}")
@@ -332,6 +346,9 @@ def build_v2_topology_links(
 
         multi_eu = len(routed_eu) > 1
         for eu, eu_ip, eu_dom, eu_uid in routed_eu:
+            eu_relay_port = _resolve_eu_relay_port(
+                eu.extra_data if isinstance(eu.extra_data, dict) else None
+            )
             for ex, _ex_ip, _ex_dom, _ex_uid, loc_code in valid_exit:
                 ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
                 r_uid = _deterministic_route_uuid(eu.id, ex.id, eu_uid)
@@ -341,7 +358,7 @@ def build_v2_topology_links(
                         "code": bridge_id,
                         "location_code": loc_code,
                         "ip": eu_ip,
-                        "port": 443,
+                        "port": eu_relay_port,
                         "sni": eu_dom,
                         "uuid": r_uid,
                         "is_default": len(std_bridges) == 0,
@@ -351,7 +368,7 @@ def build_v2_topology_links(
                         "code": bridge_id,
                         "location_code": loc_code,
                         "ip": eu_ip,
-                        "port": 443,
+                        "port": eu_relay_port,
                         "sni": eu_dom,
                         "uuid": r_uid,
                         "is_default": len(bi_bridges) == 0,
@@ -363,13 +380,16 @@ def build_v2_topology_links(
         if excluded_eu and valid_exit:
             probe_exits = valid_exit[:2]
             for eu, eu_ip, eu_dom, eu_uid in excluded_eu:
+                eu_relay_port = _resolve_eu_relay_port(
+                    eu.extra_data if isinstance(eu.extra_data, dict) else None
+                )
                 for p_ex, _pip, _pdom, _puid, p_loc in probe_exits:
                     r_uid = _deterministic_route_uuid(eu.id, p_ex.id, eu_uid)
                     probe_bridges.append({
                         "code": _format_bridge_code(p_loc, eu.id),
                         "location_code": p_loc,
                         "ip": eu_ip,
-                        "port": 443,
+                        "port": eu_relay_port,
                         "sni": eu_dom,
                         "uuid": r_uid,
                         "is_default": False,
