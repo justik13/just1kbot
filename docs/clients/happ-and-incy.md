@@ -171,5 +171,5 @@
 
 - Официальная документация INCY: [`docs.incy.cc`](https://docs.incy.cc), [`INCY-DEV/incy-docs`](https://github.com/INCY-DEV/incy-docs), [`INCY-DEV/incy-link-encoder`](https://github.com/INCY-DEV/incy-link-encoder), трекер [`feedback.incy.cc`](https://feedback.incy.cc).
 - Официальная документация Happ: [`happ.su/main/dev-docs/app-management.md`](https://www.happ.su/main/dev-docs/app-management.md).
-- Внутренний инженерный справочник `INCY_MASTER_GUIDE.md` и реализация генератора подписок (`vless_web.py`, `subscription_auto_builder.py`).
+- Практический опыт эксплуатации клиентов INCY и Happ с VLESS TLS и XHTTP.
 - База знаний сообщества Bedolaga (`docs/02-транспорты/клиенты.md`, `docs/01-панели/ошибки-фиксы.md`) — `[Опыт сообщества / Неофициально]`.

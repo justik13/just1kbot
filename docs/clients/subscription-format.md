@@ -177,5 +177,5 @@ vless://00000000-0000-0000-0000-000000000000@127.0.0.1:443?encryption=none&secur
 
 - Официальная документация INCY: [`docs.incy.cc`](https://docs.incy.cc), [`INCY-DEV/incy-docs`](https://github.com/INCY-DEV/incy-docs), [`INCY-DEV/incy-link-encoder`](https://github.com/INCY-DEV/incy-link-encoder).
 - Официальная документация Happ: [`happ.su/main/dev-docs/app-management.md`](https://www.happ.su/main/dev-docs/app-management.md).
-- Внутренний справочник `INCY_MASTER_GUIDE.md` и реализация в `vless_web.py`, `subscription_auto_builder.py`.
+- Практическая проверка совместимости форматов подписок в клиентах INCY и Happ.
 - Опыт сообщества Bedolaga (`docs/02-транспорты/клиенты.md`) — `[Опыт сообщества / Неофициально]`.
