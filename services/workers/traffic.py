@@ -26,6 +26,7 @@ from database.connection import session_scope
 from database.models import Server, User, VlessSubscription, WhiteInternetSubscription
 from database.repositories import (
     servers_repo,
+    users_repo,
     vless_subscription_repo,
     white_internet_repo,
 )
@@ -36,7 +37,7 @@ from database.repositories.servers_repo import (
 )
 from services.xray_node_client import XrayNodeClient
 from utils.datetime_helpers import now_utc
-from utils.rate_limiter import global_send_limiter
+from utils.rate_limiter import transactional_send_limiter
 from utils.telegram import is_terminal_telegram_error, safe, safe_send_message
 from utils.traffic_helpers import accumulate_server_traffic_extra
 
@@ -213,7 +214,7 @@ async def _send_wi_exhausted_alerts(bot: Bot | None, exhausted_users: list[int])
         reply_markup = get_action_notification_keyboard("Открыть тарифы", tab="tariffs")
         for attempt in range(3):
             try:
-                await global_send_limiter.acquire()
+                await transactional_send_limiter.acquire()
                 await safe_send_message(
                     bot,
                     chat_id=telegram_id,
@@ -227,9 +228,7 @@ async def _send_wi_exhausted_alerts(bot: Bot | None, exhausted_users: list[int])
                 if is_terminal_telegram_error(exc):
                     logger.info("User %d blocked bot or terminal error (%s); marking blocked in database", uid, exc)
                     async with session_scope() as session:
-                        await session.execute(
-                            update(User).where(User.id == uid).values(is_bot_blocked=True)
-                        )
+                        await users_repo.mark_users_bot_blocked(session, uid)
                     break
                 if attempt == 2:
                     logger.warning("Failed to send quota exhaustion alert to user %d: %s", uid, exc)
@@ -269,7 +268,7 @@ async def _send_wi_90p_alerts(bot: Bot | None, warn_users: list[tuple[int, int, 
 
                 try:
                     alert_text = texts.WL_TRAFFIC_90P_ALERT
-                    await global_send_limiter.acquire()
+                    await transactional_send_limiter.acquire()
                     await safe_send_message(
                         bot,
                         chat_id=telegram_id,
@@ -292,9 +291,7 @@ async def _send_wi_90p_alerts(bot: Bot | None, warn_users: list[tuple[int, int, 
                     if is_terminal_telegram_error(exc):
                         logger.info("User %d blocked bot or terminal error (%s); marking blocked in database", uid, exc)
                         async with session_scope() as session:
-                            await session.execute(
-                                update(User).where(User.id == uid).values(is_bot_blocked=True)
-                            )
+                            await users_repo.mark_users_bot_blocked(session, uid)
                             await session.execute(
                                 update(WhiteInternetSubscription)
                                 .where(
@@ -763,7 +760,3 @@ async def _traffic_sync_once(bot: Bot | None = None):
                 if not warn_90p_dispatched:
                     for sub_id, _uid, _ver in warn_90p_wi_users:
                         _in_flight_90p_subs.discard(sub_id)
-
-
-# Backward compatibility alias
-_vless_traffic_sync_once = _traffic_sync_once

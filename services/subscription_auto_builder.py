@@ -586,6 +586,21 @@ def build_bi_auto_card(
     )
 
 
+def _parse_fragment_config(pkt_raw: str, len_raw: str, int_raw: str) -> dict[str, str]:
+    """Normalize fragment parameters from Happ or explicit URI query args."""
+    clean_pkt = pkt_raw.strip().lower()
+    pkt = clean_pkt if clean_pkt in VALID_FRAGMENT_PACKETS else DEFAULT_FRAGMENT_PACKETS
+    try:
+        f_len = normalize_int_or_range(len_raw, min_val=1, max_val=1500) or DEFAULT_FRAGMENT_LENGTH
+    except ValueError:
+        f_len = DEFAULT_FRAGMENT_LENGTH
+    try:
+        f_int = normalize_int_or_range(int_raw, min_val=1, max_val=500) or DEFAULT_FRAGMENT_INTERVAL
+    except ValueError:
+        f_int = DEFAULT_FRAGMENT_INTERVAL
+    return {"length": f_len, "interval": f_int, "packets": pkt}
+
+
 def _parse_vless_uri_to_entry(
     raw_link: str, index: int, *, client_type: str = "incy"
 ) -> tuple[str, str | None, dict[str, Any]]:
@@ -653,34 +668,13 @@ def _parse_vless_uri_to_entry(
     if happ_frag:
         parts = [p.strip() for p in happ_frag.split(",")]
         if len(parts) >= 3:
-            pkt = parts[2].lower() if parts[2].lower() in VALID_FRAGMENT_PACKETS else DEFAULT_FRAGMENT_PACKETS
-            try:
-                f_len = normalize_int_or_range(parts[0], min_val=1, max_val=1500) or DEFAULT_FRAGMENT_LENGTH
-            except ValueError:
-                f_len = DEFAULT_FRAGMENT_LENGTH
-            try:
-                f_int = normalize_int_or_range(parts[1], min_val=1, max_val=500) or DEFAULT_FRAGMENT_INTERVAL
-            except ValueError:
-                f_int = DEFAULT_FRAGMENT_INTERVAL
-            frag_cfg = {"length": f_len, "interval": f_int, "packets": pkt}
+            frag_cfg = _parse_fragment_config(parts[2], parts[0], parts[1])
     elif _q("fragmentPackets") or _q("fragmentLength") or _q("fragmentInterval"):
-        pkt_raw = _q("fragmentPackets", DEFAULT_FRAGMENT_PACKETS).strip().lower()
-        pkt = pkt_raw if pkt_raw in VALID_FRAGMENT_PACKETS else DEFAULT_FRAGMENT_PACKETS
-        try:
-            f_len = (
-                normalize_int_or_range(_q("fragmentLength"), min_val=1, max_val=1500)
-                or DEFAULT_FRAGMENT_LENGTH
-            )
-        except ValueError:
-            f_len = DEFAULT_FRAGMENT_LENGTH
-        try:
-            f_int = (
-                normalize_int_or_range(_q("fragmentInterval"), min_val=1, max_val=500)
-                or DEFAULT_FRAGMENT_INTERVAL
-            )
-        except ValueError:
-            f_int = DEFAULT_FRAGMENT_INTERVAL
-        frag_cfg = {"length": f_len, "interval": f_int, "packets": pkt}
+        frag_cfg = _parse_fragment_config(
+            _q("fragmentPackets", DEFAULT_FRAGMENT_PACKETS),
+            _q("fragmentLength"),
+            _q("fragmentInterval"),
+        )
 
     flow = _q("flow", "xtls-rprx-vision").strip()
     outbound = _build_tcp_tls_outbound(
@@ -734,9 +728,7 @@ def build_subscription_json_array(
         if isinstance(item, dict):
             entries.append(item)
             continue
-        if isinstance(item, str) and (
-            item.startswith(f"{VLESS_PROTOCOL}://") or item.startswith(f"{XRAY_PROTOCOL}://")
-        ):
+        if isinstance(item, str) and item.startswith((f"{VLESS_PROTOCOL}://", f"{XRAY_PROTOCOL}://")):
             manual_idx += 1
             entries.append(_build_manual_json_entry(item, manual_idx, is_happ=is_happ))
 

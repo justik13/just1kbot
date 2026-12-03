@@ -207,35 +207,6 @@ async def _insert_or_get_entry(
     return entry, False
 
 
-async def get_order_debit_split(
-    session: AsyncSession,
-    order_id: object,
-) -> tuple[Decimal, Decimal]:
-    """Return (real_debited, bonus_debited) recorded as purchase_debit for an order."""
-    rows = (
-        await session.execute(
-            select(
-                AccountLedgerEntry.bucket,
-                func.coalesce(func.sum(AccountLedgerEntry.amount), 0),
-            )
-            .where(
-                AccountLedgerEntry.order_id == order_id,
-                AccountLedgerEntry.entry_type == "purchase_debit",
-            )
-            .group_by(AccountLedgerEntry.bucket)
-        )
-    ).all()
-    real_debited = ZERO
-    bonus_debited = ZERO
-    for bucket, sum_amt in rows:
-        amt = abs(Decimal(sum_amt or 0))
-        if bucket == "real":
-            real_debited = amt
-        elif bucket == "bonus":
-            bonus_debited = amt
-    return real_debited, bonus_debited
-
-
 async def create_order_debit(
     session: AsyncSession,
     *,
@@ -561,18 +532,3 @@ async def get_account_history(
     if offset > 0:
         stmt = stmt.offset(offset)
     return list((await session.scalars(stmt)).all())
-
-
-async def get_account_history_count(
-    session: AsyncSession,
-    *,
-    user_id: int,
-) -> int:
-    return int(
-        await session.scalar(
-            select(func.count(AccountLedgerEntry.id)).where(
-                AccountLedgerEntry.user_id == user_id
-            )
-        )
-        or 0
-    )

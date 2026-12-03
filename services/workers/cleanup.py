@@ -25,7 +25,6 @@ from utils.datetime_helpers import now_utc
 
 logger = logging.getLogger(__name__)
 
-PENDING_RETRY_INTERVAL = 3600
 CLEANUP_START_DELAY = 60.0
 CLEANUP_LOOP_INTERVAL = 3600.0
 RECONCILE_LOOP_INTERVAL = 60.0
@@ -362,10 +361,7 @@ async def _cleanup_old_records():
         older_than_days=AUDIT_LOG_RETENTION_DAYS,
     )
 
-    # Prune old settled webhook inbox records in per-batch committed transactions.
-    # "dead" is no longer written since the inbox worker was removed in PR #277,
-    # but rows written before that purge still exist and must be reclaimed, so the
-    # retention predicate keeps covering both settled statuses.
+    # Prune old settled/terminal webhook inbox records in per-batch committed transactions.
     threshold_webhooks = current_time - timedelta(days=WEBHOOK_INBOX_RETENTION_DAYS)
     webhooks_deleted = await _batch_delete_matching(
         WebhookInbox,

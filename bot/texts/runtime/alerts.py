@@ -116,10 +116,6 @@ ALERT_WHITE_INTERNET_HUB_RESTORED = """✅ <b>Шлюз (ru_hub) снова до�
 
 Выделение узлов для новых подписок возобновлено в штатном режиме."""
 
-# Backward aliases
-ALERT_WHITE_INTERNET_ORIGIN_EXHAUSTED = ALERT_WHITE_INTERNET_HUB_EXHAUSTED
-ALERT_WHITE_INTERNET_ORIGIN_RESTORED = ALERT_WHITE_INTERNET_HUB_RESTORED
-
 ALERT_TITLE_WORKER_COOLDOWN = "Воркер превысил лимит ошибок и перешёл в режим ожидания (15 мин)"
 
 ALERT_WORKER_COOLDOWN = """🚨 <b>{title}</b>

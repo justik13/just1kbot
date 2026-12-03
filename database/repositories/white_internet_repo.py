@@ -46,14 +46,6 @@ class WhiteInternetDeviceLimitExceededError(WhiteInternetError):
     """Raised when device limit would exceed maximum allowed limit (3)."""
 
 
-class WhiteInternetResetCooldownError(WhiteInternetError):
-    """Raised when device reset is requested before cooldown expires."""
-
-    def __init__(self, message: str, remaining_seconds: int = 0):
-        super().__init__(message)
-        self.remaining_seconds = remaining_seconds
-
-
 class WhiteInternetRenewalHorizonExceededError(WhiteInternetError):
     """Raised when renewal would push expiration beyond 60 days maximum horizon."""
 

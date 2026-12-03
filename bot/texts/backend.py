@@ -5,7 +5,6 @@ from __future__ import annotations
 BTN_RENEW_ACCESS = "Продлить доступ"
 BTN_RESUME_ACCESS = "Возобновить доступ"
 BTN_TOPUP_BALANCE = "Пополнить баланс"
-BTN_TOPUP_TRAFFIC = "Докупить трафик"
 BTN_OPEN_CABINET = "Открыть кабинет"
 BTN_OPEN_PROFILE = "Открыть профиль"
 BTN_OPEN_APP = "Открыть приложение"
@@ -31,7 +30,6 @@ BALANCE_BALANCE = "Баланс: <b>{int_snapshot_real_available} ₽</b>"
 TOPUP_CREDITED_NOTICE = "✅ Баланс пополнен."
 TOPUP_ERROR_BLOCKED = "Новые пополнения временно заблокированы. Обратитесь в поддержку."
 CHECKOUT_DESCRIPTION_DEFAULT = "Предоставление доступа к информационному сервису Just1k"
-PAYMENT_DISPUTE_BLOCKED_NOTICE = "Операция заблокирована из-за финансового спора."
 PAYMENT_PURCHASE_SUCCESS_CARD = """<b>{operation_title}</b>
 
 Тариф: <b>{tariff_name}</b>
@@ -108,25 +106,6 @@ WL_RENEWAL_HORIZON_EXCEEDED = "Подписка уже продлена на м�
 WL_ADMIN_ONLY_ALERT = "Операция доступна только администраторам."
 WL_DEVICE_LIMIT_MAX_REACHED = "Достигнут максимум устройств (3 устройства)."
 WL_ADD_DEVICE_SUCCESS = "Устройство добавлено. Доступно слотов: {limit}."
-WL_INSUFFICIENT_BALANCE_BUY = (
-    "❌ <b>Недостаточно средств на балансе</b>\n\n"
-    "Для оформления доступа требуется пополнение баланса. Перейдите в раздел «Баланс» для оплаты."
-)
-WL_INSUFFICIENT_BALANCE_RENEW = (
-    "❌ <b>Недостаточно средств для продления</b>\n\n"
-    "Пополните баланс в личном кабинете."
-)
-WL_INSUFFICIENT_BALANCE_TOPUP = (
-    "❌ <b>Недостаточно средств</b>\n\n"
-    "Пополните баланс для покупки дополнительного пакета трафика."
-)
-WL_INSUFFICIENT_BALANCE_ADD_DEVICE = (
-    "❌ <b>Недостаточно средств для добавления устройства</b>\n\n"
-    "• <b>Слот (+1 устройство и +{gb} ГБ):</b> {price} ₽\n"
-    "• <b>Ваш баланс:</b> {balance:.2f} ₽\n"
-    "• <b>Не хватает:</b> {shortage:.2f} ₽\n\n"
-    "Покупка слота расширяет лимит до конца текущего периода и <b>не продлевает</b> срок действия."
-)
 WL_USER_NOT_FOUND = "Пользователь не найден."
 WL_SUB_NOT_FOUND = "Подписка «Белый интернет» не найдена."
 WL_ALREADY_ACTIVE = "У вас уже есть активная подписка «Белый интернет». Вы можете продлить её или докупить трафик."
@@ -139,7 +118,6 @@ WL_RENEW_SUCCESS = "Подписка продлена на 30 дней."
 WL_TOPUP_SUCCESS = "Пакет +{gb} ГБ добавлен к вашей подписке."
 WL_CAP_EXCEEDED = "Докупка {gb} ГБ превысит максимум ({limit} ГБ). Сейчас доступно {available} ГБ."
 WL_INVALID_TOPUP_PACK = "Недопустимый пакет трафика: {gb} ГБ."
-WL_DEBIT_FAILED = "Ошибка списания средств."
 WL_NO_SERVERS_AVAILABLE = "Сейчас нет свободных шлюзов для подключения. Напишите в поддержку или попробуйте позже."
 WL_DEACTIVATION_PENDING = "Ожидается завершение деактивации предыдущей подписки на узле."
 WL_AUTO_PUSH_READY = (
@@ -176,7 +154,6 @@ FEED_STUB_NO_LOCATIONS = "⚠️ Нет доступных локаций"
 FEED_STUB_PENDING_SETUP = "⏳ Настройка подключения"
 
 WL_VLESS_TAG = "⚪️ Белый интернет"
-WL_DEFAULT_TARIFF_NAME = "Белый интернет 50 ГБ"
 
 
 # Onboarding & Mini App entry

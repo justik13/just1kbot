@@ -54,6 +54,3 @@ broadcast_send_limiter = TokenBucketRateLimiter(
     burst=18,
     parent=_telegram_global_limiter,
 )
-
-# Backwards-compatible alias
-global_send_limiter = transactional_send_limiter

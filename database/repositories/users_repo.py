@@ -1,10 +1,9 @@
 from datetime import timedelta
-import uuid
 
-from sqlalchemy import and_, case, false, func, or_, select, text, union_all, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased, selectinload
+from sqlalchemy.orm import aliased
 
 from config.constants import (
     REFERRAL_ACTIVE_MIN_TOPUP_RUB,
@@ -17,22 +16,10 @@ from config.enums import (
 from database.models import (
     Order,
     User,
-    UserDevice,
     VlessSubscription,
     WhiteInternetSubscription,
 )
 from utils.datetime_helpers import now_utc
-
-ALLOWED_USER_UPDATE_FIELDS = {
-    "username",
-    "first_name",
-    "is_bot_blocked",
-    "referred_by",
-    "last_payment_at",
-    "notification_retry_count",
-    "last_notification_attempt",
-}
-
 
 MAX_INT32 = 2_147_483_647
 MAX_INT64 = 9_223_372_036_854_775_807
@@ -102,92 +89,6 @@ async def create_user(
         raise
 
 
-async def update_user(session: AsyncSession, user: User, **kwargs) -> User:
-    for key, value in kwargs.items():
-        if key not in ALLOWED_USER_UPDATE_FIELDS:
-            continue
-        setattr(user, key, value)
-    await session.flush()
-    await session.refresh(user)
-    return user
-
-
-async def get_active_subscriptions_count(session: AsyncSession) -> int:
-    now = now_utc()
-    stmt = (
-        select(func.count(User.id))
-        .join(VlessSubscription, VlessSubscription.user_id == User.id)
-        .where(
-            VlessSubscription.expires_at > now,
-            User.is_deleted.is_(False),
-        )
-    )
-    result = await session.execute(stmt)
-    return result.scalar_one()
-
-
-async def get_dashboard_stats(session: AsyncSession) -> dict:
-    now = now_utc()
-    current_cycle = now.strftime("%Y-%m")
-    active_std_user_ids = select(VlessSubscription.user_id).where(
-        VlessSubscription.expires_at > now,
-    )
-    active_wi_sub_user_ids = select(WhiteInternetSubscription.user_id).where(
-        WhiteInternetSubscription.status.in_(
-            (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.EXHAUSTED)
-        ),
-        WhiteInternetSubscription.expires_at > now,
-    )
-    stmt = select(
-        func.count(User.id).label("total"),
-        func.count(User.id).filter(User.id.in_(active_std_user_ids)).label("active"),
-        func.count(User.id)
-        .filter(User.created_at > now - timedelta(hours=24))
-        .label("new_24h"),
-        func.coalesce(func.sum(User.total_traffic_bytes), 0).label("total_traffic_bytes"),
-        func.coalesce(func.sum(User.total_wi_traffic_bytes), 0).label("total_wi_traffic_bytes"),
-        func.coalesce(
-            func.avg(User.total_traffic_bytes).filter(User.id.in_(active_std_user_ids)),
-            0,
-        ).label("avg_traffic_bytes_active"),
-        func.coalesce(
-            func.avg(
-                case(
-                    (User.traffic_cycle == current_cycle, User.monthly_vless_bytes),
-                    else_=0,
-                )
-            ).filter(User.id.in_(active_std_user_ids)),
-            0,
-        ).label("avg_monthly_vless_bytes"),
-        func.coalesce(
-            func.avg(
-                case(
-                    (User.traffic_cycle == current_cycle, User.monthly_wi_bytes),
-                    else_=0,
-                )
-            ).filter(
-                or_(
-                    User.id.in_(active_wi_sub_user_ids),
-                    and_(User.traffic_cycle == current_cycle, User.monthly_wi_bytes > 0),
-                )
-            ),
-            0,
-        ).label("avg_monthly_wi_bytes"),
-    ).where(User.is_deleted.is_(False))
-    result = await session.execute(stmt)
-    row = result.one()
-    return {
-        "total": row.total,
-        "active": row.active,
-        "new_24h": row.new_24h,
-        "total_traffic_bytes": int(row.total_traffic_bytes or 0),
-        "total_wi_traffic_bytes": int(row.total_wi_traffic_bytes or 0),
-        "avg_traffic_bytes_active": int(row.avg_traffic_bytes_active or 0),
-        "avg_monthly_vless_bytes": int(row.avg_monthly_vless_bytes or 0),
-        "avg_monthly_wi_bytes": int(row.avg_monthly_wi_bytes or 0),
-    }
-
-
 async def get_user_referrals_count(session: AsyncSession, telegram_id: int) -> int:
     if not isinstance(telegram_id, int) or telegram_id < 1 or telegram_id > MAX_INT64:
         return 0
@@ -229,20 +130,12 @@ async def get_user_referrals_paginated(
 
 
 def _referral_paid_activity_condition(referral) -> object:
-    """Qualifying activity: real-money order or legacy real top-up, ≥ threshold.
+    """Qualifying paid activity: real-money order >= REFERRAL_ACTIVE_MIN_TOPUP_RUB.
 
-    Two branches, both require amount ≥ REFERRAL_ACTIVE_MIN_TOPUP_RUB:
-
-    1. qualifying_order — any paid order with:
-       - service_type == 'topup' (standard balance top-up flow), OR
-       - payment_method != 'wallet' (direct tariff/service purchase via real external gateway).
-       Wallet orders for non-topup services (including those paid from admin-gifted
-       compensation balance) are intentionally excluded: gifted roubles must not
-       activate referrals.
-
-    2. real_topup — legacy `payments` rows (pre-orders-table era): succeeded +
-       fulfilled + credited. Pure admin_adjustment freebies never have a
-       `payments` row and therefore do not count.
+    Matches paid orders with `service_type == 'topup'` (standard balance top-up)
+    or `payment_method != 'wallet'` (direct external gateway purchase). Wallet
+    orders for non-topup services are excluded so gifted roubles cannot
+    activate referrals.
     """
     qualifying_order = (
         select(Order.id)
@@ -391,122 +284,14 @@ async def is_eligible_for_referral_first_discount(
     return int(paid_orders) == 0
 
 
-async def mark_user_bot_blocked(session: AsyncSession, telegram_id: int) -> None:
-    if not isinstance(telegram_id, int) or telegram_id < 1 or telegram_id > MAX_INT64:
+async def mark_users_bot_blocked(session: AsyncSession, *user_ids: int) -> None:
+    """Mark one or more internal User IDs as having blocked the bot."""
+    clean_ids = [uid for uid in set(user_ids) if isinstance(uid, int) and 1 <= uid <= MAX_INT32]
+    if not clean_ids:
         return
     await session.execute(
-        update(User).where(User.telegram_id == telegram_id).values(is_bot_blocked=True)
+        update(User).where(User.id.in_(clean_ids)).values(is_bot_blocked=True)
     )
-    await session.flush()
-
-
-async def mark_user_bot_unblocked(session: AsyncSession, telegram_id: int) -> bool:
-    if not isinstance(telegram_id, int) or telegram_id < 1 or telegram_id > MAX_INT64:
-        return False
-    result = await session.execute(
-        update(User)
-        .where(User.telegram_id == telegram_id, User.is_bot_blocked.is_(True))
-        .values(is_bot_blocked=False)
-    )
-    await session.flush()
-    return result.rowcount > 0
-
-
-async def get_user_by_username(session: AsyncSession, username: str) -> User | None:
-    clean = username.lstrip("@").strip()
-    if not clean:
-        return None
-    stmt = (
-        select(User)
-        .where(
-            func.lower(User.username) == clean.lower(),
-            User.is_deleted.is_(False),
-        )
-        .options(selectinload(User.vless_subscription))
-    )
-    result = await session.execute(stmt)
-    return result.scalar_one_or_none()
-
-
-async def search_user_flexible(session: AsyncSession, query: str) -> User | None:
-    query_str = query.strip()
-    if not query_str:
-        return None
-
-    # 1. Numeric ID (Telegram ID or internal User ID)
-    if query_str.isdigit():
-        num_id = int(query_str)
-        if 1 <= num_id <= MAX_INT64:
-            user = await get_user_by_telegram_id(session, num_id)
-            if user:
-                return user
-        if 1 <= num_id <= MAX_INT32:
-            stmt = (
-                select(User)
-                .where(User.id == num_id, User.is_deleted.is_(False))
-                .options(selectinload(User.vless_subscription))
-            )
-            result = await session.execute(stmt)
-            user = result.scalar_one_or_none()
-            if user:
-                return user
-        return await get_user_by_username(session, query_str)
-
-    # 2. Username exact case-insensitive lookup (B-tree index)
-    user = await get_user_by_username(session, query_str)
-    if user:
-        return user
-
-    # 3. Canonical client UUID or Order UUID (36 chars: 8-4-4-4-12)
-    if len(query_str) == 36 and query_str.count("-") == 4:
-        uuid_branches = [
-            select(VlessSubscription.user_id.label("uid")).where(VlessSubscription.uuid == query_str),
-            select(WhiteInternetSubscription.user_id.label("uid")).where(WhiteInternetSubscription.uuid == query_str),
-            select(UserDevice.user_id.label("uid")).where(UserDevice.device_uuid == query_str),
-        ]
-        try:
-            order_uuid = uuid.UUID(query_str)
-            uuid_branches.append(select(Order.user_id.label("uid")).where(Order.id == order_uuid))
-        except (ValueError, TypeError):
-            pass
-
-        uuid_subq = union_all(*uuid_branches).subquery()
-        matched_uid = await session.scalar(select(uuid_subq.c.uid).limit(1))
-        if matched_uid:
-            stmt = (
-                select(User)
-                .where(User.id == matched_uid, User.is_deleted.is_(False))
-                .options(selectinload(User.vless_subscription))
-            )
-            return (await session.execute(stmt)).scalar_one_or_none()
-
-    # 4. Subscription token, Order external_id, or HWID lookup (combined into single UNION ALL)
-    lookup_branches = [
-        select(Order.user_id.label("uid")).where(Order.external_id == query_str),
-    ]
-    if 16 <= len(query_str) <= 64 and " " not in query_str:
-        lookup_branches.append(
-            select(VlessSubscription.user_id.label("uid")).where(VlessSubscription.token == query_str)
-        )
-        lookup_branches.append(
-            select(WhiteInternetSubscription.user_id.label("uid")).where(WhiteInternetSubscription.token == query_str)
-        )
-    if len(query_str) >= 8:
-        lookup_branches.append(
-            select(UserDevice.user_id.label("uid")).where(UserDevice.hwid == query_str)
-        )
-
-    lookup_subq = union_all(*lookup_branches).subquery()
-    matched_uid = await session.scalar(select(lookup_subq.c.uid).limit(1))
-    if matched_uid:
-        stmt = (
-            select(User)
-            .where(User.id == matched_uid, User.is_deleted.is_(False))
-            .options(selectinload(User.vless_subscription))
-        )
-        return (await session.execute(stmt)).scalar_one_or_none()
-
-    return None
 
 
 def get_effective_wi_active_condition(now=None):
@@ -620,105 +405,6 @@ def get_effective_never_condition():
         ~had_std,
         ~User.id.in_(select(WhiteInternetSubscription.user_id)),
     )
-
-
-def _apply_user_filters(stmt, filter_type: str, filter_param=None):
-    now = now_utc()
-    if filter_type == "new_24h":
-        stmt = stmt.where(User.created_at >= now - timedelta(hours=24))
-    elif filter_type in ("new_7d", "new"):
-        stmt = stmt.where(User.created_at >= now - timedelta(days=7))
-    elif filter_type == "expiring_3d":
-        stmt = stmt.where(get_effective_expiring_3d_condition(now))
-    elif filter_type == "active":
-        stmt = stmt.where(get_effective_active_condition(now))
-    elif filter_type == "expired":
-        stmt = stmt.where(get_effective_expired_condition(now))
-    elif filter_type == "no_sub":
-        stmt = stmt.where(get_effective_inactive_condition(now))
-    elif filter_type == "never":
-        stmt = stmt.where(get_effective_never_condition())
-    elif filter_type in ("banned", "problem"):
-        stmt = stmt.where(
-            User.is_bot_blocked.is_(True)
-        )
-    elif filter_type in ("active_standard", "standard_active"):
-        stmt = stmt.where(User.id.in_(_std_active_subq(now)))
-    elif filter_type in ("active_wi", "wi_active"):
-        stmt = stmt.where(get_effective_wi_active_condition(now))
-    elif filter_type == "tariff" and filter_param is not None:
-        if filter_param == "white_internet":
-            stmt = stmt.where(get_effective_wi_active_condition(now))
-        else:
-            try:
-                val = int(filter_param)
-            except (ValueError, TypeError):
-                return stmt.where(false())
-            if not (1 <= val <= MAX_INT32):
-                return stmt.where(false())
-            stmt = stmt.where(
-                User.id.in_(
-                    select(VlessSubscription.user_id).where(VlessSubscription.device_limit == val)
-                )
-            )
-    return stmt
-
-
-async def get_filtered_users_count(
-    session: AsyncSession,
-    filter_type: str = "all",
-    filter_param=None,
-) -> int:
-    stmt = select(func.count(User.id.distinct())).where(User.is_deleted.is_(False))
-    stmt = _apply_user_filters(stmt, filter_type, filter_param)
-    result = await session.execute(stmt)
-    return result.scalar_one() or 0
-
-
-async def get_filtered_users_paginated(
-    session: AsyncSession,
-    filter_type: str = "all",
-    page: int = 1,
-    per_page: int = 10,
-    filter_param=None,
-) -> list[User]:
-    offset = (page - 1) * per_page
-    stmt = select(User).where(User.is_deleted.is_(False))
-    stmt = _apply_user_filters(stmt, filter_type, filter_param)
-
-    if filter_type == "expiring_3d":
-        std_expiry_subq = (
-            select(VlessSubscription.expires_at)
-            .where(VlessSubscription.user_id == User.id)
-            .limit(1)
-            .scalar_subquery()
-        )
-        wi_expiry_subq = (
-            select(WhiteInternetSubscription.expires_at)
-            .where(
-                WhiteInternetSubscription.user_id == User.id,
-                WhiteInternetSubscription.status.in_([
-                    WhiteInternetStatus.ACTIVE,
-                    WhiteInternetStatus.PENDING,
-                    WhiteInternetStatus.EXHAUSTED,
-                ]),
-                WhiteInternetSubscription.provisioning_status != WhiteInternetProvisioningStatus.PENDING_DELETE,
-            )
-            .limit(1)
-            .scalar_subquery()
-        )
-        order_clause = func.coalesce(std_expiry_subq, wi_expiry_subq).asc()
-    else:
-        order_clause = User.created_at.desc()
-
-    stmt = (
-        stmt.options(selectinload(User.vless_subscription))
-        .order_by(order_clause, User.id.desc())
-        .offset(offset)
-        .limit(per_page)
-    )
-    result = await session.execute(stmt)
-    return list(result.scalars().unique().all())
 
 
 async def get_user_filter_counts(session: AsyncSession) -> dict[str, int]:

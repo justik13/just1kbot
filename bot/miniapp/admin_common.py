@@ -9,13 +9,13 @@ from typing import Any, TypeVar
 from aiogram.exceptions import TelegramForbiddenError
 from aiohttp import web
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.enums import WhiteInternetProvisioningStatus, WhiteInternetStatus
 from database.connection import queue_post_commit_task, session_scope
-from database.models import User, UserDevice, WhiteInternetSubscription
-from database.repositories import servers_repo, white_internet_repo
+from database.models import UserDevice, WhiteInternetSubscription
+from database.repositories import servers_repo, users_repo, white_internet_repo
 from database.repositories.account_ledger_repo import AccountLedgerError
 from services.admin_nodes_service import AdminNodeServiceError
 from services.white_internet_service import WhiteInternetService
@@ -249,9 +249,7 @@ def queue_user_notification(
         except TelegramForbiddenError:
             try:
                 async with session_scope() as bg_sess:
-                    await bg_sess.execute(
-                        update(User).where(User.id == user_id).values(is_bot_blocked=True)
-                    )
+                    await users_repo.mark_users_bot_blocked(bg_sess, user_id)
             except Exception:
                 pass
         except Exception:

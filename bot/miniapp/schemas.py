@@ -79,7 +79,7 @@ def _validate_http_url_ascii(value: str | None) -> str | None:
     if not clean:
         return ""
     lowered = clean.lower()
-    if not (lowered.startswith("https://") or lowered.startswith("http://")) or not clean.isascii():
+    if not lowered.startswith(("https://", "http://")) or not clean.isascii():
         raise ValueError("URL должен начинаться с http:// или https:// (ASCII)")
     return clean
 
@@ -136,7 +136,7 @@ class IncyGlobalSettingsPayload(BaseModel):
         if not clean:
             return ""
         lowered = clean.lower()
-        if not (lowered.startswith("https://t.me/proxy?") or lowered.startswith("tg://proxy?")):
+        if not lowered.startswith(("https://t.me/proxy?", "tg://proxy?")):
             raise ValueError(
                 "Ссылка должна начинаться с https://t.me/proxy? или tg://proxy?"
             )

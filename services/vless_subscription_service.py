@@ -137,7 +137,7 @@ class VlessSubscriptionService:
                     (
                         i
                         for i, (k, _) in enumerate(ordered)
-                        if k and (k.endswith(":cdn_yandex") or k.endswith(":cdn_turboflare"))
+                        if k and k.endswith((":cdn_yandex", ":cdn_turboflare"))
                     ),
                     None,
                 )
@@ -276,32 +276,6 @@ class VlessSubscriptionService:
         return routes
 
     @staticmethod
-    def generate_vless_links(
-        subscription: VlessSubscription,
-        servers: list[Server],
-        exit_nodes: list[Server] | None = None,
-        client_uuid: str | None = None,
-        *,
-        client_type: str = "incy",
-    ) -> list[str]:
-        """Generate VLESS TLS xtls-rprx-vision links.
-
-        Never emits direct links to eu_hub or exit_node.
-        For v2 ru_hubs, routes Standard traffic via ru_hub sni_routes (or exit_node.std_sni)
-        on port 443 while displaying exit_node name and flag.
-        """
-        return [
-            link
-            for _, link in VlessSubscriptionService.generate_vless_link_entries(
-                subscription,
-                servers,
-                exit_nodes=exit_nodes,
-                client_uuid=client_uuid,
-                client_type=client_type,
-            )
-        ]
-
-    @staticmethod
     def generate_vless_link_entries(
         subscription: VlessSubscription,
         servers: list[Server],
@@ -419,9 +393,6 @@ class VlessSubscriptionService:
         exit_nodes: list[Server] | None = None,
         *,
         client_uuid: str | None = None,
-        cdn_label_mode: str = "name",
-        cdn_yandex_label: str = "Yandex",
-        cdn_turboflare_label: str = "Turboflare",
         client_type: str = "incy",
     ) -> list[tuple[str | None, str]]:
         """Generate keyed `(route_key, link)` tuples for 3-layer BI XHTTP routes."""
@@ -518,11 +489,7 @@ class VlessSubscriptionService:
                         direct_hub_entries.append(hub_key)
 
             for (cdn_type, loc_cdn), cdn_locs in by_cdn.items():
-                cdn_label = (
-                    (cdn_turboflare_label or "Turboflare").strip()
-                    if cdn_type == "cdn_turboflare"
-                    else (cdn_yandex_label or "Yandex").strip()
-                )
+                cdn_label = "Turboflare" if cdn_type == "cdn_turboflare" else "Yandex"
                 eff_names: dict[str, str] = {}
                 eff_badges: dict[str, str] = {}
                 if wi_exit_meta:
@@ -549,10 +516,7 @@ class VlessSubscriptionService:
                                 if (flag and not base_name.startswith(flag))
                                 else base_name
                             )
-                            if cdn_label and cdn_label_mode == "name":
-                                eff_names[loc_code] = f"{base_label} {cdn_label}".strip()
-                            else:
-                                eff_names[loc_code] = base_label
+                            eff_names[loc_code] = f"{base_label} {cdn_label}".strip()
 
                         custom_badge = (
                             meta["wi_turboflare_badge"]
@@ -561,11 +525,6 @@ class VlessSubscriptionService:
                         )
                         if custom_badge:
                             eff_badges[loc_code] = custom_badge[:30]
-                        elif cdn_label and cdn_label_mode == "badge":
-                            eff_badges[loc_code] = cdn_label[:30]
-                elif cdn_label and cdn_label_mode == "badge":
-                    for r in cdn_locs:
-                        eff_badges[r["code"]] = cdn_label[:30]
 
                 batch_links = WhiteInternetService.generate_xhttp_links(
                     subscription,

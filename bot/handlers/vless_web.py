@@ -1018,9 +1018,6 @@ async def serve_unified_subscription_feed(
                             wi_sub,
                             wi_server,
                             exit_nodes=exit_nodes,
-                            cdn_label_mode="name",
-                            cdn_yandex_label="Yandex",
-                            cdn_turboflare_label="Turboflare",
                             client_uuid=device_client_uuid,
                             client_type=client_type,
                         )

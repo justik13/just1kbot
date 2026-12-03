@@ -22,8 +22,4 @@ async def api_me_handler(request: web.Request) -> web.Response:
             "username": ctx.username,
             "is_admin": ctx.is_admin,
         },
-        "security": {
-            "two_factor_required": False,
-            "two_factor_verified": True,
-        },
     })
