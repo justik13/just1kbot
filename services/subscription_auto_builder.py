@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import ipaddress
 import json
 import re
 import urllib.parse
@@ -48,6 +49,12 @@ AUTO_MAX_EXITS = 3
 _EXIT_ALT_COSTS: tuple[int, ...] = (0, 250_000, 4_000_000)
 _EXIT_PRIMARY_COSTS: tuple[int, ...] = (10_000, 1_000_000, 16_000_000)
 
+_AUTO_SNIFFING: dict[str, Any] = {
+    "enabled": True,
+    "destOverride": ["http", "tls", "quic"],
+    "routeOnly": True,
+}
+
 _AUTO_INBOUNDS: tuple[dict[str, Any], ...] = (
     {
         "tag": "socks-in",
@@ -55,13 +62,21 @@ _AUTO_INBOUNDS: tuple[dict[str, Any], ...] = (
         "port": 10808,
         "protocol": "socks",
         "settings": {"udp": True},
+        "sniffing": copy.deepcopy(_AUTO_SNIFFING),
     },
     {
         "tag": "http-in",
         "listen": "127.0.0.1",
         "port": 10809,
         "protocol": "http",
+        "sniffing": copy.deepcopy(_AUTO_SNIFFING),
     },
+)
+
+_AUTO_DNS_BOOTSTRAP_URL = "https://77.88.8.8/dns-query"
+_AUTO_DNS_PROXY_SERVERS: tuple[str, ...] = (
+    "https://1.1.1.1/dns-query",
+    "https://8.8.8.8/dns-query",
 )
 
 _LOCAL_BYPASS_CIDRS: tuple[str, ...] = (
@@ -236,6 +251,65 @@ def _select_ordered_exits(
     return eligible[:AUTO_MAX_EXITS]
 
 
+def _extract_proxy_domain_matchers(outbounds: list[dict[str, Any]]) -> list[str]:
+    """Collect deduplicated Xray `full:` domain matchers for domain proxy addresses."""
+    seen: set[str] = set()
+    domains: list[str] = []
+    for ob in outbounds:
+        vnext = (ob.get("settings") or {}).get("vnext")
+        if not isinstance(vnext, list):
+            continue
+        for node in vnext:
+            if not isinstance(node, dict):
+                continue
+            addr = str(node.get("address") or "").strip().lower().strip("[]")
+            if not addr or addr == "localhost":
+                continue
+            try:
+                ipaddress.ip_address(addr)
+                continue
+            except ValueError:
+                pass
+            if addr not in seen:
+                seen.add(addr)
+                domains.append(f"full:{addr}")
+    return domains
+
+
+def _build_dns_and_routing_rules(
+    proxy_outbounds: list[dict[str, Any]],
+    *,
+    proxy_target: dict[str, str],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Build Xray DNS config and ordered routing rules for Auto and manual JSON entries."""
+    bootstrap_domains = _extract_proxy_domain_matchers(proxy_outbounds)
+    dns_servers: list[Any] = []
+    rules: list[dict[str, Any]] = [
+        {"type": "field", "ip": list(_LOCAL_BYPASS_CIDRS), "outboundTag": "direct"},
+    ]
+    if bootstrap_domains:
+        dns_servers.append(
+            {
+                "address": _AUTO_DNS_BOOTSTRAP_URL,
+                "domains": bootstrap_domains,
+                "tag": "dns-bootstrap",
+                "skipFallback": True,
+            }
+        )
+        rules.append({"type": "field", "inboundTag": ["dns-bootstrap"], "outboundTag": "direct"})
+
+    dns_servers.extend(_AUTO_DNS_PROXY_SERVERS)
+    rules.append({"type": "field", "inboundTag": ["dns-proxy"], **proxy_target})
+    rules.append({"type": "field", "network": "tcp,udp", **proxy_target})
+
+    dns_cfg: dict[str, Any] = {
+        "tag": "dns-proxy",
+        "queryStrategy": "UseIPv4",
+        "servers": dns_servers,
+    }
+    return dns_cfg, rules
+
+
 def _build_auto_full_config(
     *,
     remarks: str,
@@ -267,12 +341,16 @@ def _build_auto_full_config(
     if costs:
         strategy_settings["costs"] = costs
 
+    dns_cfg, routing_rules = _build_dns_and_routing_rules(
+        ordered, proxy_target={"balancerTag": "auto-balancer"}
+    )
     eff_desc = AUTO_SERVER_DESCRIPTION if server_description is None else str(server_description).strip()[:30]
     return {
         "remarks": remarks,
         **({"meta": {"serverDescription": eff_desc}} if eff_desc else {}),
         "log": {"loglevel": "warning"},
         "stats": {},
+        "dns": dns_cfg,
         "inbounds": copy.deepcopy(list(_AUTO_INBOUNDS)),
         "outbounds": [
             *ordered,
@@ -281,10 +359,7 @@ def _build_auto_full_config(
         ],
         "routing": {
             "domainStrategy": "AsIs",
-            "rules": [
-                {"type": "field", "ip": list(_LOCAL_BYPASS_CIDRS), "outboundTag": "direct"},
-                {"type": "field", "network": "tcp,udp", "balancerTag": "auto-balancer"},
-            ],
+            "rules": routing_rules,
             "balancers": [
                 {
                     "tag": "auto-balancer",
@@ -695,11 +770,15 @@ def _build_manual_json_entry(link: str, index: int, *, is_happ: bool) -> dict[st
     remarks, server_desc, outbound = _parse_vless_uri_to_entry(
         link, index, client_type=("happ" if is_happ else "incy")
     )
+    dns_cfg, routing_rules = _build_dns_and_routing_rules(
+        [outbound], proxy_target={"outboundTag": outbound["tag"]}
+    )
     meta = {"serverDescription": server_desc} if server_desc else None
     return {
         "remarks": remarks,
         **({"meta": meta} if meta else {}),
         "log": {"loglevel": "warning"},
+        "dns": dns_cfg,
         "inbounds": copy.deepcopy(list(_AUTO_INBOUNDS)),
         "outbounds": [
             outbound,
@@ -708,10 +787,7 @@ def _build_manual_json_entry(link: str, index: int, *, is_happ: bool) -> dict[st
         ],
         "routing": {
             "domainStrategy": "AsIs",
-            "rules": [
-                {"type": "field", "ip": list(_LOCAL_BYPASS_CIDRS), "outboundTag": "direct"},
-                {"type": "field", "network": "tcp,udp", "outboundTag": outbound["tag"]},
-            ],
+            "rules": routing_rules,
         },
     }
 
