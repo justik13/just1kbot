@@ -457,6 +457,19 @@ ensure_status_ingress_network() {
     fi
 }
 
+disconnect_status_ingress_network() {
+    local project_basename
+    project_basename=$(basename "$PROJECT_DIR" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
+    local net ep
+    for net in "${COMPOSE_PROJECT_NAME:-${project_basename}}_status_net" "${project_basename}_status_net" "just1kbot_status_net"; do
+        if docker network inspect "$net" >/dev/null 2>&1; then
+            for ep in $(docker network inspect "$net" --format '{{range .Containers}}{{.Name}} {{end}}' 2>/dev/null || true); do
+                docker network disconnect -f "$net" "$ep" 2>/dev/null || true
+            done
+        fi
+    done
+}
+
 dc_up() {
     docker compose up -d "$@"
     ensure_status_ingress_network
@@ -1098,7 +1111,7 @@ cmd_update_post() {
     # pulled update and recreate networks (named volumes survive plain down).
     local need_network_recreate="false"
     if git diff --name-only "$rollback_commit"..HEAD -- docker-compose.yml 2>/dev/null | grep -q .; then
-        if git diff "$rollback_commit"..HEAD -- docker-compose.yml 2>/dev/null | grep -Eq '^[+-].*(driver_opts|mtu|networks:)'; then
+        if git diff "$rollback_commit"..HEAD -- docker-compose.yml 2>/dev/null | grep -Eq '^[+-](networks:|.*(driver_opts|mtu))'; then
             need_network_recreate="true"
         fi
     fi
@@ -1107,6 +1120,7 @@ cmd_update_post() {
     ensure_subscription_domains_caddy
     if [[ "$need_network_recreate" == "true" ]]; then
         warn "Обновление изменило параметры docker-сетей — пересоздаю сети (краткий даунтайм ~1 мин, данные в volumes сохраняются)..."
+        disconnect_status_ingress_network
         docker compose down
         dc_up --remove-orphans
     else

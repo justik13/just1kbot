@@ -20,7 +20,6 @@ def is_admin(telegram_id: int) -> bool:
                         elif isinstance(item, str) and item.strip().isdigit():
                             parsed.add(int(item.strip()))
                     return telegram_id in parsed
-
             except Exception:
                 pass
         for raw_chunk in raw.strip("[]").split(","):
