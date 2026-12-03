@@ -1,6 +1,6 @@
 """Drop unused downgrade_cooldown_until column from vless_subscriptions.
 
-Revision ID: 0051_drop_downgrade_cooldown_until
+Revision ID: 0051_drop_downgrade_cooldown
 Revises: 0050_standard_pending_downgrade
 Create Date: 2026-12-03 11:33:00.000000
 """
@@ -12,7 +12,7 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0051_drop_downgrade_cooldown_until"
+revision: str = "0051_drop_downgrade_cooldown"
 down_revision: str | Sequence[str] | None = "0050_standard_pending_downgrade"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

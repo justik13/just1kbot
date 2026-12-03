@@ -28,7 +28,7 @@ def test_alembic_single_head_and_migration_parent():
     heads = script.get_heads()
     assert len(heads) == 1, f"Expected exactly 1 Alembic head, found {heads}"
     head_rev = script.get_revision(heads[0])
-    assert head_rev.revision == "0051_drop_downgrade_cooldown_until"
+    assert head_rev.revision == "0051_drop_downgrade_cooldown"
     assert head_rev.down_revision == "0050_standard_pending_downgrade"
 
 
