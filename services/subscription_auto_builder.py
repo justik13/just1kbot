@@ -78,6 +78,15 @@ _AUTO_DNS_PROXY_SERVERS: tuple[str, ...] = (
     "https://1.1.1.1/dns-query",
     "https://8.8.8.8/dns-query",
 )
+_USE_IPV4_SOCKOPT: dict[str, str] = {"domainStrategy": "UseIPv4"}
+_TAIL_OUTBOUNDS: tuple[dict[str, Any], ...] = (
+    {
+        "tag": "direct",
+        "protocol": "freedom",
+        "streamSettings": {"sockopt": dict(_USE_IPV4_SOCKOPT)},
+    },
+    {"tag": "block", "protocol": "blackhole"},
+)
 
 _LOCAL_BYPASS_CIDRS: tuple[str, ...] = (
     "10.0.0.0/8",
@@ -110,6 +119,18 @@ def _fragment_finalmask(frag_cfg: dict[str, str] | None) -> dict[str, Any] | Non
     }
 
 
+def _extract_domain_hostname(raw_address: Any) -> str | None:
+    """Return normalized hostname if `raw_address` is a domain (not IP literal or localhost)."""
+    addr = str(raw_address or "").strip().lower().strip("[]")
+    if not addr or addr == "localhost":
+        return None
+    try:
+        ipaddress.ip_address(addr)
+        return None
+    except ValueError:
+        return addr
+
+
 def _build_tcp_tls_outbound(
     tag: str,
     *,
@@ -134,6 +155,8 @@ def _build_tcp_tls_outbound(
             "alpn": alpn if alpn else ["http/1.1"],
         },
     }
+    if _extract_domain_hostname(address):
+        stream["sockopt"] = dict(_USE_IPV4_SOCKOPT)
     fm = _fragment_finalmask(frag_cfg)
     if fm:
         stream["finalmask"] = fm
@@ -165,6 +188,22 @@ def _build_xhttp_tls_outbound(
     alpn: list[str],
     extra_dict: dict[str, Any],
 ) -> dict[str, Any]:
+    stream: dict[str, Any] = {
+        "network": "xhttp",
+        "security": "tls",
+        "tlsSettings": {
+            "serverName": sni,
+            "fingerprint": fp or DEFAULT_VLESS_TLS_FINGERPRINT,
+            "alpn": alpn or ["h2", "http/1.1"],
+        },
+        "xhttpSettings": {
+            "path": path,
+            "mode": str(extra_dict.get("mode") or "packet-up"),
+            "extra": extra_dict,
+        },
+    }
+    if _extract_domain_hostname(address):
+        stream["sockopt"] = dict(_USE_IPV4_SOCKOPT)
     return {
         "tag": tag,
         "protocol": VLESS_PROTOCOL,
@@ -177,20 +216,7 @@ def _build_xhttp_tls_outbound(
                 }
             ]
         },
-        "streamSettings": {
-            "network": "xhttp",
-            "security": "tls",
-            "tlsSettings": {
-                "serverName": sni,
-                "fingerprint": fp or DEFAULT_VLESS_TLS_FINGERPRINT,
-                "alpn": alpn or ["h2", "http/1.1"],
-            },
-            "xhttpSettings": {
-                "path": path,
-                "mode": str(extra_dict.get("mode") or "packet-up"),
-                "extra": extra_dict,
-            },
-        },
+        "streamSettings": stream,
     }
 
 
@@ -262,15 +288,8 @@ def _extract_proxy_domain_matchers(outbounds: list[dict[str, Any]]) -> list[str]
         for node in vnext:
             if not isinstance(node, dict):
                 continue
-            addr = str(node.get("address") or "").strip().lower().strip("[]")
-            if not addr or addr == "localhost":
-                continue
-            try:
-                ipaddress.ip_address(addr)
-                continue
-            except ValueError:
-                pass
-            if addr not in seen:
+            addr = _extract_domain_hostname(node.get("address"))
+            if addr and addr not in seen:
                 seen.add(addr)
                 domains.append(f"full:{addr}")
     return domains
@@ -354,8 +373,7 @@ def _build_auto_full_config(
         "inbounds": copy.deepcopy(list(_AUTO_INBOUNDS)),
         "outbounds": [
             *ordered,
-            {"tag": "direct", "protocol": "freedom"},
-            {"tag": "block", "protocol": "blackhole"},
+            *copy.deepcopy(list(_TAIL_OUTBOUNDS)),
         ],
         "routing": {
             "domainStrategy": "AsIs",
@@ -782,8 +800,7 @@ def _build_manual_json_entry(link: str, index: int, *, is_happ: bool) -> dict[st
         "inbounds": copy.deepcopy(list(_AUTO_INBOUNDS)),
         "outbounds": [
             outbound,
-            {"tag": "direct", "protocol": "freedom"},
-            {"tag": "block", "protocol": "blackhole"},
+            *copy.deepcopy(list(_TAIL_OUTBOUNDS)),
         ],
         "routing": {
             "domainStrategy": "AsIs",
