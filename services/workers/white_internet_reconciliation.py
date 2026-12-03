@@ -14,7 +14,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm.attributes import flag_modified
 
-from config.constants import VLESS_PROTOCOL, WHITE_INTERNET_CAPABILITY, XRAY_PROTOCOL
+from config.constants import WHITE_INTERNET_CAPABILITY
 from config.enums import (
     ServerHealthState,
     ServerLifecycleStatus,
@@ -24,7 +24,7 @@ from config.enums import (
 from database.connection import session_scope
 from database.models import Server, User, WhiteInternetSubscription
 from database.repositories import user_devices_repo, white_internet_repo
-from services.xray_node_client import SyncResult, XrayNodeClient
+from services.xray_node_client import SyncResult, XrayNodeClient, is_node_wide_batch_failure
 from utils.datetime_helpers import now_utc
 from utils.telegram import safe_send_message
 
@@ -35,15 +35,6 @@ INVENTORY_DRIFT_INTERVAL_SECONDS = 600.0
 FAILED_DRIFT_RETRY_SECONDS = 120.0
 BATCH_SIZE = 100
 DEFAULT_RECONCILIATION_CONCURRENCY = 5
-
-_NODE_WIDE_BATCH_FAILURE_PREFIXES = (
-    "Network failure:",
-    "Unexpected failure:",
-    "HTTP 5",
-    "Node epoch is unavailable",
-    "No managed Xray inbounds",
-    "Client store corrupted",
-)
 
 
 class WhiteInternetReconciliationWorker:
@@ -638,7 +629,6 @@ class WhiteInternetReconciliationWorker:
             stmt_servers = (
                 select(Server)
                 .where(
-                    Server.protocol.in_([XRAY_PROTOCOL, VLESS_PROTOCOL]),
                     Server.api_url.is_not(None),
                     Server.api_key.is_not(None),
                     Server.is_active.is_(True),
@@ -953,9 +943,7 @@ class WhiteInternetReconciliationWorker:
         if batch_supported:
             healed += len(batch_succeeded)
             if batch_failed:
-                if not batch_succeeded and all(
-                    err.startswith(_NODE_WIDE_BATCH_FAILURE_PREFIXES) for err in batch_failed.values()
-                ):
+                if not batch_succeeded and is_node_wide_batch_failure(batch_failed):
                     logger.warning(
                         "Aborting WI stale cleanup on server %d due to node-wide batch failure: %s",
                         server_id,

@@ -17,6 +17,22 @@ from utils.security import SafeResolver, allow_local_networks
 
 logger = logging.getLogger(__name__)
 
+NODE_WIDE_BATCH_FAILURE_PREFIXES: tuple[str, ...] = (
+    "Network failure:",
+    "Unexpected failure:",
+    "HTTP 5",
+    "Node epoch is unavailable",
+    "No managed Xray inbounds",
+    "Client store corrupted",
+)
+
+
+def is_node_wide_batch_failure(failed: dict[str, Any] | None) -> bool:
+    """Return True when all batch failures represent a node-wide error rather than per-UUID issues."""
+    if not failed:
+        return False
+    return all(str(err).startswith(NODE_WIDE_BATCH_FAILURE_PREFIXES) for err in failed.values())
+
 
 def _sanitize_url(url: str) -> str:
     """Mask UUIDs and sensitive endpoints in URL for safe logging."""

@@ -44,9 +44,7 @@ PAYMENT_OP_TITLE_WI_BOUGHT = "Белый интернет подключён"
 PAYMENT_OP_TITLE_WI_RENEWED = "Белый интернет продлён"
 PAYMENT_OP_TITLE_WI_ADD_SLOTS = "Лимит устройств увеличен"
 PAYMENT_OP_TITLE_WI_TRAFFIC_TOPUP = "Пакет трафика подключён"
-TARIFF_DISPLAY_BASIC = "Базовый"
-TARIFF_DISPLAY_FAMILY = "Семейный"
-TARIFF_DISPLAY_PRO = "Pro"
+TARIFF_DISPLAY_STANDARD = "Стандарт"
 
 # Admin alerts
 ADMIN_ALERT_ORDER_REQUIRES_MANUAL_REVIEW = (
@@ -181,9 +179,5 @@ START_FALLBACK_MESSAGE = (
 
 
 def get_tariff_display_name(device_limit: int) -> str:
-    """Map device limit to localized tariff tier display label."""
-    if device_limit <= 2:
-        return TARIFF_DISPLAY_BASIC
-    if device_limit <= 5:
-        return TARIFF_DISPLAY_FAMILY
-    return TARIFF_DISPLAY_PRO
+    """Return canonical Standard contour display label regardless of device limit."""
+    return TARIFF_DISPLAY_STANDARD

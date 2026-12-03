@@ -10,7 +10,6 @@ import secrets
 import urllib.parse
 import uuid
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
@@ -28,18 +27,13 @@ from config.constants import (
     WHITE_INTERNET_MAX_QUOTA_BYTES,
     WHITE_INTERNET_TLS_FINGERPRINT,
     WHITE_INTERNET_TOPUP_PACKS,
-    VLESS_PROTOCOL,
-    XRAY_PROTOCOL,
     resolve_client_fingerprint,
 )
 from config.enums import (
     WhiteInternetProvisioningStatus,
     WhiteInternetStatus,
 )
-from config.tariffs import (
-    calculate_wi_add_slot_quote,
-    calculate_wi_tier_price,
-)
+from config.tariffs import calculate_wi_add_slot_quote
 from database.models import Server, WhiteInternetSubscription
 from database.repositories import servers_repo, white_internet_repo
 from database.repositories.account_ledger_repo import lock_checkout_user
@@ -53,11 +47,6 @@ _BACKGROUND_TASKS: set[asyncio.Task] = set()
 
 
 _effective_device_limit = white_internet_repo._effective_device_limit
-
-
-def get_white_internet_tier_price(device_limit: int, base_price: Decimal | None = None) -> Decimal:
-    """Calculate White Internet monthly renewal/subscription price based on device slots."""
-    return calculate_wi_tier_price(device_limit, base_price=base_price)
 
 
 async def _deprovision_old_node_safe(
@@ -86,13 +75,6 @@ def _dispatch_deprovision(
     context: str = "",
 ) -> None:
     if not server or not server.api_url or not server.api_key:
-        return
-    if getattr(server, "protocol", None) not in (XRAY_PROTOCOL, VLESS_PROTOCOL):
-        logger.warning(
-            "Refusing cross-protocol deprovision dispatch (%s): server %s is not xray",
-            context,
-            getattr(server, "id", "?"),
-        )
         return
 
     async def _runner() -> None:
@@ -135,12 +117,57 @@ class WhiteInternetService:
     async def get_hub_nodes(session: AsyncSession) -> list[Server]:
         return await servers_repo.get_wi_capable_ru_hubs(session)
 
-    @staticmethod
-    def calculate_wi_add_slot_quote(
-        expires_at: datetime | None, now: datetime | None = None
-    ) -> tuple[Decimal, int]:
-        """Calculate proportional mid-term device slot add-on (price_rub, gb_added)."""
-        return calculate_wi_add_slot_quote(expires_at, now=now)
+    @classmethod
+    async def queue_inline_sync(
+        cls,
+        session: AsyncSession,
+        sub: WhiteInternetSubscription,
+        *,
+        reason: str,
+        hub_nodes: list[Server] | None = None,
+        force: bool = False,
+    ) -> None:
+        """Queue post-commit inline sync to WI ru_hub nodes."""
+        if sub.status not in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.PENDING):
+            return
+        pending_statuses = (
+            WhiteInternetProvisioningStatus.PENDING_CREATE,
+            WhiteInternetProvisioningStatus.PENDING_UPDATE,
+        )
+        if not force and sub.provisioning_status not in pending_statuses:
+            return
+        hubs = hub_nodes if hub_nodes is not None else await cls.get_hub_nodes(session)
+        target_hubs = [
+            (h.id, h.api_url, h.api_key, h.xray_instance_epoch)
+            for h in hubs
+            if h.api_url and h.api_key
+        ]
+        if not target_hubs:
+            return
+
+        from database.connection import queue_post_commit_task, session_scope
+
+        sub_id_snap = sub.id
+        ver_snap = int(sub.desired_version or 1)
+        idem_key = f"{reason}:{sub_id_snap}:{ver_snap}:{force}"
+
+        async def _post_commit_sync() -> None:
+            async with session_scope() as bg_sess:
+                bg_sub = await white_internet_repo.get_subscription_by_id(bg_sess, sub_id_snap)
+                if bg_sub is None or bg_sub.status not in (
+                    WhiteInternetStatus.ACTIVE,
+                    WhiteInternetStatus.PENDING,
+                ):
+                    return
+                if force or bg_sub.provisioning_status in pending_statuses:
+                    await cls._try_inline_sync_multi(
+                        bg_sess,
+                        bg_sub,
+                        target_hubs,
+                        idempotency_key=idem_key,
+                    )
+
+        queue_post_commit_task(session, _post_commit_sync)
 
     @classmethod
     async def purchase_subscription(
@@ -234,22 +261,9 @@ class WhiteInternetService:
             )
         await session.flush()
 
-        from database.connection import queue_post_commit_task
-
-        sub_id = sub.id
-        sub_ver = int(sub.desired_version or 1)
-        target_hubs = [(h.id, h.api_url, h.api_key, h.xray_instance_epoch) for h in hub_nodes if h.api_url and h.api_key]
-
-        async def _post_commit_sync() -> None:
-            from database.connection import session_scope
-            async with session_scope() as bg_sess:
-                bg_sub = await white_internet_repo.get_subscription_by_id(bg_sess, sub_id)
-                if bg_sub is not None:
-                    await cls._try_inline_sync_multi(
-                        bg_sess, bg_sub, target_hubs, idempotency_key=f"purchase:{sub_id}:{sub_ver}:True"
-                    )
-
-        queue_post_commit_task(session, _post_commit_sync)
+        await cls.queue_inline_sync(
+            session, sub, reason="purchase", hub_nodes=hub_nodes, force=True
+        )
         logger.info(
             "White Internet subscription purchased: user_id=%s, sub_id=%s, days=%s, devices=%s",
             user.id,
@@ -325,6 +339,7 @@ class WhiteInternetService:
         )
 
         await session.flush()
+        await cls.queue_inline_sync(session, renewed, reason="renew", hub_nodes=hub_nodes)
 
         logger.info(
             "White Internet subscription renewed: user_id=%s, sub_id=%s, days=%s",
@@ -371,7 +386,7 @@ class WhiteInternetService:
             logger.warning("No healthy hub node available for device slot")
             return False, texts.WL_NO_SERVERS_AVAILABLE, None
 
-        price, gb_added = cls.calculate_wi_add_slot_quote(sub.expires_at, now=now)
+        price, gb_added = calculate_wi_add_slot_quote(sub.expires_at, now=now)
         added_bytes = extra_bytes if extra_bytes is not None else gb_added * (1024**3)
 
         updated_sub = await white_internet_repo.add_device_slot_atomic(
@@ -380,6 +395,13 @@ class WhiteInternetService:
             extra_bytes=added_bytes,
         )
         await session.flush()
+        await cls.queue_inline_sync(
+            session,
+            updated_sub,
+            reason="add_slot",
+            hub_nodes=hub_nodes,
+            force=True,
+        )
 
         logger.info(
             "White Internet device slot purchased: user_id=%s, sub_id=%s, new_limit=%s",
@@ -448,7 +470,7 @@ class WhiteInternetService:
         )
 
         await session.flush()
-
+        await cls.queue_inline_sync(session, sub, reason="topup", hub_nodes=hub_nodes)
 
         logger.info(
             "White Internet traffic topped up: user_id=%s, sub_id=%s, pack_gb=%s",
@@ -663,10 +685,14 @@ class WhiteInternetService:
                 )
             )
         ).all()
-        hubs = await servers_repo.get_wi_capable_ru_hubs(session)
+        hubs = await servers_repo.get_wi_revocation_ru_hubs(session)
         for sub in deactivated:
+            target_uuids = sorted({sub.uuid, *[str(u) for u in dev_uuids if u]})
+            await white_internet_repo.add_pending_revocation_uuids(
+                session, sub.id, target_uuids
+            )
             for hub_server in hubs:
-                for target_uuid in {sub.uuid, *[str(u) for u in dev_uuids if u]}:
+                for target_uuid in target_uuids:
                     _dispatch_deprovision(
                         hub_server,
                         client_uuid=target_uuid,
@@ -704,25 +730,12 @@ class WhiteInternetService:
 
         hub_nodes = await cls.get_hub_nodes(session)
         if hub_nodes:
-            from database.connection import queue_post_commit_task
-
-            sub_id = sub.id
-            ver = sub.desired_version
-            target_hubs = [(h.id, h.api_url, h.api_key, h.xray_instance_epoch) for h in hub_nodes if h.api_url and h.api_key]
-
-            async def _post_extend_sync() -> None:
-                from database.connection import session_scope
-                async with session_scope() as bg_sess:
-                    bg_sub = await white_internet_repo.get_subscription_by_id(bg_sess, sub_id)
-                    if bg_sub is not None:
-                        await cls._try_inline_sync_multi(
-                            bg_sess,
-                            bg_sub,
-                            target_hubs,
-                            idempotency_key=f"admin_extend:{sub_id}:{ver}:{days}",
-                        )
-
-            queue_post_commit_task(session, _post_extend_sync)
+            await cls.queue_inline_sync(
+                session,
+                sub,
+                reason=f"admin_extend:{days}",
+                hub_nodes=hub_nodes,
+            )
 
         return True, "ok", sub
 
@@ -875,54 +888,40 @@ class WhiteInternetService:
     @staticmethod
     def _ensure_country_flag(name: str, code: str = "") -> str:
         """Prepend country flag emoji if missing based on ISO code or common country name."""
+        from services.admin_nodes_service import country_code_to_flag
+
         clean_name = (name or "").strip()
         if not clean_name:
             return clean_name
-        known_flags = (
-            "🇷🇺", "🇩🇪", "🇸🇪", "🇪🇪", "🇫🇮", "🇳🇱", "🇵🇱",
-            "🇫🇷", "🇬🇧", "🇺🇸", "🇹🇷", "🇰🇿", "🇦🇹", "🇨🇭",
-        )
-        if any(f in clean_name for f in known_flags):
+        if any("\U0001f1e6" <= ch <= "\U0001f1ff" for ch in clean_name):
             return clean_name
 
         c = (code or "").strip().lower()
         lookup = f"{c} {clean_name.lower()}"
-        flag = ""
-        country_keyword_flags = getattr(texts, "WL_COUNTRY_KEYWORD_FLAGS", {})
-        for kw, fl in country_keyword_flags.items():
-            if kw in lookup:
-                flag = fl
-                break
-
-        if not flag:
-            if c in ("de", "germany") or "germany" in lookup:
-                flag = "🇩🇪"
-            elif c in ("se", "sweden") or "sweden" in lookup:
-                flag = "🇸🇪"
-            elif c in ("ee", "estonia") or "estonia" in lookup:
-                flag = "🇪🇪"
-            elif c in ("fi", "finland") or "finland" in lookup:
-                flag = "🇫🇮"
-            elif c in ("nl", "netherlands") or "netherlands" in lookup:
-                flag = "🇳🇱"
-            elif c in ("pl", "poland") or "poland" in lookup:
-                flag = "🇵🇱"
-            elif c in ("fr", "france") or "france" in lookup:
-                flag = "🇫🇷"
-            elif c in ("gb", "uk", "united_kingdom") or "britain" in lookup:
-                flag = "🇬🇧"
-            elif c in ("us", "usa") or "usa" in lookup:
-                flag = "🇺🇸"
-            elif c in ("ru", "russia") or "russia" in lookup:
-                flag = "🇷🇺"
-            elif c in ("tr", "turkey") or "turkey" in lookup:
-                flag = "🇹🇷"
-            elif c in ("kz", "kazakhstan") or "kazakhstan" in lookup:
-                flag = "🇰🇿"
-            elif c in ("at", "austria") or "austria" in lookup:
-                flag = "🇦🇹"
-            elif c in ("ch", "switzerland") or "switzerland" in lookup:
-                flag = "🇨🇭"
+        name_to_iso = {
+            "germany": "DE",
+            "sweden": "SE",
+            "estonia": "EE",
+            "finland": "FI",
+            "netherlands": "NL",
+            "poland": "PL",
+            "france": "FR",
+            "united_kingdom": "GB",
+            "britain": "GB",
+            "usa": "US",
+            "russia": "RU",
+            "turkey": "TR",
+            "kazakhstan": "KZ",
+            "austria": "AT",
+            "switzerland": "CH",
+        }
+        iso = "GB" if c == "uk" else (c if len(c) == 2 and c.isalpha() else "")
+        if not iso:
+            for name_kw, mapped_iso in name_to_iso.items():
+                if name_kw in lookup:
+                    iso = mapped_iso
+                    break
+        flag = country_code_to_flag(iso)
 
         if flag and not clean_name.startswith(flag):
             return f"{flag} {clean_name}"

@@ -281,11 +281,11 @@ async def _has_active_pending_order(
 async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
     """Automatically renew White Internet (priority) and Standard subscriptions from wallet balance."""
     from config.enums import WhiteInternetStatus
+    from config.tariffs import calculate_wi_tier_price
     from database.models import WhiteInternetSubscription
     from database.repositories.account_ledger_repo import get_account_balance
     from services.order_service import OrderService, acquire_user_account_lock
     from services.subscription import SubscriptionService
-    from services.white_internet_service import get_white_internet_tier_price
 
     window_start = current_time - timedelta(hours=24)
     window_end = current_time + timedelta(hours=24)
@@ -364,7 +364,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                         continue
 
                     eff_limit = int(sub.pending_device_limit or sub.device_limit or 1)
-                    due_rub = get_white_internet_tier_price(eff_limit)
+                    due_rub = calculate_wi_tier_price(eff_limit)
                     bal = await get_account_balance(
                         session, user_id=user.id, for_update=True, locked_user=user
                     )

@@ -92,7 +92,7 @@
   - `GET /v1/node/status` — auto-discovery v2 (`role`: `ru_hub`/`eu_hub`/`exit_node`, `country_code`, домены, CDN-домены, `bridge_uuid`, `xhttp_locations`, `sni_routes`, `last_apply`, `ssl_cert`; опциональный `location_code` подхватывается при наличии, иначе для `exit_node` назначается ботом).
   - `PUT /v1/node/links` — пуш вычисленной топологии (SSOT = бот):
     - `exit_node`: `allowed_hub_ips`, `incoming_hubs`;
-    - `eu_hub`: `allowed_ru_ips`, `incoming_ru_hubs`, `exit_nodes`, `routes` (с детерминированным UUIDv5 по `(eu_id, exit_id, eu_bridge_uuid)`);
+    - `eu_hub`: `allowed_ru_ips`, `exit_nodes`, `routes` (с детерминированным UUIDv5 по `(eu_id, exit_id, eu_bridge_uuid)`);
     - `ru_hub`: `standard.bridges`, `bi.{bridges, locations, secret_base_path}`, опционально `probe_bridges`.
   - `POST /v1/clients/sync` — синхронизация одного клиента (`client_id`, `desired_state`: `active`|`disabled`, `version`, `expected_node_epoch`, `idempotency_key`, `service`: `vless`|`white_internet`, `email`). Ответ маппится в `SyncResult`: `APPLIED`, `ALREADY_NEWER`, `FENCED` (бот маппит и HTTP `412` epoch fencing, и HTTP `409` конфликта `idempotency_key` в `FENCED`), `FAILED`, с полями `verified_epoch`, `verified_inbounds`, `all_inbounds_verified`.
   - `POST /v1/clients/batch-sync` — пакетная синхронизация (`{"clients": [...]}` → `succeeded`, `failed`; при `404` graceful fallback на поштучный sync).

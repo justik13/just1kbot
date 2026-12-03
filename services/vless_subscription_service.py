@@ -35,7 +35,7 @@ from database.repositories.servers_repo import (
     get_server_role,
     has_server_ingress_problem,
 )
-from services.xray_node_client import XrayNodeClient
+from services.xray_node_client import XrayNodeClient, is_node_wide_batch_failure
 from utils.datetime_helpers import now_utc
 from utils.security import normalize_public_domain
 
@@ -980,6 +980,33 @@ class VlessSubscriptionService:
         return dict(res_list)
 
     @staticmethod
+    def _split_std_exit_location_codes(
+        exit_nodes: list[Server],
+        all_rev_exit_nodes: list[Server] | None = None,
+    ) -> tuple[list[str], list[str]]:
+        """Return (active_std_location_codes, disabled_std_location_codes) for Standard sync/revocation."""
+        active_loc_codes: list[str] = []
+        for ex in exit_nodes:
+            ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
+            if ex_extra.get("in_standard") is False:
+                continue
+            lc = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
+            if lc and lc not in active_loc_codes:
+                active_loc_codes.append(lc)
+
+        active_set = set(active_loc_codes)
+        revoked_loc_codes: list[str] = []
+        for ex in (all_rev_exit_nodes or ()):
+            ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
+            if ex_extra.get("in_standard") is not False and bool(getattr(ex, "is_active", True)):
+                continue
+            lc = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
+            if lc and lc not in active_set and lc not in revoked_loc_codes:
+                revoked_loc_codes.append(lc)
+
+        return active_loc_codes, revoked_loc_codes
+
+    @staticmethod
     async def sync_user_to_nodes(
         session: AsyncSession | None,
         user_id: int,
@@ -1070,40 +1097,45 @@ class VlessSubscriptionService:
                 else []
             )
 
+            all_rev_exit_nodes = await VlessSubscriptionService.get_all_exit_nodes_for_revocation(read_session)
             if desired_active:
                 exit_nodes = await VlessSubscriptionService.get_eligible_exit_nodes(read_session)
+                loc_codes, disabled_std_locs = VlessSubscriptionService._split_std_exit_location_codes(
+                    exit_nodes, all_rev_exit_nodes
+                )
             else:
-                exit_nodes = await VlessSubscriptionService.get_all_exit_nodes_for_revocation(read_session)
-            loc_codes: list[str] = []
-            for ex in exit_nodes:
-                ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
-                if desired_active and ex_extra.get("in_standard") is False:
-                    continue
-                lc = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
-                if lc and lc not in loc_codes:
-                    loc_codes.append(lc)
+                exit_nodes = all_rev_exit_nodes
+                loc_codes = []
+                for ex in exit_nodes:
+                    ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
+                    lc = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
+                    if lc and lc not in loc_codes:
+                        loc_codes.append(lc)
+                disabled_std_locs = []
 
             sync_items: list[tuple[str, str]] = []
+            excess_expanded_uuids: list[str] = []
+            seen_revoked_uuids: set[str] = set()
             for cl_uuid in all_sync_uuids:
                 sync_items.append((cl_uuid, f"{cl_uuid}:std"))
                 try:
                     base_u = uuid.UUID(cl_uuid)
                     for lc in loc_codes:
                         sync_items.append((str(uuid.uuid5(base_u, lc)), f"{cl_uuid}:{lc}:std"))
+                    for dlc in disabled_std_locs:
+                        rev_u = str(uuid.uuid5(base_u, dlc))
+                        if rev_u not in seen_revoked_uuids:
+                            seen_revoked_uuids.add(rev_u)
+                            excess_expanded_uuids.append(rev_u)
                 except Exception:
                     pass
 
-            excess_expanded_uuids: list[str] = []
             if excess_uuids:
-                rev_exit_nodes = (
-                    exit_nodes
-                    if not desired_active
-                    else await VlessSubscriptionService.get_all_exit_nodes_for_revocation(read_session)
-                )
                 for ex_u in excess_uuids:
-                    excess_expanded_uuids.extend(
-                        VlessSubscriptionService._expand_revocation_uuids(ex_u, rev_exit_nodes)
-                    )
+                    for rev_u in VlessSubscriptionService._expand_revocation_uuids(ex_u, all_rev_exit_nodes):
+                        if rev_u not in seen_revoked_uuids:
+                            seen_revoked_uuids.add(rev_u)
+                            excess_expanded_uuids.append(rev_u)
 
             return (
                 sub.id,
@@ -1171,17 +1203,7 @@ class VlessSubscriptionService:
                             return srv_id, "ok", []
                         # If the batch HTTP request itself failed at transport/5xx/node-unavailable level,
                         # do not multiply timeouts or 503s by running per-UUID fallback against the node.
-                        if not succeeded and failed and all(
-                            err.startswith((
-                                "Network failure:",
-                                "Unexpected failure:",
-                                "HTTP 5",
-                                "Node epoch is unavailable",
-                                "No managed Xray inbounds",
-                                "Client store corrupted",
-                            ))
-                            for err in failed.values()
-                        ):
+                        if not succeeded and is_node_wide_batch_failure(failed):
                             return srv_id, "unreachable", []
                         missing_items = [
                             item for item in sync_items if str(item[0]).lower() not in succeeded
@@ -1330,8 +1352,6 @@ class VlessSubscriptionService:
             # Pre-flight health check to avoid sequential timeout storms on unreachable nodes
             srv_tuple = target[0]
             try:
-                from services.xray_node_client import XrayNodeClient
-
                 async with XrayNodeClient(timeout=3.0, max_retries=1) as client:
                     is_healthy, node_epoch, health_data = await client.check_health(srv_tuple[1], srv_tuple[2])
                     if not is_healthy:
@@ -1387,18 +1407,15 @@ class VlessSubscriptionService:
                         user_devices_map.setdefault(u_id, []).append(str(d_uuid))
 
                 exit_nodes = await cls.get_eligible_exit_nodes(session)
-            loc_codes: list[str] = []
-            for ex in exit_nodes:
-                ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
-                if ex_extra.get("in_standard") is False:
-                    continue
-                lc = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
-                if lc and lc not in loc_codes:
-                    loc_codes.append(lc)
+                all_rev_exit_nodes = await cls.get_all_exit_nodes_for_revocation(session)
+            loc_codes, disabled_std_locs = cls._split_std_exit_location_codes(
+                exit_nodes, all_rev_exit_nodes
+            )
 
             total_eligible = 0
             has_failures = False
             sub_tasks: list[tuple[str, str, int, int, int]] = []
+            revoke_tasks: list[tuple[str, int]] = []
             sub_devices: dict[int, set[str]] = {}
 
             for sub, user in rows:
@@ -1426,6 +1443,8 @@ class VlessSubscriptionService:
                             loc_u = str(uuid.uuid5(base_u, lc))
                             sub_tasks.append((loc_u, f"{cl_uuid}:{lc}:std", sub_ver, user.id, sub.id))
                             expected_for_sub.add(loc_u)
+                        for dlc in disabled_std_locs:
+                            revoke_tasks.append((str(uuid.uuid5(base_u, dlc)), sub_ver))
                     except Exception:
                         pass
                 sub_devices[sub.id] = expected_for_sub
@@ -1452,18 +1471,7 @@ class VlessSubscriptionService:
                 node_wide_failure = (
                     batch_supported
                     and not batch_succeeded
-                    and bool(batch_failed)
-                    and all(
-                        str(err).startswith((
-                            "Network failure:",
-                            "Unexpected failure:",
-                            "HTTP 5",
-                            "Node epoch is unavailable",
-                            "No managed Xray inbounds",
-                            "Client store corrupted",
-                        ))
-                        for err in batch_failed.values()
-                    )
+                    and is_node_wide_batch_failure(batch_failed)
                 )
                 if batch_supported and batch_succeeded:
                     for target_uuid, _target_email, _s_ver, _u_id, s_id in sub_tasks:
@@ -1516,6 +1524,46 @@ class VlessSubscriptionService:
             for sub_id, exp_uuids in sub_devices.items():
                 if succeeded_by_sub.get(sub_id, set()) == exp_uuids:
                     synced_count += 1
+
+            if revoke_tasks and not has_failures:
+                from services.xray_node_client import get_xray_node_client
+
+                dedup_revoke: dict[str, int] = {}
+                for r_uuid, r_ver in revoke_tasks:
+                    if r_ver > dedup_revoke.get(r_uuid, 0):
+                        dedup_revoke[r_uuid] = r_ver
+                revoke_payload = [
+                    {
+                        "uuid": r_uuid,
+                        "is_active": False,
+                        "version": r_ver,
+                        "service": "vless",
+                    }
+                    for r_uuid, r_ver in dedup_revoke.items()
+                ]
+                try:
+                    async with get_xray_node_client(timeout=30.0) as node_client:
+                        rev_supported, _rev_succeeded, rev_failed = await node_client.batch_sync_clients(
+                            target[0][1], target[0][2], revoke_payload
+                        )
+                    if not rev_supported:
+                        for r_uuid, r_ver in dedup_revoke.items():
+                            rev_res = await cls._execute_deprovision_on_nodes(
+                                target, r_uuid, version=r_ver, services=("vless",)
+                            )
+                            if rev_res.get(srv_id) is not True:
+                                has_failures = True
+                    elif rev_failed:
+                        has_failures = True
+                        logger.warning(
+                            "Partial failure revoking %d disabled exit UUIDs on server %s (sample=%s)",
+                            len(rev_failed),
+                            srv_id,
+                            next(iter(rev_failed.items())),
+                        )
+                except Exception as exc:
+                    has_failures = True
+                    logger.warning("Batch revoke of disabled exit UUIDs on server %s failed: %s", srv_id, exc)
 
             # Record synchronized epoch in server extra_data ONLY if all eligible subscriptions succeeded without failures
             if not has_failures and synced_count == total_eligible:

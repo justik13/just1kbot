@@ -14,6 +14,7 @@ from aiohttp import web
 from cachetools import TTLCache
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.miniapp.auth import require_authenticated_user
 from bot.miniapp.schemas import (
@@ -41,7 +42,11 @@ from config.constants import (
 )
 from config.enums import WhiteInternetProvisioningStatus, WhiteInternetStatus
 from config.settings import get_settings
-from config.tariffs import calculate_standard_price, calculate_wi_tier_price
+from config.tariffs import (
+    calculate_standard_price,
+    calculate_wi_add_slot_quote,
+    calculate_wi_tier_price,
+)
 from database.connection import session_scope
 from database.models import Order, User
 from database.repositories import (
@@ -348,7 +353,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
         add_slot_price = None
         add_slot_gb = None
         if wi_has_period and wi_sub and wi_sub.device_limit < WHITE_INTERNET_MAX_DEVICE_LIMIT:
-            raw_price, raw_gb = WhiteInternetService.calculate_wi_add_slot_quote(
+            raw_price, raw_gb = calculate_wi_add_slot_quote(
                 wi_sub.expires_at, now=now
             )
             add_slot_price = int(raw_price)
@@ -968,6 +973,46 @@ async def api_user_auto_renew_handler(request: web.Request) -> web.Response:
         return web.json_response({"ok": True, "scope": "standard", "enabled": payload.enabled})
 
 
+async def _revoke_wi_deleted_devices(
+    session: AsyncSession,
+    wi_sub,
+    deleted_uuids: list[str],
+    *,
+    sync_remaining: bool,
+) -> None:
+    """Persist pending WI revocations and update node state only for live subscriptions."""
+    wi_sub = await white_internet_repo.get_subscription_with_lock(session, wi_sub.id) or wi_sub
+    await white_internet_repo.add_pending_revocation_uuids(session, wi_sub.id, deleted_uuids)
+    if sync_remaining:
+        await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
+
+    now = now_utc()
+    is_live = wi_sub.status in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.PENDING) and (
+        wi_sub.expires_at is None or wi_sub.expires_at > now
+    )
+    if is_live:
+        wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
+        wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
+    await session.flush()
+
+    wi_ver = wi_sub.desired_version
+    for u in deleted_uuids:
+        VlessSubscriptionService.deprovision_background(
+            u,
+            version=wi_ver,
+            sub_id=None,
+            session=session,
+            services=("white_internet",),
+        )
+    if sync_remaining and is_live:
+        await WhiteInternetService.queue_inline_sync(
+            session,
+            wi_sub,
+            reason="device_delete",
+            force=True,
+        )
+
+
 async def api_user_device_delete_handler(request: web.Request) -> web.Response:
     """Remove a bound HWID device and rotate internal client UUIDs without changing public token."""
     ctx, err_resp = require_authenticated_user(request)
@@ -1019,17 +1064,11 @@ async def api_user_device_delete_handler(request: web.Request) -> web.Response:
             VlessSubscriptionService.ensure_synced_background(user.id, session=session)
 
             if wi_sub is not None:
-                await white_internet_repo.add_pending_revocation_uuids(session, wi_sub.id, [deleted_uuid])
-                await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
-                wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
-                wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
-                await session.flush()
-                VlessSubscriptionService.deprovision_background(
-                    deleted_uuid,
-                    version=wi_sub.desired_version,
-                    sub_id=None,
-                    session=session,
-                    services=("white_internet",),
+                await _revoke_wi_deleted_devices(
+                    session,
+                    wi_sub,
+                    [deleted_uuid],
+                    sync_remaining=True,
                 )
         else:
             if vless_sub is not None:
@@ -1091,22 +1130,12 @@ async def api_user_devices_reset_handler(request: web.Request) -> web.Response:
 
             wi_sub = await white_internet_repo.get_subscription_by_user_id(session, user.id)
             if wi_sub is not None:
-                wi_sub = await white_internet_repo.get_subscription_with_lock(session, wi_sub.id) or wi_sub
-                await white_internet_repo.add_pending_revocation_uuids(
-                    session, wi_sub.id, deleted_uuids
+                await _revoke_wi_deleted_devices(
+                    session,
+                    wi_sub,
+                    deleted_uuids,
+                    sync_remaining=False,
                 )
-                wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
-                wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
-                await session.flush()
-                wi_ver = wi_sub.desired_version
-                for u in deleted_uuids:
-                    VlessSubscriptionService.deprovision_background(
-                        u,
-                        version=wi_ver,
-                        sub_id=None,
-                        session=session,
-                        services=("white_internet",),
-                    )
 
         return web.json_response({"ok": True, "deleted_count": len(deleted_devices)})
 

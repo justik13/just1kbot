@@ -12,7 +12,6 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.enums import WhiteInternetProvisioningStatus, WhiteInternetStatus
 from database.connection import queue_post_commit_task, session_scope
 from database.models import UserDevice, WhiteInternetSubscription
 from database.repositories import servers_repo, users_repo, white_internet_repo
@@ -136,47 +135,7 @@ async def queue_wi_inline_sync(
     reason: str,
 ) -> None:
     """Queue post-commit inline sync to WI hub nodes when provisioning state requires it."""
-    if (
-        wi_sub.status not in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.PENDING)
-        or wi_sub.provisioning_status
-        not in (
-            WhiteInternetProvisioningStatus.PENDING_CREATE,
-            WhiteInternetProvisioningStatus.PENDING_UPDATE,
-        )
-    ):
-        return
-    hubs = await WhiteInternetService.get_hub_nodes(session)
-    target_hubs = [
-        (h.id, h.api_url, h.api_key, h.xray_instance_epoch)
-        for h in hubs
-        if h.api_url and h.api_key
-    ]
-    if not target_hubs:
-        return
-
-    sub_id_snap = wi_sub.id
-    ver_snap = wi_sub.desired_version
-
-    async def _sync_wi_after_admin_op() -> None:
-        async with session_scope() as bg_sess:
-            bg_sub = await white_internet_repo.get_subscription_by_id(bg_sess, sub_id_snap)
-            if (
-                bg_sub is not None
-                and bg_sub.status in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.PENDING)
-                and bg_sub.provisioning_status
-                in (
-                    WhiteInternetProvisioningStatus.PENDING_CREATE,
-                    WhiteInternetProvisioningStatus.PENDING_UPDATE,
-                )
-            ):
-                await WhiteInternetService._try_inline_sync_multi(
-                    bg_sess,
-                    bg_sub,
-                    target_hubs,
-                    idempotency_key=f"admin_{reason}:{sub_id_snap}:{ver_snap}",
-                )
-
-    queue_post_commit_task(session, _sync_wi_after_admin_op)
+    await WhiteInternetService.queue_inline_sync(session, wi_sub, reason=f"admin_{reason}")
 
 
 async def queue_wi_revoke_uuids(

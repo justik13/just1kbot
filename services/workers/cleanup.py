@@ -28,13 +28,14 @@ logger = logging.getLogger(__name__)
 
 CLEANUP_START_DELAY = 60.0
 CLEANUP_LOOP_INTERVAL = 3600.0
+VLESS_RECONCILE_INTERVAL = 120.0
 RECONCILE_LOOP_INTERVAL = 60.0
 OLD_RECORDS_INTERVAL = 86400.0
 
 AUDIT_LOG_RETENTION_DAYS = 180
 WEBHOOK_INBOX_RETENTION_DAYS = 30
 
-_last_heavy_cleanup: float | None = None
+_last_vless_reconcile: float | None = None
 _last_old_cleanup: float = 0.0
 _pending_order_backoff_cache: TTLCache[Any, float] = TTLCache(maxsize=2000, ttl=300.0)
 _pending_webhook_backoff_cache: TTLCache[Any, float] = TTLCache(maxsize=2000, ttl=300.0)
@@ -43,7 +44,7 @@ _pending_webhook_backoff_cache: TTLCache[Any, float] = TTLCache(maxsize=2000, tt
 async def cleanup_expired_subscriptions_loop(
     shutdown_event: asyncio.Event | None = None,
 ):
-    global _last_old_cleanup, _last_heavy_cleanup
+    global _last_old_cleanup, _last_vless_reconcile
 
     event = shutdown_event or asyncio.Event()
 
@@ -60,12 +61,12 @@ async def cleanup_expired_subscriptions_loop(
     while not event.is_set():
         try:
             now = time.monotonic()
-            if _last_heavy_cleanup is None or (now - _last_heavy_cleanup) >= CLEANUP_LOOP_INTERVAL:
+            if _last_vless_reconcile is None or (now - _last_vless_reconcile) >= VLESS_RECONCILE_INTERVAL:
                 await _cleanup_expired_vless_network_grace()
                 await _sweep_vless_pending_revocations()
                 await _apply_due_white_internet_downgrades()
                 await _apply_due_standard_downgrades()
-                _last_heavy_cleanup = now
+                _last_vless_reconcile = now
 
             await _reconcile_stale_pending_orders()
             await _retry_pending_webhooks()

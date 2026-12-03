@@ -15,7 +15,7 @@ from sqlalchemy import cast, exists, func, literal, or_, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.constants import VLESS_PROTOCOL, WHITE_INTERNET_CAPABILITY, XRAY_PROTOCOL
+from config.constants import VLESS_PROTOCOL
 from config.enums import AdminAuditAction, ServerHealthState, ServerLifecycleStatus
 from database.models import Server, VlessSubscription, WhiteInternetSubscription
 from database.repositories.servers_repo import (
@@ -82,12 +82,6 @@ def _derive_default_name(api_url: str, status_data: dict | None, role: str | Non
     host = urlparse(api_url).hostname or "node"
     prefix = role.upper() if role else "NODE"
     return f"{prefix}-{host}"[:120]
-
-
-def _derive_protocol(capabilities: list[str], role: str | None) -> str:
-    if WHITE_INTERNET_CAPABILITY in capabilities or role in {"eu_hub", "exit_node"}:
-        return XRAY_PROTOCOL
-    return VLESS_PROTOCOL
 
 
 def country_code_to_flag(code: str | None) -> str:
@@ -533,7 +527,7 @@ async def discover_and_add_node(
         resolved_flag = country_code_to_flag(raw_flag) or raw_flag
     else:
         resolved_flag = detected_flag
-    protocol = _derive_protocol(caps, role)
+    protocol = VLESS_PROTOCOL
 
     async def _persist_new_node(s: AsyncSession) -> dict[str, Any]:
         await _check_duplicate(s)
@@ -775,8 +769,17 @@ async def update_node_settings(
         if not updates:
             return serialize_server_node(server)
 
+        old_in_std = (server.extra_data or {}).get("in_standard") is not False if isinstance(server.extra_data, dict) else True
         updated = await update_server(s, server, **updates)
-        if (
+        new_in_std = (updated.extra_data or {}).get("in_standard") is not False if isinstance(updated.extra_data, dict) else True
+        std_membership_changed = (
+            in_standard is not None
+            and old_in_std != new_in_std
+            and get_server_role(updated) == "exit_node"
+        )
+        if std_membership_changed:
+            await _bump_active_vless_versions_and_queue_resync(s)
+        elif (
             "api_url" in updates
             or ip_changed
             or any(v is not None for v in (in_standard, in_white_internet))
@@ -795,6 +798,31 @@ async def update_node_settings(
     async with session_scope() as session:
         res = await _apply_update(session)
     return res
+
+
+async def _bump_active_vless_versions_and_queue_resync(session: AsyncSession) -> None:
+    """Bump active VLESS subscription versions so node fencing permits exit_node grant/revocation changes."""
+    from services.vless_subscription_service import VlessSubscriptionService
+
+    await session.execute(
+        update(VlessSubscription)
+        .where(VlessSubscription.is_active.is_(True))
+        .values(version=VlessSubscription.version + 1)
+    )
+    ru_hubs = await VlessSubscriptionService.get_configured_vless_servers(session)
+    hub_ids = [hub.id for hub in ru_hubs]
+
+    async def _sync_topology_then_hubs(hids: list[int] = hub_ids) -> None:
+        from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
+
+        try:
+            await sync_v2_topology_to_nodes_nonblocking()
+        except Exception as exc:
+            logger.warning("Pre-provision v2 topology sync failed (%s); continuing.", exc)
+        for hid in hids:
+            VlessSubscriptionService.sync_all_active_to_server_background(hid)
+
+    queue_post_commit_task(session, _sync_topology_then_hubs)
 
 
 async def toggle_node(
@@ -836,40 +864,29 @@ async def toggle_node(
         updated.id,
         new_state=updated.health_state or (ServerHealthState.ONLINE if target_active else ServerHealthState.MANUAL_DISABLED),
     )
-    if target_active:
-        role = get_server_role(updated)
-        if role == "ru_hub":
-            from services.vless_subscription_service import VlessSubscriptionService
-            sid = updated.id
+    role = get_server_role(updated)
+    is_std_exit = role == "exit_node" and (
+        (updated.extra_data or {}).get("in_standard") is not False
+        if isinstance(updated.extra_data, dict)
+        else True
+    )
+    if is_std_exit:
+        await _bump_active_vless_versions_and_queue_resync(session)
+    elif target_active and role == "ru_hub":
+        from services.vless_subscription_service import VlessSubscriptionService
 
-            async def _sync_topology_then_ru(sid: int = sid) -> None:
-                from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
+        sid = updated.id
 
-                try:
-                    await sync_v2_topology_to_nodes_nonblocking()
-                except Exception as exc:
-                    logger.warning("Pre-provision v2 topology sync failed (%s); continuing.", exc)
-                VlessSubscriptionService.sync_all_active_to_server_background(sid)
+        async def _sync_topology_then_ru(sid: int = sid) -> None:
+            from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
 
-            queue_post_commit_task(session, _sync_topology_then_ru)
-        elif role == "exit_node":
-            from services.vless_subscription_service import VlessSubscriptionService
-            ru_hubs = await VlessSubscriptionService.get_configured_vless_servers(session)
-            hub_ids = [hub.id for hub in ru_hubs]
+            try:
+                await sync_v2_topology_to_nodes_nonblocking()
+            except Exception as exc:
+                logger.warning("Pre-provision v2 topology sync failed (%s); continuing.", exc)
+            VlessSubscriptionService.sync_all_active_to_server_background(sid)
 
-            async def _sync_topology_then_hubs(hids: list[int] = hub_ids) -> None:
-                from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
-
-                try:
-                    await sync_v2_topology_to_nodes_nonblocking()
-                except Exception as exc:
-                    logger.warning("Pre-provision v2 topology sync failed (%s); continuing.", exc)
-                for hid in hids:
-                    VlessSubscriptionService.sync_all_active_to_server_background(hid)
-
-            queue_post_commit_task(session, _sync_topology_then_hubs)
-        else:
-            _queue_topology_sync(session)
+        queue_post_commit_task(session, _sync_topology_then_ru)
     else:
         _queue_topology_sync(session)
     await AuditService.log_action(
@@ -966,6 +983,51 @@ async def delete_node(
             )
         )
     )
+    for srv in await get_all_servers(session):
+        if srv.id == server_id or get_server_role(srv) != "ru_hub":
+            continue
+        cur_extra = dict(srv.extra_data) if isinstance(srv.extra_data, dict) else {}
+        extra_changed = False
+        raw_blocked = cur_extra.get("blocked_eu_ids")
+        if isinstance(raw_blocked, list):
+            new_blocked = [x for x in raw_blocked if str(x) != sid_key]
+            if new_blocked != raw_blocked:
+                if new_blocked:
+                    cur_extra["blocked_eu_ids"] = new_blocked
+                else:
+                    cur_extra.pop("blocked_eu_ids", None)
+                extra_changed = True
+        bhs = cur_extra.get("bridge_health_state")
+        if isinstance(bhs, dict) and sid_key in bhs:
+            new_bhs = dict(bhs)
+            new_bhs.pop(sid_key, None)
+            if new_bhs:
+                cur_extra["bridge_health_state"] = new_bhs
+            else:
+                cur_extra.pop("bridge_health_state", None)
+            extra_changed = True
+        if extra_changed:
+            await update_server(session, srv, extra_data=cur_extra)
+
+    from database.repositories.system_settings_repo import get_system_setting, set_system_setting
+    from services.subscription_ui_config import SUBSCRIPTION_ORDER_SETTING_KEYS
+    from services.vless_subscription_service import VlessSubscriptionService
+
+    order_exit_prefix = f"exit:{server_id}:"
+    for setting_key in SUBSCRIPTION_ORDER_SETTING_KEYS.values():
+        raw_order = await get_system_setting(session, setting_key)
+        if not raw_order:
+            continue
+        parsed_order = VlessSubscriptionService.parse_subscription_server_order(raw_order)
+        filtered_order = [k for k in parsed_order if not k.startswith(order_exit_prefix)]
+        if len(filtered_order) != len(parsed_order):
+            await set_system_setting(
+                session,
+                setting_key,
+                VlessSubscriptionService.serialize_subscription_server_order(filtered_order),
+                updated_by=admin_id,
+            )
+
     from services.workers.node_monitor import clear_server_monitor_state
     clear_server_monitor_state(server_id)
     _queue_topology_sync(session)
