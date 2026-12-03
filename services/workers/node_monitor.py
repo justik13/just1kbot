@@ -81,7 +81,10 @@ REQUIRED_INGRESS_FAILS = 3  # Требуется 3 цикла сбоя подр�
 REQUIRED_CDN_FAILS = 5  # Требуется 5 циклов сбоя подряд (~5 мин) для фильтрации трансграничного шума
 REQUIRED_INGRESS_SUCCESSES = 2  # Требуется 2 цикла успеха подряд для подтверждения восстановления
 REQUIRED_BRIDGE_FAILS = 2  # Требуется 2 цикла сбоя моста подряд (~2 мин) перед переключением и алертом
-REQUIRED_BRIDGE_SUCCESSES = 2  # Требуется 2 цикла успеха моста подряд для возврата в топологию
+REQUIRED_BRIDGE_SUCCESSES = 5  # Требуется 5 циклов успеха моста подряд (~5 мин) для возврата в топологию
+BRIDGE_BLOCK_COOLDOWN_SECONDS = 900.0  # Минимум 15 минут удержания блокировки моста перед возвратом
+BRIDGE_FLAP_WINDOW_SECONDS = 3600.0  # Окно (1 час) для эскалации cooldown при повторном флаппинге
+BRIDGE_MAX_FLAP_BACKOFF_EXP = 2  # Максимум x4 (15 -> 30 -> 60 мин) при повторном флаппинге
 INGRESS_RETRY_DELAY = 1.5  # Базовая задержка перед повторным запросом зонда при ошибке/таймауте
 INGRESS_PROBE_TOTAL_TIMEOUT = 30.0  # Максимальное время синтетического ingress-зонда
 INGRESS_PROBE_CONNECT_TIMEOUT = 25.0  # Запас на трансграничный TLS handshake при пиках нагрузки
@@ -446,12 +449,12 @@ def _evaluate_cdn_probe_results(
     return None, None, None
 
 
-async def _run_topology_sync_with_retry_tracking(context: str) -> None:
+async def _run_topology_sync_with_retry_tracking(context: str, *, only_changed: bool = False) -> None:
     """Run nonblocking v2 topology sync and log retry status (tracked centrally in topology_sync_service)."""
     try:
         from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
 
-        results = await sync_v2_topology_to_nodes_nonblocking()
+        results = await sync_v2_topology_to_nodes_nonblocking(only_changed=only_changed)
         failed_ids = [sid for sid, ok in results.items() if not ok]
         if failed_ids:
             logger.warning(
@@ -720,8 +723,22 @@ async def _evaluate_ru_hub_bridge_health(
                         bh_changed = True
 
                         if not was_blocked and fails >= REQUIRED_BRIDGE_FAILS:
+                            last_unblocked_at = entry.get("last_unblocked_at")
+                            if (
+                                isinstance(last_unblocked_at, (int, float))
+                                and (now_wall - float(last_unblocked_at)) <= BRIDGE_FLAP_WINDOW_SECONDS
+                            ):
+                                flap_count = min(
+                                    int(entry.get("flap_count", 0) or 0) + 1,
+                                    BRIDGE_MAX_FLAP_BACKOFF_EXP,
+                                )
+                            else:
+                                flap_count = 0
+                            cooldown_sec = BRIDGE_BLOCK_COOLDOWN_SECONDS * (2**flap_count)
                             entry["blocked"] = True
                             entry["started_at"] = now_wall
+                            entry["flap_count"] = flap_count
+                            entry["unblock_not_before"] = now_wall + cooldown_sec
                             entry["problem_alert_sent"] = False
                             entry["last_reminder_at"] = None
                             new_blocked.add(eu_srv.id)
@@ -756,10 +773,21 @@ async def _evaluate_ru_hub_bridge_health(
                         entry["successes"] = succs
                         entry["fails"] = 0
                         entry["last_error"] = None
-                        if was_blocked and succs >= REQUIRED_BRIDGE_SUCCESSES:
+                        unblock_not_before = entry.get("unblock_not_before")
+                        if isinstance(unblock_not_before, (int, float)):
+                            cooldown_elapsed = now_wall >= float(unblock_not_before)
+                        else:
+                            started = entry.get("started_at")
+                            cooldown_elapsed = (
+                                not isinstance(started, (int, float))
+                                or (now_wall - float(started)) >= BRIDGE_BLOCK_COOLDOWN_SECONDS
+                            )
+                        if was_blocked and succs >= REQUIRED_BRIDGE_SUCCESSES and cooldown_elapsed:
                             entry["blocked"] = False
                             entry["started_at"] = None
                             entry["last_reminder_at"] = None
+                            entry["last_unblocked_at"] = now_wall
+                            entry.pop("unblock_not_before", None)
                             entry.pop("problem_alert_sent", None)
                             new_blocked.discard(eu_srv.id)
                             bridge_alerts_to_send.append((
@@ -782,7 +810,14 @@ async def _evaluate_ru_hub_bridge_health(
 
                 if bh_changed and fresh_ru:
                     sorted_blocked = sorted(new_blocked)
-                    if sorted_blocked != sorted(prev_blocked):
+
+                    def _effective_bridge_partition(blocked: set[int]) -> tuple[tuple[int, ...], tuple[int, ...]]:
+                        avail = sorted(all_enabled_eu_ids - blocked)
+                        if avail:
+                            return tuple(avail), tuple(sorted(all_enabled_eu_ids & blocked))
+                        return tuple(sorted(all_enabled_eu_ids)), ()
+
+                    if _effective_bridge_partition(new_blocked) != _effective_bridge_partition(prev_blocked):
                         topology_dirty = True
                     ru_extra["bridge_health_state"] = bh_state
                     if sorted_blocked:
@@ -1858,7 +1893,7 @@ async def check_node_resources_and_alerts(bot: Bot):
         await shared_probe_sess.close()
 
     if topology_dirty or is_topology_retry_pending():
-        await _run_topology_sync_with_retry_tracking("monitor_cycle")
+        await _run_topology_sync_with_retry_tracking("monitor_cycle", only_changed=True)
 
     try:
         from utils.http_rate_limiter import refresh_dynamic_trusted_proxies
