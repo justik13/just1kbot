@@ -1528,6 +1528,10 @@ class VlessSubscriptionService:
             if revoke_tasks and not has_failures:
                 from services.xray_node_client import get_xray_node_client
 
+                dedup_revoke: dict[str, int] = {}
+                for r_uuid, r_ver in revoke_tasks:
+                    if r_ver > dedup_revoke.get(r_uuid, 0):
+                        dedup_revoke[r_uuid] = r_ver
                 revoke_payload = [
                     {
                         "uuid": r_uuid,
@@ -1535,15 +1539,31 @@ class VlessSubscriptionService:
                         "version": r_ver,
                         "service": "vless",
                     }
-                    for r_uuid, r_ver in revoke_tasks
+                    for r_uuid, r_ver in dedup_revoke.items()
                 ]
                 try:
                     async with get_xray_node_client(timeout=30.0) as node_client:
-                        await node_client.batch_sync_clients(
+                        rev_supported, _rev_succeeded, rev_failed = await node_client.batch_sync_clients(
                             target[0][1], target[0][2], revoke_payload
                         )
+                    if not rev_supported:
+                        for r_uuid, r_ver in dedup_revoke.items():
+                            rev_res = await cls._execute_deprovision_on_nodes(
+                                target, r_uuid, version=r_ver, services=("vless",)
+                            )
+                            if rev_res.get(srv_id) is not True:
+                                has_failures = True
+                    elif rev_failed:
+                        has_failures = True
+                        logger.warning(
+                            "Partial failure revoking %d disabled exit UUIDs on server %s (sample=%s)",
+                            len(rev_failed),
+                            srv_id,
+                            next(iter(rev_failed.items())),
+                        )
                 except Exception as exc:
-                    logger.debug("Batch revoke of disabled exit UUIDs on server %s failed: %s", srv_id, exc)
+                    has_failures = True
+                    logger.warning("Batch revoke of disabled exit UUIDs on server %s failed: %s", srv_id, exc)
 
             # Record synchronized epoch in server extra_data ONLY if all eligible subscriptions succeeded without failures
             if not has_failures and synced_count == total_eligible:

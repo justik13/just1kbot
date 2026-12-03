@@ -778,26 +778,7 @@ async def update_node_settings(
             and get_server_role(updated) == "exit_node"
         )
         if std_membership_changed:
-            ru_hub_ids = [
-                srv.id
-                for srv in await get_all_servers(s)
-                if srv.is_active
-                and srv.lifecycle_status == ServerLifecycleStatus.ACTIVE
-                and get_server_role(srv) == "ru_hub"
-            ]
-            from services.vless_subscription_service import VlessSubscriptionService
-
-            async def _sync_topology_and_std_exit(target_ids: list[int] = ru_hub_ids) -> None:
-                from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
-
-                try:
-                    await sync_v2_topology_to_nodes_nonblocking()
-                except Exception as exc:
-                    logger.warning("Topology sync after in_standard toggle failed (%s); continuing.", exc)
-                for rid in target_ids:
-                    VlessSubscriptionService.sync_all_active_to_server_background(rid)
-
-            queue_post_commit_task(s, _sync_topology_and_std_exit)
+            await _bump_active_vless_versions_and_queue_resync(s)
         elif (
             "api_url" in updates
             or ip_changed
@@ -817,6 +798,31 @@ async def update_node_settings(
     async with session_scope() as session:
         res = await _apply_update(session)
     return res
+
+
+async def _bump_active_vless_versions_and_queue_resync(session: AsyncSession) -> None:
+    """Bump active VLESS subscription versions so node fencing permits exit_node grant/revocation changes."""
+    from services.vless_subscription_service import VlessSubscriptionService
+
+    await session.execute(
+        update(VlessSubscription)
+        .where(VlessSubscription.is_active.is_(True))
+        .values(version=VlessSubscription.version + 1)
+    )
+    ru_hubs = await VlessSubscriptionService.get_configured_vless_servers(session)
+    hub_ids = [hub.id for hub in ru_hubs]
+
+    async def _sync_topology_then_hubs(hids: list[int] = hub_ids) -> None:
+        from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
+
+        try:
+            await sync_v2_topology_to_nodes_nonblocking()
+        except Exception as exc:
+            logger.warning("Pre-provision v2 topology sync failed (%s); continuing.", exc)
+        for hid in hids:
+            VlessSubscriptionService.sync_all_active_to_server_background(hid)
+
+    queue_post_commit_task(session, _sync_topology_then_hubs)
 
 
 async def toggle_node(
@@ -858,40 +864,29 @@ async def toggle_node(
         updated.id,
         new_state=updated.health_state or (ServerHealthState.ONLINE if target_active else ServerHealthState.MANUAL_DISABLED),
     )
-    if target_active:
-        role = get_server_role(updated)
-        if role == "ru_hub":
-            from services.vless_subscription_service import VlessSubscriptionService
-            sid = updated.id
+    role = get_server_role(updated)
+    is_std_exit = role == "exit_node" and (
+        (updated.extra_data or {}).get("in_standard") is not False
+        if isinstance(updated.extra_data, dict)
+        else True
+    )
+    if is_std_exit:
+        await _bump_active_vless_versions_and_queue_resync(session)
+    elif target_active and role == "ru_hub":
+        from services.vless_subscription_service import VlessSubscriptionService
 
-            async def _sync_topology_then_ru(sid: int = sid) -> None:
-                from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
+        sid = updated.id
 
-                try:
-                    await sync_v2_topology_to_nodes_nonblocking()
-                except Exception as exc:
-                    logger.warning("Pre-provision v2 topology sync failed (%s); continuing.", exc)
-                VlessSubscriptionService.sync_all_active_to_server_background(sid)
+        async def _sync_topology_then_ru(sid: int = sid) -> None:
+            from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
 
-            queue_post_commit_task(session, _sync_topology_then_ru)
-        elif role == "exit_node":
-            from services.vless_subscription_service import VlessSubscriptionService
-            ru_hubs = await VlessSubscriptionService.get_configured_vless_servers(session)
-            hub_ids = [hub.id for hub in ru_hubs]
+            try:
+                await sync_v2_topology_to_nodes_nonblocking()
+            except Exception as exc:
+                logger.warning("Pre-provision v2 topology sync failed (%s); continuing.", exc)
+            VlessSubscriptionService.sync_all_active_to_server_background(sid)
 
-            async def _sync_topology_then_hubs(hids: list[int] = hub_ids) -> None:
-                from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
-
-                try:
-                    await sync_v2_topology_to_nodes_nonblocking()
-                except Exception as exc:
-                    logger.warning("Pre-provision v2 topology sync failed (%s); continuing.", exc)
-                for hid in hids:
-                    VlessSubscriptionService.sync_all_active_to_server_background(hid)
-
-            queue_post_commit_task(session, _sync_topology_then_hubs)
-        else:
-            _queue_topology_sync(session)
+        queue_post_commit_task(session, _sync_topology_then_ru)
     else:
         _queue_topology_sync(session)
     await AuditService.log_action(

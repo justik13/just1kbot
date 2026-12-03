@@ -898,40 +898,30 @@ class WhiteInternetService:
 
         c = (code or "").strip().lower()
         lookup = f"{c} {clean_name.lower()}"
-        flag = ""
-        country_keyword_flags = getattr(texts, "WL_COUNTRY_KEYWORD_FLAGS", {})
-        for kw, fl in country_keyword_flags.items():
-            if kw in lookup:
-                flag = fl
-                break
-
-        if not flag:
-            name_to_iso = {
-                "germany": "DE",
-                "sweden": "SE",
-                "estonia": "EE",
-                "finland": "FI",
-                "netherlands": "NL",
-                "poland": "PL",
-                "france": "FR",
-                "united_kingdom": "GB",
-                "britain": "GB",
-                "usa": "US",
-                "russia": "RU",
-                "turkey": "TR",
-                "kazakhstan": "KZ",
-                "austria": "AT",
-                "switzerland": "CH",
-            }
-            iso = c if len(c) == 2 and c.isalpha() else ""
-            if not iso:
-                for name_kw, mapped_iso in name_to_iso.items():
-                    if name_kw in lookup:
-                        iso = mapped_iso
-                        break
-            if c == "uk":
-                iso = "GB"
-            flag = country_code_to_flag(iso)
+        name_to_iso = {
+            "germany": "DE",
+            "sweden": "SE",
+            "estonia": "EE",
+            "finland": "FI",
+            "netherlands": "NL",
+            "poland": "PL",
+            "france": "FR",
+            "united_kingdom": "GB",
+            "britain": "GB",
+            "usa": "US",
+            "russia": "RU",
+            "turkey": "TR",
+            "kazakhstan": "KZ",
+            "austria": "AT",
+            "switzerland": "CH",
+        }
+        iso = "GB" if c == "uk" else (c if len(c) == 2 and c.isalpha() else "")
+        if not iso:
+            for name_kw, mapped_iso in name_to_iso.items():
+                if name_kw in lookup:
+                    iso = mapped_iso
+                    break
+        flag = country_code_to_flag(iso)
 
         if flag and not clean_name.startswith(flag):
             return f"{flag} {clean_name}"
