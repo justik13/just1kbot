@@ -34,6 +34,7 @@ from database.repositories import vless_subscription_repo
 from database.repositories.servers_repo import (
     get_server_load_score,
     get_server_role,
+    has_server_bridge_problem,
     has_server_ingress_problem,
 )
 from services.xray_node_client import XrayNodeClient, is_node_wide_batch_failure
@@ -247,9 +248,13 @@ class VlessSubscriptionService:
         eligible = list(ru_hubs)
         if not eligible:
             return None, [], []
+
+        def _is_hub_healthy(srv: Server) -> bool:
+            return not has_server_ingress_problem(srv) and not has_server_bridge_problem(srv)
+
         healthy_pool = (
-            [s for s in eligible if not has_server_ingress_problem(s) and get_server_load_score(s) < 85.0]
-            or [s for s in eligible if not has_server_ingress_problem(s)]
+            [s for s in eligible if _is_hub_healthy(s) and get_server_load_score(s) < 85.0]
+            or [s for s in eligible if _is_hub_healthy(s)]
             or [s for s in eligible if get_server_load_score(s) < 85.0]
             or eligible
         )

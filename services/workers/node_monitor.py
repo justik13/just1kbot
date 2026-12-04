@@ -544,6 +544,8 @@ async def clear_eu_bridge_block_state_on_ru_hubs(
             continue
         ru_extra = dict(fresh_ru.extra_data or {})
         changed = prune_ru_hub_bridge_state(ru_extra, {target_eu_id})
+        if changed:
+            ru_extra.pop("bridge_problem", None)
 
         if changed:
             await update_server(session, fresh_ru, extra_data=ru_extra)
@@ -677,8 +679,17 @@ async def _evaluate_ru_hub_bridge_health(
                 ru_extra = dict(fresh_ru.extra_data or {})
                 bh_state: dict[str, dict[str, Any]] = dict(ru_extra.get("bridge_health_state") or {})
                 manual_blocked = extract_extra_int_id_set(ru_extra, "manual_blocked_eu_ids")
+                live_online_eu_ids = {
+                    eid
+                    for eid, esrv in eu_hubs_by_id.items()
+                    if eid in all_enabled_eu_ids
+                    and esrv.is_active
+                    and esrv.health_state == ServerHealthState.ONLINE
+                    and get_server_monitor_state(eid, esrv).health_state == ServerHealthState.ONLINE
+                }
+                eff_online_eu_ids = (live_online_eu_ids - manual_blocked) or live_online_eu_ids
                 raw_active_auto = all_enabled_eu_ids - manual_blocked
-                active_auto_eu_ids = raw_active_auto if raw_active_auto else all_enabled_eu_ids
+                active_auto_eu_ids = (raw_active_auto if raw_active_auto else all_enabled_eu_ids) | eff_online_eu_ids
                 prev_blocked = extract_extra_int_id_set(ru_extra, "blocked_eu_ids")
                 new_blocked = {eid for eid in prev_blocked if eid in active_auto_eu_ids}
                 bh_changed = new_blocked != prev_blocked
@@ -691,15 +702,7 @@ async def _evaluate_ru_hub_bridge_health(
                         bh_changed = True
 
                 def _count_remaining_online_eus() -> int:
-                    live_online = {
-                        eid
-                        for eid, esrv in eu_hubs_by_id.items()
-                        if eid in active_auto_eu_ids
-                        and esrv.is_active
-                        and esrv.health_state == ServerHealthState.ONLINE
-                        and get_server_monitor_state(eid, esrv).health_state == ServerHealthState.ONLINE
-                    }
-                    return len(live_online - new_blocked)
+                    return len(eff_online_eu_ids - new_blocked)
 
                 def _maybe_queue_reminder(entry: dict[str, Any], eu_key: str, eu_srv: Server, eu_ip: str, err_detail: str) -> None:
                     last_rem = entry.get("last_reminder_at")
@@ -853,7 +856,11 @@ async def _evaluate_ru_hub_bridge_health(
 
                     bh_state[eu_key] = entry
 
-                if bh_changed and fresh_ru:
+                all_bridges_down = bool(eff_online_eu_ids) and eff_online_eu_ids.issubset(new_blocked)
+                prev_bridge_problem = bool(ru_extra.get("bridge_problem", False))
+                bridge_problem_changed = all_bridges_down != prev_bridge_problem
+
+                if (bh_changed or bridge_problem_changed) and fresh_ru:
                     sorted_blocked = sorted(new_blocked)
 
                     def _effective_bridge_partition(blocked: set[int]) -> tuple[tuple[int, ...], tuple[int, ...]]:
@@ -862,13 +869,17 @@ async def _evaluate_ru_hub_bridge_health(
                             return tuple(avail), tuple(sorted(active_auto_eu_ids & blocked))
                         return tuple(sorted(active_auto_eu_ids)), ()
 
-                    if _effective_bridge_partition(new_blocked) != _effective_bridge_partition(prev_blocked):
+                    if bh_changed and _effective_bridge_partition(new_blocked) != _effective_bridge_partition(prev_blocked):
                         topology_dirty = True
                     ru_extra["bridge_health_state"] = bh_state
                     if sorted_blocked:
                         ru_extra["blocked_eu_ids"] = sorted_blocked
                     else:
                         ru_extra.pop("blocked_eu_ids", None)
+                    if all_bridges_down:
+                        ru_extra["bridge_problem"] = True
+                    else:
+                        ru_extra.pop("bridge_problem", None)
                     await update_server(session, fresh_ru, extra_data=ru_extra)
                     server.extra_data = ru_extra
 

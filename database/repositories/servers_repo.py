@@ -354,9 +354,19 @@ def has_server_cdn_problem(server: Server) -> bool:
     return bool(extra.get("cdn_problem") or extra.get("cdn_problem_started_at"))
 
 
+def has_server_bridge_problem(server: Server) -> bool:
+    """Return True when node_monitor recorded zero reachable EU bridges on a ru_hub."""
+    extra = getattr(server, "extra_data", None)
+    return isinstance(extra, dict) and bool(extra.get("bridge_problem"))
+
+
 def server_priority_sort_key(server: Server) -> tuple[bool, float, int]:
-    """Sort key for servers: healthy ingress/CDN first, lower load score, server.id tie-breaker."""
-    has_probe_issue = has_server_ingress_problem(server) or has_server_cdn_problem(server)
+    """Sort key for servers: healthy ingress/CDN/bridges first, lower load score, server.id tie-breaker."""
+    has_probe_issue = (
+        has_server_ingress_problem(server)
+        or has_server_cdn_problem(server)
+        or has_server_bridge_problem(server)
+    )
     return (has_probe_issue, get_server_load_score(server), int(server.id or 0))
 
 
