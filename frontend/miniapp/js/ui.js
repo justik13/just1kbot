@@ -1009,34 +1009,6 @@ export function renderPagination({
     }
 }
 
-export function animateViewSwap(el, { duration = 160 } = {}) {
-    if (!el || typeof el.animate !== "function") return;
-    try {
-        el.getAnimations?.().forEach((anim) => anim.cancel());
-        // Avoid animating `transform` on persistent view containers (#appRoot),
-        // which breaks fixed descendants and can desync hit-testing in WebView2.
-        el.style.transform = "";
-        const reduced =
-            window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        if (reduced) {
-            el.animate([{ opacity: 0.72 }, { opacity: 1 }], {
-                duration: 120,
-                easing: "ease-out",
-            });
-            return;
-        }
-        el.animate(
-            [{ opacity: 0 }, { opacity: 1 }],
-            {
-                duration,
-                easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-            }
-        );
-    } catch {
-        // Safe fallback if WAAPI is unavailable
-    }
-}
-
 export function wireTwoTapReset(btn, idleText, onConfirmed) {
     if (!btn) return;
     let armedTimer = null;

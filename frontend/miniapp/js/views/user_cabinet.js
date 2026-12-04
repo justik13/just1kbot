@@ -1,6 +1,5 @@
 import { api } from "../api.js?v=2.8.0";
 import {
-    animateViewSwap,
     copyText,
     escapeHtml,
     formatBytesGb,
@@ -229,9 +228,6 @@ export async function loadAndRenderUserCabinet(root, options = {}) {
         });
     } else {
         root.innerHTML = `<section class="card card-center"><div class="muted">Загрузка кабинета...</div></section>`;
-        if (options.animate) {
-            animateViewSwap(root, { direction: options.direction || "neutral" });
-        }
     }
 
     try {
@@ -436,10 +432,6 @@ function _render(root, { preserveScroll = true, loadOptions = _state.loadOptions
         };
         _setCabinetBackButton(goBackProfile);
         _renderProfileTab(body, d, reload, goBackProfile);
-    }
-
-    if (animate) {
-        animateViewSwap(isFreshShell ? root : body, { direction });
     }
 
     if (prevAddDeviceOpen) {

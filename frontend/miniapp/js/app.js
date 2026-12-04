@@ -1,5 +1,5 @@
 import { api, setOnInitDataExpired } from "./api.js?v=2.8.0";
-import { animateViewSwap, closeAllModals, escapeHtml, setPageBackButton, showToast } from "./ui.js?v=2.8.0";
+import { closeAllModals, escapeHtml, setPageBackButton, showToast } from "./ui.js?v=2.8.0";
 import { clearBroadcastPollTimer, renderAdminBroadcastsView } from "./views/admin_broadcasts.js?v=2.8.0";
 import { renderAdminFinancesView } from "./views/admin_finances.js?v=2.8.0";
 import { renderAdminOverviewView } from "./views/admin_overview.js?v=2.8.0";
@@ -267,9 +267,18 @@ function _syncModeSwitch() {
     });
 }
 
+function _remountAppRoot(root) {
+    if (!root || !root.parentNode) return root;
+    const next = document.createElement("main");
+    next.id = "appRoot";
+    next.className = "app-main";
+    root.replaceWith(next);
+    return next;
+}
+
 async function _renderAdminView(options = {}) {
-    const { animate = false, direction = "neutral", cabinetTab = null } = options;
-    const root = document.getElementById("appRoot");
+    const { cabinetTab = null } = options;
+    let root = document.getElementById("appRoot");
     if (!root) return;
     const seq = ++_tabSwitchSeq;
     _syncModeSwitch();
@@ -279,11 +288,10 @@ async function _renderAdminView(options = {}) {
         appState.selectedNodeId = null;
         appState.selectedUserId = null;
         _updateTelegramBackButton(null);
+        root = _remountAppRoot(root);
         await loadAndRenderUserCabinet(root, {
             isActive: () => seq === _tabSwitchSeq && appState.mode === "cabinet",
             tab: cabinetTab,
-            animate,
-            direction,
         });
         return;
     }
@@ -296,9 +304,9 @@ async function _renderAdminView(options = {}) {
     let nodesFetchError = null;
 
     if (appState.adminTab === "nodes" && appState.selectedNodeId != null) {
+        root = _remountAppRoot(root);
         if (!appState.nodesLoaded) {
             root.innerHTML = `<section class="card card-center"><div class="muted">Загрузка ноды...</div></section>`;
-            if (animate) animateViewSwap(root, { direction });
             nodesFetchedThisRender = true;
             try {
                 const res = await api.listNodes();
@@ -345,13 +353,13 @@ async function _renderAdminView(options = {}) {
             _updateTelegramBackButton(onBack);
             renderNodeDetailView(root, node, onBack, _reloadNodesAndRender, appState.nodes || [], appState.onOpenSubscription);
             window.scrollTo(0, 0);
-            if (animate) animateViewSwap(root, { direction });
             return;
         }
         appState.selectedNodeId = null;
     }
 
     if (appState.adminTab === "users" && appState.selectedUserId != null) {
+        root = _remountAppRoot(root);
         const usersList = (appState.usersData && appState.usersData.users) || [];
         const userSummary = usersList.find((u) => u.id === appState.selectedUserId) || {
             id: appState.selectedUserId,
@@ -390,7 +398,6 @@ async function _renderAdminView(options = {}) {
         const detailPromise = renderUserDetailView(root, userSummary, onBack, onReloadUser, appState, {
             isActive: () => seq === _tabSwitchSeq && appState.mode === "admin",
         });
-        if (animate) animateViewSwap(root, { direction });
         await detailPromise;
         return;
     }
@@ -403,6 +410,7 @@ async function _renderAdminView(options = {}) {
     const isFreshShell = !tabsBar || !pageTitleEl || !body;
 
     if (isFreshShell) {
+        root = _remountAppRoot(root);
         const tabsHtml = _ADMIN_TABS
             .map((t) => `<button type="button" class="tab-btn" data-atab="${t.id}">${t.label}</button>`)
             .join("");
@@ -458,10 +466,6 @@ async function _renderAdminView(options = {}) {
             block: "nearest",
             behavior: isFreshShell || reduced ? "auto" : "smooth",
         });
-    }
-
-    if (animate) {
-        animateViewSwap(isFreshShell ? root : body, { direction });
     }
 
     const renderLoadingCard = (label = "Загрузка...") => {
