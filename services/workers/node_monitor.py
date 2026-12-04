@@ -695,14 +695,19 @@ async def _evaluate_ru_hub_bridge_health(
             else:
                 ru_extra = dict(fresh_ru.extra_data or {})
                 bh_state: dict[str, dict[str, Any]] = dict(ru_extra.get("bridge_health_state") or {})
+                manual_blocked = {
+                    int(x) for x in (ru_extra.get("manual_blocked_eu_ids") or []) if str(x).isdigit()
+                }
+                raw_active_auto = all_enabled_eu_ids - manual_blocked
+                active_auto_eu_ids = raw_active_auto if raw_active_auto else all_enabled_eu_ids
                 prev_blocked = {int(x) for x in (ru_extra.get("blocked_eu_ids") or []) if str(x).isdigit()}
-                new_blocked = {eid for eid in prev_blocked if eid in all_enabled_eu_ids}
+                new_blocked = {eid for eid in prev_blocked if eid in active_auto_eu_ids}
                 bh_changed = new_blocked != prev_blocked
                 now_wall = time.time()
 
-                # Prune state entries only for deleted/admin-disabled eu_hubs (not transient WAITING_CONFIRMATION)
+                # Prune state entries only for deleted/disabled/manually-excluded eu_hubs (not transient WAITING_CONFIRMATION)
                 for stale_k in list(bh_state.keys()):
-                    if not stale_k.isdigit() or int(stale_k) not in all_enabled_eu_ids:
+                    if not stale_k.isdigit() or int(stale_k) not in active_auto_eu_ids:
                         bh_state.pop(stale_k, None)
                         bh_changed = True
 
@@ -710,7 +715,7 @@ async def _evaluate_ru_hub_bridge_health(
                     live_online = {
                         eid
                         for eid, esrv in eu_hubs_by_id.items()
-                        if eid in all_enabled_eu_ids
+                        if eid in active_auto_eu_ids
                         and esrv.is_active
                         and esrv.health_state == ServerHealthState.ONLINE
                         and get_server_monitor_state(eid, esrv).health_state == ServerHealthState.ONLINE
@@ -738,7 +743,7 @@ async def _evaluate_ru_hub_bridge_health(
                             eu_srv = eu_hubs_by_domain.get(probe_sni)
                     if (
                         not eu_srv
-                        or eu_srv.id not in all_enabled_eu_ids
+                        or eu_srv.id not in active_auto_eu_ids
                         or not eu_srv.is_active
                         or eu_srv.health_state != ServerHealthState.ONLINE
                         or get_server_monitor_state(eu_srv.id, eu_srv).health_state != ServerHealthState.ONLINE
@@ -873,10 +878,10 @@ async def _evaluate_ru_hub_bridge_health(
                     sorted_blocked = sorted(new_blocked)
 
                     def _effective_bridge_partition(blocked: set[int]) -> tuple[tuple[int, ...], tuple[int, ...]]:
-                        avail = sorted(all_enabled_eu_ids - blocked)
+                        avail = sorted(active_auto_eu_ids - blocked)
                         if avail:
-                            return tuple(avail), tuple(sorted(all_enabled_eu_ids & blocked))
-                        return tuple(sorted(all_enabled_eu_ids)), ()
+                            return tuple(avail), tuple(sorted(active_auto_eu_ids & blocked))
+                        return tuple(sorted(active_auto_eu_ids)), ()
 
                     if _effective_bridge_partition(new_blocked) != _effective_bridge_partition(prev_blocked):
                         topology_dirty = True

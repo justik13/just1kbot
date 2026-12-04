@@ -183,6 +183,22 @@ class UpdateNodePayload(BaseModel):
     fragment_length: str | None = Field(default=None, max_length=32)
     fragment_interval: str | None = Field(default=None, max_length=32)
     wi_fp: str | None = Field(default=None, max_length=32)
+    manual_blocked_eu_ids: list[int] | None = Field(default=None, max_length=128)
+
+    @field_validator("manual_blocked_eu_ids")
+    @classmethod
+    def check_manual_blocked_eu_ids(cls, value: list[int] | None) -> list[int] | None:
+        if value is None:
+            return None
+        cleaned: list[int] = []
+        seen: set[int] = set()
+        for item in value:
+            if isinstance(item, bool) or not isinstance(item, int) or item <= 0:
+                raise ValueError("manual_blocked_eu_ids должен содержать только положительные ID серверов")
+            if item not in seen:
+                seen.add(item)
+                cleaned.append(item)
+        return sorted(cleaned)
 
     @field_validator("std_fp", "wi_fp")
     @classmethod
