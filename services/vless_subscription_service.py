@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Iterable, Sequence
 from typing import Any
 import urllib.parse
 import uuid
@@ -42,6 +43,8 @@ from utils.security import normalize_public_domain
 logger = logging.getLogger(__name__)
 
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
+MAX_BOOTSTRAP_FENCED_HEAL = 20
+BOOTSTRAP_FENCED_HEAL_CONCURRENCY = 5
 
 
 async def cancel_vless_background_tasks() -> None:
@@ -733,22 +736,29 @@ class VlessSubscriptionService:
         return task
 
     @staticmethod
+    async def _query_active_servers(
+        session: AsyncSession,
+        *,
+        online_only: bool = False,
+    ) -> list[Server]:
+        """Fetch active servers ordered by id, optionally restricting to ONLINE health state."""
+        clauses = [
+            Server.is_active.is_(True),
+            Server.lifecycle_status == ServerLifecycleStatus.ACTIVE,
+        ]
+        if online_only:
+            clauses.append(Server.health_state == ServerHealthState.ONLINE)
+        stmt = select(Server).where(*clauses).order_by(Server.id.asc())
+        return list((await session.execute(stmt)).scalars().all())
+
+    @staticmethod
     async def get_eligible_vless_servers(
         session: AsyncSession,
     ) -> list[Server]:
         """Fetch all online servers capable of serving VLESS TLS."""
         from database.repositories.servers_repo import is_vless_capable_server
 
-        stmt = (
-            select(Server)
-            .where(
-                Server.is_active.is_(True),
-                Server.health_state == ServerHealthState.ONLINE,
-                Server.lifecycle_status == ServerLifecycleStatus.ACTIVE,
-            )
-            .order_by(Server.id.asc())
-        )
-        servers = (await session.execute(stmt)).scalars().all()
+        servers = await VlessSubscriptionService._query_active_servers(session, online_only=True)
         return [srv for srv in servers if is_vless_capable_server(srv)]
 
     @staticmethod
@@ -756,16 +766,15 @@ class VlessSubscriptionService:
         session: AsyncSession,
     ) -> list[Server]:
         """Fetch all online active exit_node servers."""
-        stmt = (
-            select(Server)
-            .where(
-                Server.is_active.is_(True),
-                Server.health_state == ServerHealthState.ONLINE,
-                Server.lifecycle_status == ServerLifecycleStatus.ACTIVE,
-            )
-            .order_by(Server.id.asc())
-        )
-        servers = (await session.execute(stmt)).scalars().all()
+        servers = await VlessSubscriptionService._query_active_servers(session, online_only=True)
+        return [srv for srv in servers if get_server_role(srv) == "exit_node"]
+
+    @staticmethod
+    async def get_configured_exit_nodes(
+        session: AsyncSession,
+    ) -> list[Server]:
+        """Fetch all configured active exit_node servers regardless of transient health state."""
+        servers = await VlessSubscriptionService._query_active_servers(session, online_only=False)
         return [srv for srv in servers if get_server_role(srv) == "exit_node"]
 
     @staticmethod
@@ -787,15 +796,7 @@ class VlessSubscriptionService:
         """
         from database.repositories.servers_repo import is_vless_sync_target_server
 
-        stmt = (
-            select(Server)
-            .where(
-                Server.is_active.is_(True),
-                Server.lifecycle_status == ServerLifecycleStatus.ACTIVE,
-            )
-            .order_by(Server.id.asc())
-        )
-        servers = (await session.execute(stmt)).scalars().all()
+        servers = await VlessSubscriptionService._query_active_servers(session, online_only=False)
         return [srv for srv in servers if is_vless_sync_target_server(srv)]
 
     @staticmethod
@@ -852,14 +853,14 @@ class VlessSubscriptionService:
         user_id: int | None = None,
         sub_id: int | None = None,
         email: str | None = None,
-    ) -> tuple[dict[int, bool], bool]:
+    ) -> tuple[dict[int, bool], int | None]:
         if not targets:
-            return {}, False
+            return {}, None
 
         async def _sync_one(
             srv_id: int, api_url: str, api_key: str
-        ) -> tuple[int, bool, bool]:
-            needs_bump = False
+        ) -> tuple[int, bool, int | None]:
+            min_bump_version: int | None = None
             try:
                 async with XrayNodeClient(timeout=5.0) as client:
                     resp = await client.sync_client(
@@ -878,21 +879,28 @@ class VlessSubscriptionService:
                     has_vless = any("vless" in ib for ib in verified)
                     if resp.result == "applied":
                         ok = has_vless and bool(resp.all_inbounds_verified)
-                        return srv_id, ok, False
+                        return srv_id, ok, None
                     elif resp.result == "already_newer":
                         expected_state = "active" if desired_active else "disabled"
                         actual_state = (resp.raw_data or {}).get("state")
                         match = (actual_state == expected_state)
                         if not match:
-                            needs_bump = True
+                            raw_node_ver = (resp.raw_data or {}).get("version")
+                            base_ver = version if isinstance(version, int) and version > 0 else 1
+                            node_ver = (
+                                raw_node_ver
+                                if isinstance(raw_node_ver, int) and not isinstance(raw_node_ver, bool)
+                                else 0
+                            )
+                            min_bump_version = max(node_ver + 1, base_ver + 1)
                         ok = (
                             has_vless
                             and match
                             and bool(resp.all_inbounds_verified)
                         )
-                        return srv_id, ok, needs_bump
+                        return srv_id, ok, min_bump_version
                     else:
-                        return srv_id, False, False
+                        return srv_id, False, None
             except Exception as exc:
                 logger.warning(
                     "Failed to sync VLESS user %s (sub %s) to server %s: %s",
@@ -901,7 +909,7 @@ class VlessSubscriptionService:
                     srv_id,
                     exc,
                 )
-                return srv_id, False, False
+                return srv_id, False, None
 
         tasks = [
             _sync_one(t[0], t[1], t[2])
@@ -910,13 +918,13 @@ class VlessSubscriptionService:
         res_list = await asyncio.gather(*tasks)
 
         results: dict[int, bool] = {}
-        needs_version_bump = False
-        for srv_id, ok, bump in res_list:
+        max_bump_version: int | None = None
+        for srv_id, ok, bump_ver in res_list:
             results[srv_id] = ok
-            if bump:
-                needs_version_bump = True
+            if bump_ver is not None:
+                max_bump_version = bump_ver if max_bump_version is None else max(max_bump_version, bump_ver)
 
-        return results, needs_version_bump
+        return results, max_bump_version
 
     @staticmethod
     async def _execute_deprovision_on_nodes(
@@ -980,6 +988,51 @@ class VlessSubscriptionService:
         return dict(res_list)
 
     @staticmethod
+    def _resolve_std_device_limit(sub: Any, user: Any = None) -> int:
+        """Return canonical Standard device limit for a subscription."""
+        raw = getattr(sub, "device_limit", None) or getattr(user, "max_devices", None) or 2
+        return max(1, int(raw))
+
+    @staticmethod
+    def _expand_std_client_items(
+        device_uuids: Iterable[str],
+        loc_codes: Sequence[str],
+    ) -> list[tuple[str, str]]:
+        """Expand base device UUIDs into canonical Standard (uuid, email) pairs across loc_codes."""
+        items: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for raw_uuid in device_uuids:
+            cl_uuid = str(raw_uuid or "").strip()
+            if not cl_uuid:
+                continue
+            cl_norm = cl_uuid.lower()
+            if cl_norm in seen:
+                continue
+            seen.add(cl_norm)
+            items.append((cl_uuid, f"{cl_uuid}:std"))
+            try:
+                base_u = uuid.UUID(cl_uuid)
+            except Exception:
+                continue
+            for lc in loc_codes:
+                loc_u = str(uuid.uuid5(base_u, lc))
+                loc_norm = loc_u.lower()
+                if loc_norm not in seen:
+                    seen.add(loc_norm)
+                    items.append((loc_u, f"{cl_uuid}:{lc}:std"))
+        return items
+
+    @staticmethod
+    def _is_active_standard_exit(server: Server) -> bool:
+        """Return True if exit_node is active in Standard topology regardless of transient health state."""
+        ex_extra = server.extra_data if isinstance(server.extra_data, dict) else {}
+        return (
+            bool(getattr(server, "is_active", True))
+            and getattr(server, "lifecycle_status", None) in (None, ServerLifecycleStatus.ACTIVE)
+            and ex_extra.get("in_standard") is not False
+        )
+
+    @staticmethod
     def _split_std_exit_location_codes(
         exit_nodes: list[Server],
         all_rev_exit_nodes: list[Server] | None = None,
@@ -997,9 +1050,9 @@ class VlessSubscriptionService:
         active_set = set(active_loc_codes)
         revoked_loc_codes: list[str] = []
         for ex in (all_rev_exit_nodes or ()):
-            ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
-            if ex_extra.get("in_standard") is not False and bool(getattr(ex, "is_active", True)):
+            if VlessSubscriptionService._is_active_standard_exit(ex):
                 continue
+            ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
             lc = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
             if lc and lc not in active_set and lc not in revoked_loc_codes:
                 revoked_loc_codes.append(lc)
@@ -1058,12 +1111,7 @@ class VlessSubscriptionService:
                 return None
 
             sub_version = getattr(sub, "version", 1) or 1
-            std_limit = (
-                await SubscriptionService.get_effective_device_limit(read_session, user)
-                if user is not None
-                else max(1, int(getattr(sub, "device_limit", 2) or 2))
-            )
-            std_limit = max(1, int(std_limit or 2))
+            std_limit = VlessSubscriptionService._resolve_std_device_limit(sub, user)
             dev_rows = (
                 await read_session.execute(
                     select(UserDevice.device_uuid, UserDevice.std_priority)
@@ -1099,7 +1147,7 @@ class VlessSubscriptionService:
 
             all_rev_exit_nodes = await VlessSubscriptionService.get_all_exit_nodes_for_revocation(read_session)
             if desired_active:
-                exit_nodes = await VlessSubscriptionService.get_eligible_exit_nodes(read_session)
+                exit_nodes = await VlessSubscriptionService.get_configured_exit_nodes(read_session)
                 loc_codes, disabled_std_locs = VlessSubscriptionService._split_std_exit_location_codes(
                     exit_nodes, all_rev_exit_nodes
                 )
@@ -1113,22 +1161,20 @@ class VlessSubscriptionService:
                         loc_codes.append(lc)
                 disabled_std_locs = []
 
-            sync_items: list[tuple[str, str]] = []
+            sync_items = VlessSubscriptionService._expand_std_client_items(dev_uuids, loc_codes)
             excess_expanded_uuids: list[str] = []
             seen_revoked_uuids: set[str] = set()
-            for cl_uuid in all_sync_uuids:
-                sync_items.append((cl_uuid, f"{cl_uuid}:std"))
-                try:
-                    base_u = uuid.UUID(cl_uuid)
-                    for lc in loc_codes:
-                        sync_items.append((str(uuid.uuid5(base_u, lc)), f"{cl_uuid}:{lc}:std"))
-                    for dlc in disabled_std_locs:
-                        rev_u = str(uuid.uuid5(base_u, dlc))
-                        if rev_u not in seen_revoked_uuids:
-                            seen_revoked_uuids.add(rev_u)
-                            excess_expanded_uuids.append(rev_u)
-                except Exception:
-                    pass
+            if disabled_std_locs:
+                for cl_uuid in all_sync_uuids:
+                    try:
+                        base_u = uuid.UUID(cl_uuid)
+                        for dlc in disabled_std_locs:
+                            rev_u = str(uuid.uuid5(base_u, dlc))
+                            if rev_u not in seen_revoked_uuids:
+                                seen_revoked_uuids.add(rev_u)
+                                excess_expanded_uuids.append(rev_u)
+                    except Exception:
+                        pass
 
             if excess_uuids:
                 for ex_u in excess_uuids:
@@ -1170,10 +1216,10 @@ class VlessSubscriptionService:
             excess_expanded_uuids,
         ) = plan
 
-        async def _run_sync_pass(pass_version: int) -> tuple[dict[int, bool], bool, bool]:
+        async def _run_sync_pass(pass_version: int) -> tuple[dict[int, bool], bool, int | None]:
             pass_results: dict[int, bool] = {t[0]: True for t in targets}
             pass_ok = True
-            pass_bump = False
+            pass_bump_min_ver: int | None = None
             fallback_items_by_srv: dict[int, list[tuple[str, str]]] = {}
 
             if sync_items:
@@ -1227,7 +1273,7 @@ class VlessSubscriptionService:
                 if not srv_items:
                     continue
                 for target_uuid, target_email in srv_items:
-                    res_item, bump_item = await VlessSubscriptionService._execute_sync_to_nodes_with_status(
+                    res_item, bump_min_ver = await VlessSubscriptionService._execute_sync_to_nodes_with_status(
                         [t],
                         target_uuid,
                         desired_active,
@@ -1241,18 +1287,26 @@ class VlessSubscriptionService:
                             pass_results[r_srv_id] = False
                     if not all(res_item.values()) or not res_item:
                         pass_ok = False
-                    if bump_item:
-                        pass_bump = True
+                    if bump_min_ver is not None:
+                        pass_bump_min_ver = (
+                            bump_min_ver
+                            if pass_bump_min_ver is None
+                            else max(pass_bump_min_ver, bump_min_ver)
+                        )
 
-            return pass_results, pass_ok, pass_bump
+            return pass_results, pass_ok, pass_bump_min_ver
 
-        results, all_items_ok, needs_version_bump = await _run_sync_pass(sub_version)
+        results, all_items_ok, needs_bump_min_ver = await _run_sync_pass(sub_version)
 
-        # If node reported version conflict, bump version before retrying across targets.
+        # If node reported version conflict, bump version past the node's stored version before retrying.
         state_superseded = False
-        if needs_version_bump:
+        if needs_bump_min_ver is not None:
             async def _bump_version(tx_session: AsyncSession) -> tuple[int, bool]:
-                locked_sub = await vless_subscription_repo.bump_subscription_version(tx_session, sub_id)
+                locked_sub = await vless_subscription_repo.bump_subscription_version(
+                    tx_session,
+                    sub_id,
+                    min_version=needs_bump_min_ver,
+                )
                 if locked_sub is None:
                     return sub_version, True
                 if (
@@ -1260,7 +1314,7 @@ class VlessSubscriptionService:
                     or bool(getattr(locked_sub, "is_active", False)) != expected_is_active
                 ):
                     return sub_version, True
-                return int(locked_sub.version or (sub_version + 1)), False
+                return int(locked_sub.version or max(sub_version + 1, needs_bump_min_ver)), False
 
             if session is None:
                 async with session_scope() as bump_session:
@@ -1406,7 +1460,7 @@ class VlessSubscriptionService:
                     for u_id, d_uuid in dev_rows:
                         user_devices_map.setdefault(u_id, []).append(str(d_uuid))
 
-                exit_nodes = await cls.get_eligible_exit_nodes(session)
+                exit_nodes = await cls.get_configured_exit_nodes(session)
                 all_rev_exit_nodes = await cls.get_all_exit_nodes_for_revocation(session)
             loc_codes, disabled_std_locs = cls._split_std_exit_location_codes(
                 exit_nodes, all_rev_exit_nodes
@@ -1423,33 +1477,25 @@ class VlessSubscriptionService:
                     continue
                 total_eligible += 1
                 sub_ver = getattr(sub, "version", 1) or 1
-                std_limit = max(
-                    1,
-                    int(
-                        getattr(sub, "device_limit", None)
-                        or getattr(user, "max_devices", None)
-                        or 2
-                    ),
-                )
-                devices = user_devices_map.get(user.id, [])
-                all_sub_uuids = set(devices[:std_limit])
+                std_limit = cls._resolve_std_device_limit(sub, user)
+                selected_devices = user_devices_map.get(user.id, [])[:std_limit]
+                items = cls._expand_std_client_items(selected_devices, loc_codes)
                 expected_for_sub: set[str] = set()
-                for cl_uuid in all_sub_uuids:
-                    sub_tasks.append((cl_uuid, f"{cl_uuid}:std", sub_ver, user.id, sub.id))
-                    expected_for_sub.add(cl_uuid)
-                    try:
-                        base_u = uuid.UUID(cl_uuid)
-                        for lc in loc_codes:
-                            loc_u = str(uuid.uuid5(base_u, lc))
-                            sub_tasks.append((loc_u, f"{cl_uuid}:{lc}:std", sub_ver, user.id, sub.id))
-                            expected_for_sub.add(loc_u)
-                        for dlc in disabled_std_locs:
-                            revoke_tasks.append((str(uuid.uuid5(base_u, dlc)), sub_ver))
-                    except Exception:
-                        pass
+                for target_uuid, target_email in items:
+                    sub_tasks.append((target_uuid, target_email, sub_ver, user.id, sub.id))
+                    expected_for_sub.add(target_uuid)
+                if disabled_std_locs:
+                    for cl_uuid in set(selected_devices):
+                        try:
+                            base_u = uuid.UUID(cl_uuid)
+                            for dlc in disabled_std_locs:
+                                revoke_tasks.append((str(uuid.uuid5(base_u, dlc)), sub_ver))
+                        except Exception:
+                            pass
                 sub_devices[sub.id] = expected_for_sub
 
             succeeded_by_sub: dict[int, set[str]] = {}
+            fenced_subs: dict[int, int] = {}
             if sub_tasks:
                 from services.xray_node_client import get_xray_node_client
 
@@ -1473,13 +1519,17 @@ class VlessSubscriptionService:
                     and not batch_succeeded
                     and is_node_wide_batch_failure(batch_failed)
                 )
-                if batch_supported and batch_succeeded:
-                    for target_uuid, _target_email, _s_ver, _u_id, s_id in sub_tasks:
+                if batch_supported and not node_wide_failure:
+                    for target_uuid, _target_email, _s_ver, u_id, s_id in sub_tasks:
                         norm_uuid = str(target_uuid).lower()
                         if norm_uuid in batch_succeeded and norm_uuid not in batch_failed:
                             succeeded_by_sub.setdefault(s_id, set()).add(target_uuid)
                         else:
-                            has_failures = True
+                            err_msg = str(batch_failed.get(norm_uuid, ""))
+                            if err_msg.startswith("already_newer"):
+                                fenced_subs[s_id] = u_id
+                            else:
+                                has_failures = True
                 elif node_wide_failure:
                     has_failures = True
                     sample_err = next(iter(batch_failed.values()))
@@ -1493,13 +1543,13 @@ class VlessSubscriptionService:
 
                     async def _sync_single(
                         target_uuid: str, target_email: str, s_ver: int, u_id: int, s_id: int
-                    ) -> tuple[int, str, bool]:
+                    ) -> tuple[int, int, str, bool, bool]:
                         async with sem:
                             try:
-                                res_map, _ = await cls._execute_sync_to_nodes_with_status(
+                                res_map, bump_min_ver = await cls._execute_sync_to_nodes_with_status(
                                     target, target_uuid, True, version=s_ver, user_id=u_id, sub_id=s_id, email=target_email
                                 )
-                                return s_id, target_uuid, (res_map.get(srv_id) is True)
+                                return s_id, u_id, target_uuid, (res_map.get(srv_id) is True), (bump_min_ver is not None)
                             except Exception as e:
                                 logger.warning(
                                     "Failed to provision target_uuid=%s for user_id=%s on server %s: %s",
@@ -1508,16 +1558,57 @@ class VlessSubscriptionService:
                                     srv_id,
                                     e,
                                 )
-                                return s_id, target_uuid, False
+                                return s_id, u_id, target_uuid, False, False
 
                     results = await asyncio.gather(*[_sync_single(*t) for t in sub_tasks], return_exceptions=True)
                     for res in results:
                         if isinstance(res, Exception):
                             has_failures = True
                             continue
-                        s_id, target_uuid, ok = res
+                        s_id, u_id, target_uuid, ok, needs_bump = res
                         if ok:
                             succeeded_by_sub.setdefault(s_id, set()).add(target_uuid)
+                        elif needs_bump:
+                            fenced_subs[s_id] = u_id
+                        else:
+                            has_failures = True
+
+                # Self-heal active subscriptions that hit version fencing (`already_newer` state mismatch)
+                # in bounded parallel batches via sync_user_to_nodes (re-verifies DB truth & bumps version).
+                if fenced_subs:
+                    fenced_items = list(fenced_subs.items())
+                    if len(fenced_items) > MAX_BOOTSTRAP_FENCED_HEAL:
+                        has_failures = True
+                        fenced_batch = fenced_items[:MAX_BOOTSTRAP_FENCED_HEAL]
+                    else:
+                        fenced_batch = fenced_items
+                    logger.info(
+                        "Self-healing %d/%d version-fenced VLESS subscriptions during bootstrap on server %s",
+                        len(fenced_batch),
+                        len(fenced_items),
+                        srv_id,
+                    )
+                    heal_sem = asyncio.Semaphore(BOOTSTRAP_FENCED_HEAL_CONCURRENCY)
+
+                    async def _heal_one(fenced_sub_id: int, fenced_user_id: int) -> tuple[int, bool]:
+                        async with heal_sem:
+                            try:
+                                heal_res = await cls.sync_user_to_nodes(None, fenced_user_id)
+                                return fenced_sub_id, (heal_res.get(srv_id) is True)
+                            except Exception as heal_exc:
+                                logger.warning(
+                                    "Failed self-healing version-fenced VLESS sub %s (user_id=%s) on server %s: %s",
+                                    fenced_sub_id,
+                                    fenced_user_id,
+                                    srv_id,
+                                    heal_exc,
+                                )
+                                return fenced_sub_id, False
+
+                    heal_results = await asyncio.gather(*(_heal_one(sid, uid) for sid, uid in fenced_batch))
+                    for fenced_sub_id, healed_ok in heal_results:
+                        if healed_ok:
+                            succeeded_by_sub[fenced_sub_id] = set(sub_devices.get(fenced_sub_id, set()))
                         else:
                             has_failures = True
 

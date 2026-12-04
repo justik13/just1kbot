@@ -215,11 +215,16 @@ async def get_subscriptions_with_pending_revocations(
 async def bump_subscription_version(
     session: AsyncSession,
     subscription_id: int,
+    *,
+    min_version: int | None = None,
 ) -> VlessSubscription | None:
-    """Atomically bump subscription version under row lock."""
+    """Atomically bump subscription version under row lock (optionally to at least min_version)."""
     sub = await lock_subscription_with_user(session, subscription_id)
     if sub:
-        sub.version = (sub.version or 1) + 1
+        next_version = (sub.version or 1) + 1
+        if min_version is not None and min_version > next_version:
+            next_version = int(min_version)
+        sub.version = next_version
         await session.flush()
     return sub
 

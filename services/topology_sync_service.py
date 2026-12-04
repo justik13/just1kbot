@@ -217,10 +217,9 @@ def _deterministic_route_uuid(eu_hub_id: int, exit_node_id: int, eu_bridge_uuid:
     ).lower()
 
 
-def _is_node_eligible(srv: Server) -> bool:
+def _is_node_configured(srv: Server) -> bool:
+    """Return True if server is an active v2 topology member regardless of transient health_state."""
     if not bool(srv.is_active):
-        return False
-    if srv.health_state not in (ServerHealthState.ONLINE, ServerHealthState.WAITING_CONFIRMATION):
         return False
     if not is_v2_node_server(srv):
         return False
@@ -233,6 +232,25 @@ def _is_node_eligible(srv: Server) -> bool:
     return getattr(srv, "lifecycle_status", None) in allowed_lifecycle
 
 
+def _is_node_eligible(srv: Server) -> bool:
+    if not _is_node_configured(srv):
+        return False
+    return srv.health_state in (ServerHealthState.ONLINE, ServerHealthState.WAITING_CONFIRMATION)
+
+
+def _select_healthy_or_configured(nodes: list[Server], label: str) -> list[Server]:
+    """Return healthy nodes, falling back to all configured nodes if the entire tier is transiently unhealthy."""
+    healthy = [s for s in nodes if _is_node_eligible(s)]
+    if healthy or not nodes:
+        return healthy
+    logger.warning(
+        "All %d configured %ss are transiently unhealthy; preserving configured tier in topology links.",
+        len(nodes),
+        label,
+    )
+    return nodes
+
+
 def build_v2_topology_links(
     servers: list[Server],
     *,
@@ -240,29 +258,30 @@ def build_v2_topology_links(
 ) -> dict[int, dict[str, Any]]:
     """Build per-node links.json payloads for all active v2 ru_hub, eu_hub, and exit_node servers."""
     resolved_wi_secret = _normalize_wi_secret_base_path(wi_secret_base_path)
-    active_ru: list[Server] = []
-    active_eu: list[Server] = []
-    active_exit: list[Server] = []
+    configured_ru: list[Server] = []
+    configured_eu: list[Server] = []
+    configured_exit: list[Server] = []
 
-    for srv in sorted(servers, key=lambda s: s.id):
-        if not _is_node_eligible(srv):
+    for srv in sorted(servers, key=lambda s: int(s.id or 0)):
+        if not _is_node_configured(srv):
             continue
         role = get_server_role(srv)
         if role == "ru_hub":
-            active_ru.append(srv)
+            configured_ru.append(srv)
         elif role == "eu_hub":
-            active_eu.append(srv)
+            configured_eu.append(srv)
         elif role == "exit_node":
-            active_exit.append(srv)
+            configured_exit.append(srv)
 
-    active_ru.sort(key=lambda s: int(s.id or 0))
-    active_eu.sort(key=lambda s: int(s.id or 0))
+    active_ru = [s for s in configured_ru if _is_node_eligible(s)]
+    effective_eu = _select_healthy_or_configured(configured_eu, "eu_hub")
+    effective_exit = _select_healthy_or_configured(configured_exit, "exit_node")
 
-    ru_ips = [ip for ip in (_extract_ipv4(s) for s in active_ru) if ip]
-    eu_ips = [ip for ip in (_extract_ipv4(s) for s in active_eu) if ip]
+    ru_ips = [ip for ip in (_extract_ipv4(s) for s in _select_healthy_or_configured(configured_ru, "ru_hub")) if ip]
+    eu_ips = [ip for ip in (_extract_ipv4(s) for s in effective_eu) if ip]
 
     valid_eu: list[tuple[Server, str, str, str]] = []
-    for eu in active_eu:
+    for eu in effective_eu:
         ip = _extract_ipv4(eu)
         dom = _extract_domain(eu)
         b_uid = _extract_bridge_uuid(eu)
@@ -270,7 +289,7 @@ def build_v2_topology_links(
             valid_eu.append((eu, ip, dom, b_uid))
 
     valid_exit: list[tuple[Server, str, str, str, str]] = []
-    for ex in active_exit:
+    for ex in effective_exit:
         ip = _extract_ipv4(ex)
         dom = _extract_domain(ex)
         b_uid = _extract_bridge_uuid(ex)
@@ -427,7 +446,7 @@ async def push_v2_topology_links(
     match the last successfully pushed snapshot are skipped to avoid unnecessary Xray restarts.
     """
     for srv in servers:
-        if _is_node_eligible(srv) and not _extract_ipv4(srv):
+        if _is_node_configured(srv) and not _extract_ipv4(srv):
             ip_res = await _extract_ipv4_async(srv)
             if ip_res:
                 extra = dict(srv.extra_data or {})
