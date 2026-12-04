@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Iterable, Sequence
 from typing import Any
 import urllib.parse
 import uuid
@@ -42,6 +43,8 @@ from utils.security import normalize_public_domain
 logger = logging.getLogger(__name__)
 
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
+MAX_BOOTSTRAP_FENCED_HEAL = 20
+BOOTSTRAP_FENCED_HEAL_CONCURRENCY = 5
 
 
 async def cancel_vless_background_tasks() -> None:
@@ -884,14 +887,12 @@ class VlessSubscriptionService:
                         if not match:
                             raw_node_ver = (resp.raw_data or {}).get("version")
                             base_ver = version if isinstance(version, int) and version > 0 else 1
-                            if (
-                                isinstance(raw_node_ver, int)
-                                and not isinstance(raw_node_ver, bool)
-                                and 0 <= raw_node_ver < 1_000_000_000
-                            ):
-                                min_bump_version = max(raw_node_ver + 1, base_ver + 1)
-                            else:
-                                min_bump_version = base_ver + 1
+                            node_ver = (
+                                raw_node_ver
+                                if isinstance(raw_node_ver, int) and not isinstance(raw_node_ver, bool)
+                                else 0
+                            )
+                            min_bump_version = max(node_ver + 1, base_ver + 1)
                         ok = (
                             has_vless
                             and match
@@ -987,6 +988,41 @@ class VlessSubscriptionService:
         return dict(res_list)
 
     @staticmethod
+    def _resolve_std_device_limit(sub: Any, user: Any = None) -> int:
+        """Return canonical Standard device limit for a subscription."""
+        raw = getattr(sub, "device_limit", None) or getattr(user, "max_devices", None) or 2
+        return max(1, int(raw))
+
+    @staticmethod
+    def _expand_std_client_items(
+        device_uuids: Iterable[str],
+        loc_codes: Sequence[str],
+    ) -> list[tuple[str, str]]:
+        """Expand base device UUIDs into canonical Standard (uuid, email) pairs across loc_codes."""
+        items: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for raw_uuid in device_uuids:
+            cl_uuid = str(raw_uuid or "").strip()
+            if not cl_uuid:
+                continue
+            cl_norm = cl_uuid.lower()
+            if cl_norm in seen:
+                continue
+            seen.add(cl_norm)
+            items.append((cl_uuid, f"{cl_uuid}:std"))
+            try:
+                base_u = uuid.UUID(cl_uuid)
+            except Exception:
+                continue
+            for lc in loc_codes:
+                loc_u = str(uuid.uuid5(base_u, lc))
+                loc_norm = loc_u.lower()
+                if loc_norm not in seen:
+                    seen.add(loc_norm)
+                    items.append((loc_u, f"{cl_uuid}:{lc}:std"))
+        return items
+
+    @staticmethod
     def _is_active_standard_exit(server: Server) -> bool:
         """Return True if exit_node is active in Standard topology regardless of transient health state."""
         ex_extra = server.extra_data if isinstance(server.extra_data, dict) else {}
@@ -1075,12 +1111,7 @@ class VlessSubscriptionService:
                 return None
 
             sub_version = getattr(sub, "version", 1) or 1
-            std_limit = (
-                await SubscriptionService.get_effective_device_limit(read_session, user)
-                if user is not None
-                else max(1, int(getattr(sub, "device_limit", 2) or 2))
-            )
-            std_limit = max(1, int(std_limit or 2))
+            std_limit = VlessSubscriptionService._resolve_std_device_limit(sub, user)
             dev_rows = (
                 await read_session.execute(
                     select(UserDevice.device_uuid, UserDevice.std_priority)
@@ -1130,22 +1161,20 @@ class VlessSubscriptionService:
                         loc_codes.append(lc)
                 disabled_std_locs = []
 
-            sync_items: list[tuple[str, str]] = []
+            sync_items = VlessSubscriptionService._expand_std_client_items(dev_uuids, loc_codes)
             excess_expanded_uuids: list[str] = []
             seen_revoked_uuids: set[str] = set()
-            for cl_uuid in all_sync_uuids:
-                sync_items.append((cl_uuid, f"{cl_uuid}:std"))
-                try:
-                    base_u = uuid.UUID(cl_uuid)
-                    for lc in loc_codes:
-                        sync_items.append((str(uuid.uuid5(base_u, lc)), f"{cl_uuid}:{lc}:std"))
-                    for dlc in disabled_std_locs:
-                        rev_u = str(uuid.uuid5(base_u, dlc))
-                        if rev_u not in seen_revoked_uuids:
-                            seen_revoked_uuids.add(rev_u)
-                            excess_expanded_uuids.append(rev_u)
-                except Exception:
-                    pass
+            if disabled_std_locs:
+                for cl_uuid in all_sync_uuids:
+                    try:
+                        base_u = uuid.UUID(cl_uuid)
+                        for dlc in disabled_std_locs:
+                            rev_u = str(uuid.uuid5(base_u, dlc))
+                            if rev_u not in seen_revoked_uuids:
+                                seen_revoked_uuids.add(rev_u)
+                                excess_expanded_uuids.append(rev_u)
+                    except Exception:
+                        pass
 
             if excess_uuids:
                 for ex_u in excess_uuids:
@@ -1448,30 +1477,21 @@ class VlessSubscriptionService:
                     continue
                 total_eligible += 1
                 sub_ver = getattr(sub, "version", 1) or 1
-                std_limit = max(
-                    1,
-                    int(
-                        getattr(sub, "device_limit", None)
-                        or getattr(user, "max_devices", None)
-                        or 2
-                    ),
-                )
-                devices = user_devices_map.get(user.id, [])
-                all_sub_uuids = set(devices[:std_limit])
+                std_limit = cls._resolve_std_device_limit(sub, user)
+                selected_devices = user_devices_map.get(user.id, [])[:std_limit]
+                items = cls._expand_std_client_items(selected_devices, loc_codes)
                 expected_for_sub: set[str] = set()
-                for cl_uuid in all_sub_uuids:
-                    sub_tasks.append((cl_uuid, f"{cl_uuid}:std", sub_ver, user.id, sub.id))
-                    expected_for_sub.add(cl_uuid)
-                    try:
-                        base_u = uuid.UUID(cl_uuid)
-                        for lc in loc_codes:
-                            loc_u = str(uuid.uuid5(base_u, lc))
-                            sub_tasks.append((loc_u, f"{cl_uuid}:{lc}:std", sub_ver, user.id, sub.id))
-                            expected_for_sub.add(loc_u)
-                        for dlc in disabled_std_locs:
-                            revoke_tasks.append((str(uuid.uuid5(base_u, dlc)), sub_ver))
-                    except Exception:
-                        pass
+                for target_uuid, target_email in items:
+                    sub_tasks.append((target_uuid, target_email, sub_ver, user.id, sub.id))
+                    expected_for_sub.add(target_uuid)
+                if disabled_std_locs:
+                    for cl_uuid in set(selected_devices):
+                        try:
+                            base_u = uuid.UUID(cl_uuid)
+                            for dlc in disabled_std_locs:
+                                revoke_tasks.append((str(uuid.uuid5(base_u, dlc)), sub_ver))
+                        except Exception:
+                            pass
                 sub_devices[sub.id] = expected_for_sub
 
             succeeded_by_sub: dict[int, set[str]] = {}
@@ -1554,29 +1574,43 @@ class VlessSubscriptionService:
                             has_failures = True
 
                 # Self-heal active subscriptions that hit version fencing (`already_newer` state mismatch)
-                # by delegating to sync_user_to_nodes, which re-verifies DB truth and safely bumps version.
+                # in bounded parallel batches via sync_user_to_nodes (re-verifies DB truth & bumps version).
                 if fenced_subs:
+                    fenced_items = list(fenced_subs.items())
+                    if len(fenced_items) > MAX_BOOTSTRAP_FENCED_HEAL:
+                        has_failures = True
+                        fenced_batch = fenced_items[:MAX_BOOTSTRAP_FENCED_HEAL]
+                    else:
+                        fenced_batch = fenced_items
                     logger.info(
-                        "Self-healing %d version-fenced VLESS subscriptions during bootstrap on server %s",
-                        len(fenced_subs),
+                        "Self-healing %d/%d version-fenced VLESS subscriptions during bootstrap on server %s",
+                        len(fenced_batch),
+                        len(fenced_items),
                         srv_id,
                     )
-                    for fenced_sub_id, fenced_user_id in fenced_subs.items():
-                        try:
-                            heal_res = await cls.sync_user_to_nodes(None, fenced_user_id)
-                            if heal_res.get(srv_id) is True:
-                                succeeded_by_sub[fenced_sub_id] = set(sub_devices.get(fenced_sub_id, set()))
-                            else:
-                                has_failures = True
-                        except Exception as heal_exc:
+                    heal_sem = asyncio.Semaphore(BOOTSTRAP_FENCED_HEAL_CONCURRENCY)
+
+                    async def _heal_one(fenced_sub_id: int, fenced_user_id: int) -> tuple[int, bool]:
+                        async with heal_sem:
+                            try:
+                                heal_res = await cls.sync_user_to_nodes(None, fenced_user_id)
+                                return fenced_sub_id, (heal_res.get(srv_id) is True)
+                            except Exception as heal_exc:
+                                logger.warning(
+                                    "Failed self-healing version-fenced VLESS sub %s (user_id=%s) on server %s: %s",
+                                    fenced_sub_id,
+                                    fenced_user_id,
+                                    srv_id,
+                                    heal_exc,
+                                )
+                                return fenced_sub_id, False
+
+                    heal_results = await asyncio.gather(*(_heal_one(sid, uid) for sid, uid in fenced_batch))
+                    for fenced_sub_id, healed_ok in heal_results:
+                        if healed_ok:
+                            succeeded_by_sub[fenced_sub_id] = set(sub_devices.get(fenced_sub_id, set()))
+                        else:
                             has_failures = True
-                            logger.warning(
-                                "Failed self-healing version-fenced VLESS sub %s (user_id=%s) on server %s: %s",
-                                fenced_sub_id,
-                                fenced_user_id,
-                                srv_id,
-                                heal_exc,
-                            )
 
             for sub_id, exp_uuids in sub_devices.items():
                 if succeeded_by_sub.get(sub_id, set()) == exp_uuids:

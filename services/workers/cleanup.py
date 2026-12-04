@@ -3,7 +3,6 @@ import contextlib
 import logging
 import os
 import time
-import uuid
 from datetime import timedelta
 from typing import Any
 
@@ -355,25 +354,12 @@ async def _collect_expected_active_std_uuids() -> set[str]:
     for sub, user in rows:
         if not SubscriptionService.check_vpn_access(user, vless_sub=sub):
             continue
-        std_limit = max(
-            1,
-            int(
-                getattr(sub, "device_limit", None)
-                or getattr(user, "max_devices", None)
-                or 2
-            ),
-        )
-        for cl_uuid in user_devices_map.get(user.id, [])[:std_limit]:
-            clean_u = cl_uuid.strip().lower()
-            if not clean_u:
-                continue
-            expected.add(clean_u)
-            try:
-                base_u = uuid.UUID(clean_u)
-                for lc in loc_codes:
-                    expected.add(str(uuid.uuid5(base_u, lc)).lower())
-            except Exception:
-                pass
+        std_limit = VlessSubscriptionService._resolve_std_device_limit(sub, user)
+        for cl_u, _ in VlessSubscriptionService._expand_std_client_items(
+            user_devices_map.get(user.id, [])[:std_limit],
+            loc_codes,
+        ):
+            expected.add(cl_u.lower())
 
     return expected
 
@@ -576,53 +562,49 @@ async def _reconcile_vless_inventory_drift() -> int:
                         continue
                 node_active_uuids.add(cid)
 
+            sweep_ok = True
             candidate_stale = sorted(node_active_uuids - expected_active_uuids)
-            if not candidate_stale:
+            if candidate_stale:
+                # Re-read DB truth immediately after get_inventory to close TOCTOU races (fail closed on error).
+                try:
+                    fresh_expected = await _collect_expected_active_std_uuids()
+                except Exception as exc:
+                    logger.warning(
+                        "Standard inventory drift revocation aborted on server %d (DB re-check error): %s",
+                        server_id,
+                        exc,
+                    )
+                    sweep_ok = False
+                else:
+                    stale_uuids = [u for u in candidate_stale if u not in fresh_expected]
+                    if stale_uuids:
+                        logger.info(
+                            "Deprovisioning %d orphaned Standard (:std) UUIDs on server %d.",
+                            len(stale_uuids),
+                            server_id,
+                        )
+                        try:
+                            total_deprovisioned += await _disable_orphaned_std_uuids_on_server(
+                                client,
+                                server_id,
+                                api_url,
+                                api_key,
+                                stale_uuids,
+                                inv_versions_by_uuid,
+                                node_epoch=node_epoch_str,
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                "Failed deprovisioning orphaned Standard (:std) UUIDs on server %d: %s",
+                                server_id,
+                                exc,
+                            )
+                            sweep_ok = False
+
+            if sweep_ok:
                 _last_vless_inventory_sweep_by_server[server_id] = time.monotonic()
                 _vless_inventory_fail_backoff.pop(server_id, None)
-                continue
-
-            # Re-read DB truth immediately after get_inventory to close TOCTOU races (fail closed on error).
-            try:
-                fresh_expected = await _collect_expected_active_std_uuids()
-            except Exception as exc:
-                logger.warning(
-                    "Standard inventory drift revocation aborted on server %d (DB re-check error): %s",
-                    server_id,
-                    exc,
-                )
-                _vless_inventory_fail_backoff[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
-                continue
-
-            stale_uuids = [u for u in candidate_stale if u not in fresh_expected]
-            if not stale_uuids:
-                _last_vless_inventory_sweep_by_server[server_id] = time.monotonic()
-                _vless_inventory_fail_backoff.pop(server_id, None)
-                continue
-
-            logger.info(
-                "Deprovisioning %d orphaned Standard (:std) UUIDs on server %d.",
-                len(stale_uuids),
-                server_id,
-            )
-            try:
-                total_deprovisioned += await _disable_orphaned_std_uuids_on_server(
-                    client,
-                    server_id,
-                    api_url,
-                    api_key,
-                    stale_uuids,
-                    inv_versions_by_uuid,
-                    node_epoch=node_epoch_str,
-                )
-                _last_vless_inventory_sweep_by_server[server_id] = time.monotonic()
-                _vless_inventory_fail_backoff.pop(server_id, None)
-            except Exception as exc:
-                logger.warning(
-                    "Failed deprovisioning orphaned Standard (:std) UUIDs on server %d: %s",
-                    server_id,
-                    exc,
-                )
+            else:
                 _vless_inventory_fail_backoff[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
 
     return total_deprovisioned
