@@ -338,12 +338,18 @@ async def _collect_expected_active_std_uuids() -> set[str]:
                 if clean_dev:
                     user_devices_map.setdefault(u_id, []).append(clean_dev)
 
-        exit_nodes = await VlessSubscriptionService.get_eligible_exit_nodes(session)
+        exit_nodes = await VlessSubscriptionService.get_configured_exit_nodes(session)
         all_rev_exit_nodes = await VlessSubscriptionService.get_all_exit_nodes_for_revocation(session)
 
     loc_codes, _ = VlessSubscriptionService._split_std_exit_location_codes(
         exit_nodes, all_rev_exit_nodes
     )
+    has_active_std_exit = any(
+        VlessSubscriptionService._is_active_standard_exit(ex)
+        for ex in (all_rev_exit_nodes or ())
+    )
+    if has_active_std_exit and not loc_codes:
+        raise RuntimeError("Active Standard exit nodes exist in DB, but location_codes resolved empty")
 
     expected: set[str] = set()
     for sub, user in rows:

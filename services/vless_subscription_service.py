@@ -733,22 +733,29 @@ class VlessSubscriptionService:
         return task
 
     @staticmethod
+    async def _query_active_servers(
+        session: AsyncSession,
+        *,
+        online_only: bool = False,
+    ) -> list[Server]:
+        """Fetch active servers ordered by id, optionally restricting to ONLINE health state."""
+        clauses = [
+            Server.is_active.is_(True),
+            Server.lifecycle_status == ServerLifecycleStatus.ACTIVE,
+        ]
+        if online_only:
+            clauses.append(Server.health_state == ServerHealthState.ONLINE)
+        stmt = select(Server).where(*clauses).order_by(Server.id.asc())
+        return list((await session.execute(stmt)).scalars().all())
+
+    @staticmethod
     async def get_eligible_vless_servers(
         session: AsyncSession,
     ) -> list[Server]:
         """Fetch all online servers capable of serving VLESS TLS."""
         from database.repositories.servers_repo import is_vless_capable_server
 
-        stmt = (
-            select(Server)
-            .where(
-                Server.is_active.is_(True),
-                Server.health_state == ServerHealthState.ONLINE,
-                Server.lifecycle_status == ServerLifecycleStatus.ACTIVE,
-            )
-            .order_by(Server.id.asc())
-        )
-        servers = (await session.execute(stmt)).scalars().all()
+        servers = await VlessSubscriptionService._query_active_servers(session, online_only=True)
         return [srv for srv in servers if is_vless_capable_server(srv)]
 
     @staticmethod
@@ -756,16 +763,15 @@ class VlessSubscriptionService:
         session: AsyncSession,
     ) -> list[Server]:
         """Fetch all online active exit_node servers."""
-        stmt = (
-            select(Server)
-            .where(
-                Server.is_active.is_(True),
-                Server.health_state == ServerHealthState.ONLINE,
-                Server.lifecycle_status == ServerLifecycleStatus.ACTIVE,
-            )
-            .order_by(Server.id.asc())
-        )
-        servers = (await session.execute(stmt)).scalars().all()
+        servers = await VlessSubscriptionService._query_active_servers(session, online_only=True)
+        return [srv for srv in servers if get_server_role(srv) == "exit_node"]
+
+    @staticmethod
+    async def get_configured_exit_nodes(
+        session: AsyncSession,
+    ) -> list[Server]:
+        """Fetch all configured active exit_node servers regardless of transient health state."""
+        servers = await VlessSubscriptionService._query_active_servers(session, online_only=False)
         return [srv for srv in servers if get_server_role(srv) == "exit_node"]
 
     @staticmethod
@@ -787,15 +793,7 @@ class VlessSubscriptionService:
         """
         from database.repositories.servers_repo import is_vless_sync_target_server
 
-        stmt = (
-            select(Server)
-            .where(
-                Server.is_active.is_(True),
-                Server.lifecycle_status == ServerLifecycleStatus.ACTIVE,
-            )
-            .order_by(Server.id.asc())
-        )
-        servers = (await session.execute(stmt)).scalars().all()
+        servers = await VlessSubscriptionService._query_active_servers(session, online_only=False)
         return [srv for srv in servers if is_vless_sync_target_server(srv)]
 
     @staticmethod
@@ -980,6 +978,16 @@ class VlessSubscriptionService:
         return dict(res_list)
 
     @staticmethod
+    def _is_active_standard_exit(server: Server) -> bool:
+        """Return True if exit_node is active in Standard topology regardless of transient health state."""
+        ex_extra = server.extra_data if isinstance(server.extra_data, dict) else {}
+        return (
+            bool(getattr(server, "is_active", True))
+            and getattr(server, "lifecycle_status", None) in (None, ServerLifecycleStatus.ACTIVE)
+            and ex_extra.get("in_standard") is not False
+        )
+
+    @staticmethod
     def _split_std_exit_location_codes(
         exit_nodes: list[Server],
         all_rev_exit_nodes: list[Server] | None = None,
@@ -997,9 +1005,9 @@ class VlessSubscriptionService:
         active_set = set(active_loc_codes)
         revoked_loc_codes: list[str] = []
         for ex in (all_rev_exit_nodes or ()):
-            ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
-            if ex_extra.get("in_standard") is not False and bool(getattr(ex, "is_active", True)):
+            if VlessSubscriptionService._is_active_standard_exit(ex):
                 continue
+            ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
             lc = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
             if lc and lc not in active_set and lc not in revoked_loc_codes:
                 revoked_loc_codes.append(lc)
@@ -1099,7 +1107,7 @@ class VlessSubscriptionService:
 
             all_rev_exit_nodes = await VlessSubscriptionService.get_all_exit_nodes_for_revocation(read_session)
             if desired_active:
-                exit_nodes = await VlessSubscriptionService.get_eligible_exit_nodes(read_session)
+                exit_nodes = await VlessSubscriptionService.get_configured_exit_nodes(read_session)
                 loc_codes, disabled_std_locs = VlessSubscriptionService._split_std_exit_location_codes(
                     exit_nodes, all_rev_exit_nodes
                 )
@@ -1406,7 +1414,7 @@ class VlessSubscriptionService:
                     for u_id, d_uuid in dev_rows:
                         user_devices_map.setdefault(u_id, []).append(str(d_uuid))
 
-                exit_nodes = await cls.get_eligible_exit_nodes(session)
+                exit_nodes = await cls.get_configured_exit_nodes(session)
                 all_rev_exit_nodes = await cls.get_all_exit_nodes_for_revocation(session)
             loc_codes, disabled_std_locs = cls._split_std_exit_location_codes(
                 exit_nodes, all_rev_exit_nodes
