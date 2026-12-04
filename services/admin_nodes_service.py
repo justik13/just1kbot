@@ -229,6 +229,7 @@ def serialize_server_node(server: Server) -> dict[str, Any]:
         "consecutive_cdn_fails": int(extra.get("consecutive_cdn_fails", 0) or 0),
         "ingress_problem": bool(extra.get("ingress_problem", False)),
         "cdn_problem": bool(extra.get("cdn_problem", False)),
+        "bridge_problem": bool(extra.get("bridge_problem", False)),
         "problem_started_at": (
             server.problem_started_at.isoformat() if server.problem_started_at else None
         ),
@@ -768,6 +769,7 @@ async def update_node_settings(
                 prev_manual = sorted(extract_extra_int_id_set(extra, "manual_blocked_eu_ids"))
                 if cleaned_manual != prev_manual:
                     manual_exclusions_changed = True
+                    extra.pop("bridge_problem", None)
                 if cleaned_manual:
                     extra["manual_blocked_eu_ids"] = cleaned_manual
                     prune_ru_hub_bridge_state(extra, set(cleaned_manual))
