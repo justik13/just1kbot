@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import os
+import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlalchemy import delete, select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from config.enums import ServerHealthState, ServerLifecycleStatus
 from database.models import Server
@@ -773,3 +777,447 @@ async def test_node_monitor_last_apply_failure_invalidates_hash_once_per_failure
         last_apply_payload.update({"ok": True, "ts": 557})
         await node_monitor.check_node_resources_and_alerts(SimpleNamespace())
         assert "last_apply_retried" not in ru_hub.extra_data
+
+
+@pytest.mark.asyncio
+async def test_node_monitor_cas_fallback_updates_bridge_and_syncs_topology():
+    node_monitor._monitor_states.clear()
+    eu30 = _make_eu_hub(
+        30, "198.51.100.30", "eu30.example.test", "22222222-2222-2222-2222-222222222230", relay_port=443
+    )
+    eu30.xray_instance_boot_id = "boot-a"
+    eu30.xray_instance_starttime = 100
+    ru_hub = _make_ru_hub(10, blocked_eu_ids=[30])
+    ru_hub.extra_data["bridge_health_state"] = {"30": {"fails": 3}}
+
+    class _FakeHealthClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            return None
+
+        async def check_health(self, api_url: str, api_key: str):
+            if "ru10" in api_url:
+                return True, "epoch-ru", {"status": "ok", "xray_running": True, "grpc_ok": True, "role": "ru_hub"}
+            return True, "epoch-eu-new", {
+                "status": "ok",
+                "xray_running": True,
+                "grpc_ok": True,
+                "role": "eu_hub",
+                "domain": "eu30.example.test",
+                "relay_port": 443,
+                "bridge_transport": "xhttp",
+                "bridge_xhttp_path": "/assets_cas1234",
+                "bridge_fp": "chrome",
+            }
+
+    async def _fake_health_snapshot(_session, server_id: int, **_kwargs):
+        if server_id == 10:
+            return ru_hub, True
+        if server_id != 30:
+            return None, False
+        patched = merge_v2_extra_data(
+            eu30.extra_data,
+            {
+                "bridge_transport": "xhttp",
+                "bridge_xhttp_path": "/assets_cas1234",
+                "bridge_fp": "chrome",
+            },
+        )
+        db_copy = Server(
+            id=eu30.id,
+            name=eu30.name,
+            role=eu30.role,
+            capabilities=eu30.capabilities,
+            api_url=eu30.api_url,
+            api_key=eu30.api_key,
+            health_state=eu30.health_state,
+            is_active=True,
+            extra_data=patched,
+        )
+        return db_copy, True
+
+    async def _fake_get_by_id(_session, sid: int, for_update: bool = False):
+        return {10: ru_hub, 30: eu30}.get(sid)
+
+    async def _fake_update_server(_session, srv: Server, **kwargs):
+        if "extra_data" in kwargs:
+            srv.extra_data = kwargs["extra_data"]
+        return srv
+
+    topo_sync_mock = AsyncMock()
+    with (
+        patch.object(node_monitor, "session_scope", _dummy_session_scope),
+        patch.object(node_monitor, "get_all_servers", new=AsyncMock(return_value=[eu30, ru_hub])),
+        patch.object(node_monitor, "get_server_by_id", new=AsyncMock(side_effect=_fake_get_by_id)),
+        patch.object(node_monitor, "update_server", new=AsyncMock(side_effect=_fake_update_server)),
+        patch("services.xray_node_client.XrayNodeClient", _FakeHealthClient),
+        patch.object(
+            node_monitor,
+            "update_server_xray_epoch_cas",
+            new=AsyncMock(return_value=(False, None)),
+        ),
+        patch.object(
+            node_monitor,
+            "update_server_health_snapshot",
+            new=AsyncMock(side_effect=_fake_health_snapshot),
+        ),
+        patch.object(node_monitor, "_run_topology_sync_with_retry_tracking", topo_sync_mock),
+        patch("services.topology_sync_service.is_topology_retry_pending", return_value=False),
+    ):
+        await node_monitor.check_node_resources_and_alerts(SimpleNamespace())
+
+    topo_sync_mock.assert_awaited_once_with("monitor_cycle", only_changed=True)
+    assert "blocked_eu_ids" not in ru_hub.extra_data
+    assert "30" not in (ru_hub.extra_data.get("bridge_health_state") or {})
+
+
+@pytest.mark.asyncio
+async def test_node_monitor_and_real_topology_sync_e2e_hash_and_invalidation():
+    from services import topology_sync_service
+
+    node_monitor._monitor_states.clear()
+    topology_sync_service.clear_topology_push_cache()
+    ru_hub = _make_ru_hub(10)
+    eu30 = _make_eu_hub(
+        30, "198.51.100.30", "eu30.example.test", "22222222-2222-2222-2222-222222222230", relay_port=8443
+    )
+    eu30.extra_data.update({
+        "bridge_transport": "xhttp",
+        "bridge_xhttp_path": "/assets_e2e99",
+        "bridge_fp": "firefox",
+    })
+    exit50 = _make_exit_node(50, "203.0.113.50", "exit50.example.test", "55555555-5555-5555-5555-555555555550")
+    servers = [ru_hub, eu30, exit50]
+
+    ru_last_apply: dict = {"ok": True, "ts": 100}
+    pushed_calls: list[tuple[str, dict]] = []
+
+    class _FakeE2EClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            return None
+
+        async def check_health(self, api_url: str, api_key: str):
+            if "ru10" in api_url:
+                return True, "epoch-ru", {
+                    "status": "ok",
+                    "xray_running": True,
+                    "grpc_ok": True,
+                    "role": "ru_hub",
+                    "last_apply": dict(ru_last_apply),
+                }
+            if "eu30" in api_url:
+                return True, "epoch-eu", {
+                    "status": "ok",
+                    "xray_running": True,
+                    "grpc_ok": True,
+                    "role": "eu_hub",
+                    "relay_port": 8443,
+                    "bridge_transport": "xhttp",
+                    "bridge_xhttp_path": "/assets_e2e99",
+                    "bridge_fp": "firefox",
+                }
+            return True, "epoch-exit", {"status": "ok", "xray_running": True, "grpc_ok": True, "role": "exit_node"}
+
+        async def update_node_links(self, api_url: str, api_key: str, payload: dict):
+            pushed_calls.append((api_url, payload))
+            return True, {"ok": True}, ""
+
+    by_id = {s.id: s for s in servers}
+
+    async def _fake_get_by_id(_session, sid: int, for_update: bool = False):
+        return by_id.get(sid)
+
+    async def _fake_update_server(_session, srv: Server, **kwargs):
+        if "extra_data" in kwargs:
+            srv.extra_data = kwargs["extra_data"]
+        return srv
+
+    with (
+        patch("database.connection.session_scope", _dummy_session_scope),
+        patch.object(node_monitor, "session_scope", _dummy_session_scope),
+        patch.object(node_monitor, "get_all_servers", new=AsyncMock(return_value=servers)),
+        patch.object(topology_sync_service, "get_all_servers", new=AsyncMock(return_value=servers)),
+        patch.object(topology_sync_service, "get_system_setting", new=AsyncMock(return_value="/assets_shared1234")),
+        patch.object(topology_sync_service, "set_system_setting", new=AsyncMock()),
+        patch.object(node_monitor, "get_server_by_id", new=AsyncMock(side_effect=_fake_get_by_id)),
+        patch.object(node_monitor, "update_server", new=AsyncMock(side_effect=_fake_update_server)),
+        patch.object(node_monitor, "_send_admin_alert_msg", new=AsyncMock(return_value=True)),
+        patch("services.xray_node_client.XrayNodeClient", _FakeE2EClient),
+        patch.object(topology_sync_service, "XrayNodeClient", _FakeE2EClient),
+        patch.object(
+            node_monitor,
+            "update_server_xray_epoch_cas",
+            new=AsyncMock(side_effect=lambda _s, sid, **kw: (True, by_id[sid])),
+        ),
+        patch.object(
+            node_monitor,
+            "update_server_health_snapshot",
+            new=AsyncMock(side_effect=lambda _s, sid, **kw: (by_id[sid], True)),
+        ),
+    ):
+        # Initial real push -> populates _last_pushed_payload_hashes
+        await topology_sync_service.sync_v2_topology_to_nodes_nonblocking(only_changed=True)
+        assert len(pushed_calls) == 3  # ru_hub + eu_hub + exit_node
+        ru_pushes = [pl for url, pl in pushed_calls if "ru10" in url]
+        assert len(ru_pushes) == 1
+        assert ru_pushes[0]["bi"]["bridges"][0]["transport"] == "xhttp"
+        assert ru_pushes[0]["bi"]["bridges"][0]["xhttp_path"] == "/assets_e2e99"
+        assert ru_pushes[0]["bi"]["bridges"][0]["fp"] == "firefox"
+        assert 10 in topology_sync_service._last_pushed_payload_hashes
+        assert 30 in topology_sync_service._last_pushed_payload_hashes
+        assert 50 in topology_sync_service._last_pushed_payload_hashes
+
+        # Monitor cycle with last_apply failure -> invalidates ONLY ru10 hash and re-pushes ONLY ru10
+        pushed_calls.clear()
+        ru_last_apply.update({"ok": False, "ts": 888, "error": "nginx_fail"})
+        await node_monitor.check_node_resources_and_alerts(SimpleNamespace())
+        assert len(pushed_calls) == 1
+        assert "ru10" in pushed_calls[0][0]
+        assert ru_hub.extra_data["last_apply_retried"] is True
+
+        # Second failure cycle -> single-shot flag blocks repeat push
+        pushed_calls.clear()
+        ru_last_apply.update({"ok": False, "ts": 889, "error": "still_bad"})
+        await node_monitor.check_node_resources_and_alerts(SimpleNamespace())
+        assert pushed_calls == []
+
+
+@pytest.mark.asyncio
+async def test_admin_nodes_service_refresh_nodes_acquires_lock_and_syncs_eu_changes():
+    from services import admin_nodes_service
+
+    ru_hub = _make_ru_hub(10, blocked_eu_ids=[30])
+    ru_hub.extra_data["bridge_health_state"] = {"30": {"fails": 2}}
+    eu30 = _make_eu_hub(
+        30, "198.51.100.30", "eu30.example.test", "22222222-2222-2222-2222-222222222230", relay_port=443
+    )
+    by_id = {10: ru_hub, 30: eu30}
+
+    class _RefreshClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            return None
+
+        async def check_health(self, api_url: str, api_key: str):
+            if "eu30" in api_url:
+                return True, "epoch-eu", {
+                    "status": "ok",
+                    "role": "eu_hub",
+                    "bridge_transport": "xhttp",
+                    "bridge_xhttp_path": "/assets_adm99",
+                    "bridge_fp": "firefox",
+                }
+            return True, "epoch-ru", {"status": "ok", "role": "ru_hub"}
+
+        async def get_node_status(self, api_url: str, api_key: str):
+            return True, {}, ""
+
+    topo_sync = AsyncMock(return_value={10: True, 30: True})
+    expected_nodes = [{"id": 10}, {"id": 30}]
+
+    async def _fake_get_by_id(_session, sid: int, for_update: bool = False):
+        return by_id.get(sid)
+
+    async def _fake_update_server(_session, srv: Server, **kwargs):
+        if "extra_data" in kwargs:
+            srv.extra_data = kwargs["extra_data"]
+        return srv
+
+    with (
+        patch.object(admin_nodes_service, "session_scope", _dummy_session_scope),
+        patch.object(admin_nodes_service, "get_all_servers", new=AsyncMock(return_value=[ru_hub, eu30])),
+        patch.object(admin_nodes_service, "get_server_by_id", new=AsyncMock(side_effect=_fake_get_by_id)),
+        patch.object(admin_nodes_service, "update_server", new=AsyncMock(side_effect=_fake_update_server)),
+        patch.object(admin_nodes_service, "list_nodes", new=AsyncMock(return_value=expected_nodes)),
+        patch.object(admin_nodes_service, "is_safe_url", new=AsyncMock(return_value=True)),
+        patch.object(admin_nodes_service, "XrayNodeClient", _RefreshClient),
+        patch.object(node_monitor, "get_all_servers", new=AsyncMock(return_value=[ru_hub, eu30])),
+        patch.object(node_monitor, "get_server_by_id", new=AsyncMock(side_effect=_fake_get_by_id)),
+        patch.object(node_monitor, "update_server", new=AsyncMock(side_effect=_fake_update_server)),
+        patch("services.topology_sync_service.sync_v2_topology_to_nodes_nonblocking", topo_sync),
+    ):
+        res = await admin_nodes_service.refresh_nodes()
+
+    assert res["nodes"] == expected_nodes
+    assert res["probe"]["probed_count"] == 2
+    assert res["probe"]["succeeded_count"] == 2
+    assert "blocked_eu_ids" not in ru_hub.extra_data
+    assert eu30.extra_data["bridge_transport"] == "xhttp"
+    assert eu30.extra_data["bridge_xhttp_path"] == "/assets_adm99"
+    topo_sync.assert_awaited_once_with(only_changed=True)
+
+
+async def _open_live_pg_sessionmaker():
+    url = (os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL") or "").strip()
+    is_ci = os.getenv("CI_TEST_MODE", "").strip().lower() == "true"
+    if not url.startswith("postgresql+asyncpg://"):
+        if is_ci:
+            pytest.fail(f"Expected postgresql+asyncpg URL in CI_TEST_MODE, got {url!r}")
+        pytest.skip("PostgreSQL TEST_DATABASE_URL not configured")
+    engine = create_async_engine(url, future=True)
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+    except Exception as exc:
+        await engine.dispose()
+        if is_ci:
+            pytest.fail(f"PostgreSQL must be reachable in CI_TEST_MODE: {exc}")
+        pytest.skip(f"PostgreSQL unavailable locally: {exc}")
+    return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+@pytest.mark.asyncio
+async def test_live_postgres_server_repo_bridge_persistence_cas_and_block_clear():
+    from database.repositories.servers_repo import (
+        update_server,
+        update_server_health_snapshot,
+        update_server_xray_epoch_cas,
+    )
+
+    engine, sm = await _open_live_pg_sessionmaker()
+    tag = uuid.uuid4().hex[:8]
+    created_ids: list[int] = []
+    try:
+        async with sm() as session:
+            eu = Server(
+                name=f"test-pg-eu-{tag}",
+                role="eu_hub",
+                api_url=f"https://pg-eu-{tag}.example.test:8444",
+                api_key="test-key",
+                is_active=True,
+                health_state=ServerHealthState.ONLINE,
+                lifecycle_status=ServerLifecycleStatus.ACTIVE,
+                xray_instance_epoch="ep-pg-1",
+                xray_instance_boot_id="boot-pg-1",
+                xray_instance_starttime=100,
+                extra_data={
+                    "role": "eu_hub",
+                    "domain": f"pg-eu-{tag}.example.test",
+                    "relay_port": 443,
+                    "bridge_transport": "vision",
+                    "bridge_fp": "hellochrome_155",
+                },
+            )
+            session.add(eu)
+            await session.flush()
+            created_ids.append(eu.id)
+
+            ru = Server(
+                name=f"test-pg-ru-{tag}",
+                role="ru_hub",
+                api_url=f"https://pg-ru-{tag}.example.test:8444",
+                api_key="test-key",
+                is_active=True,
+                health_state=ServerHealthState.ONLINE,
+                lifecycle_status=ServerLifecycleStatus.ACTIVE,
+                extra_data={
+                    "role": "ru_hub",
+                    "blocked_eu_ids": [eu.id],
+                    "bridge_health_state": {str(eu.id): {"fails": 3}},
+                },
+            )
+            session.add(ru)
+            await session.flush()
+            created_ids.append(ru.id)
+            eu_id, ru_id = eu.id, ru.id
+            await session.commit()
+
+        # Verify JSONB patch + flag_modified persistence in PostgreSQL
+        async with sm() as session:
+            eu_db = (await session.execute(select(Server).where(Server.id == eu_id))).scalar_one()
+            patch_xhttp = node_monitor._build_v2_extra_patch(
+                eu_db.extra_data,
+                None,
+                {"bridge_transport": "xhttp", "bridge_xhttp_path": "/assets_pg1", "bridge_fp": "firefox"},
+            )
+            next_extra = node_monitor.apply_v2_extra_patch(eu_db.extra_data, patch_xhttp)
+            await update_server(session, eu_db, extra_data=next_extra)
+            await session.commit()
+
+        async with sm() as session:
+            eu_db = (await session.execute(select(Server).where(Server.id == eu_id))).scalar_one()
+            assert eu_db.extra_data["bridge_transport"] == "xhttp"
+            assert eu_db.extra_data["bridge_xhttp_path"] == "/assets_pg1"
+            assert eu_db.extra_data["bridge_fp"] == "firefox"
+
+            # Revert to vision with empty path -> bridge_xhttp_path popped in JSONB
+            patch_vision = node_monitor._build_v2_extra_patch(
+                eu_db.extra_data,
+                None,
+                {"bridge_transport": "vision", "bridge_xhttp_path": ""},
+            )
+            next_extra2 = node_monitor.apply_v2_extra_patch(eu_db.extra_data, patch_vision)
+            await update_server(session, eu_db, extra_data=next_extra2)
+            await session.commit()
+
+        async with sm() as session:
+            eu_db = (await session.execute(select(Server).where(Server.id == eu_id))).scalar_one()
+            assert eu_db.extra_data["bridge_transport"] == "vision"
+            assert "bridge_xhttp_path" not in eu_db.extra_data
+
+            # Clear RU hub bridge block state under row lock in PostgreSQL
+            cleared = await node_monitor.clear_eu_bridge_block_state_on_ru_hubs(session, eu_id)
+            assert cleared >= 1
+            await session.commit()
+
+        async with sm() as session:
+            ru_db = (await session.execute(select(Server).where(Server.id == ru_id))).scalar_one()
+            assert "blocked_eu_ids" not in ru_db.extra_data
+            assert "bridge_health_state" not in ru_db.extra_data
+
+            # Real CAS epoch update + stale rejection
+            cas_ok, cas_srv = await update_server_xray_epoch_cas(
+                session,
+                eu_id,
+                expected_boot_id="boot-pg-1",
+                expected_starttime=100,
+                new_epoch="ep-pg-2",
+                new_boot_id="boot-pg-2",
+                new_starttime=200,
+            )
+            assert cas_ok is True and cas_srv is not None
+            assert cas_srv.xray_instance_epoch == "ep-pg-2"
+
+            stale_ok, stale_srv = await update_server_xray_epoch_cas(
+                session,
+                eu_id,
+                expected_boot_id="boot-pg-1",
+                expected_starttime=100,
+                new_epoch="ep-pg-stale",
+                new_boot_id="boot-pg-stale",
+                new_starttime=50,
+            )
+            assert stale_ok is False and stale_srv is None
+
+            snap_srv, snap_applied = await update_server_health_snapshot(
+                session,
+                eu_id,
+                expected_health_state=ServerHealthState.ONLINE,
+                new_health_state=ServerHealthState.WAITING_CONFIRMATION,
+                consecutive_fails=1,
+            )
+            assert snap_applied is True and snap_srv is not None
+            assert snap_srv.health_state == ServerHealthState.WAITING_CONFIRMATION
+            await session.commit()
+    finally:
+        if created_ids:
+            async with sm() as cleanup_session:
+                await cleanup_session.execute(delete(Server).where(Server.id.in_(created_ids)))
+                await cleanup_session.commit()
+        await engine.dispose()

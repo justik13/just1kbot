@@ -1,9 +1,13 @@
 """Unit tests for Alembic migration sequence and SQLAlchemy models."""
 
+import os
 from pathlib import Path
 
+import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from config.enums import (
     AccountLedgerEntryType,
@@ -84,3 +88,53 @@ def test_enums_consistency():
     assert ServerLifecycleStatus.ACTIVE.value == "ACTIVE"
     assert AccountLedgerEntryType.PAYMENT_CREDIT.value == "payment_credit"
     assert AccountLedgerEntryType.PURCHASE_DEBIT.value == "purchase_debit"
+
+
+def _get_alembic_head_rev() -> str:
+    repo_root = Path(__file__).resolve().parents[1]
+    cfg = Config(str(repo_root / "alembic.ini"))
+    cfg.set_main_option("script_location", str(repo_root / "alembic"))
+    heads = ScriptDirectory.from_config(cfg).get_heads()
+    assert len(heads) == 1
+    return heads[0]
+
+
+@pytest.mark.asyncio
+async def test_live_postgres_alembic_head_and_core_tables():
+    url = (os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL") or "").strip()
+    is_ci = os.getenv("CI_TEST_MODE", "").strip().lower() == "true"
+    if not url.startswith("postgresql+asyncpg://"):
+        if is_ci:
+            pytest.fail(f"Expected postgresql+asyncpg URL in CI_TEST_MODE, got {url!r}")
+        pytest.skip("PostgreSQL TEST_DATABASE_URL not configured")
+
+    expected_head = _get_alembic_head_rev()
+
+    engine = create_async_engine(url, future=True)
+    try:
+        try:
+            async with engine.connect() as conn:
+                rev = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
+                assert rev == expected_head
+                for table in (
+                    "users",
+                    "servers",
+                    "orders",
+                    "account_ledger_entries",
+                    "vless_subscriptions",
+                    "white_internet_subscriptions",
+                    "user_devices",
+                    "device_registration_events",
+                ):
+                    reg = (
+                        await conn.execute(
+                            text("SELECT to_regclass(:tname)"), {"tname": f"public.{table}"}
+                        )
+                    ).scalar_one()
+                    assert reg == table, f"Missing PostgreSQL table: {table}"
+        except Exception as exc:
+            if is_ci:
+                raise
+            pytest.skip(f"PostgreSQL unavailable locally: {exc}")
+    finally:
+        await engine.dispose()
