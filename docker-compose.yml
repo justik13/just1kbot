@@ -27,7 +27,7 @@ networks:
 
 services:
   db:
-    image: postgres:16.14-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+    image: postgres:16.16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     container_name: just1kbot_db
     restart: unless-stopped
     stop_grace_period: 30s
@@ -124,8 +124,19 @@ services:
     image: just1kbot_caddy:latest
     container_name: just1kbot_caddy
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
     security_opt:
       - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=16m
+    deploy:
+      resources:
+        limits:
+          memory: "512M"
     logging: *default-logging
     networks:
       - frontend_net

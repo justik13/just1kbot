@@ -66,7 +66,8 @@ async def _adjust_balance(
     payload: AdminUserAdjustPayload,
     note: str,
 ) -> web.Response:
-    assert payload.amount_rub is not None
+    if payload.amount_rub is None:
+        return web.json_response({"ok": False, "error": "Не указана сумма корректировки"}, status=400)
     await acquire_user_account_lock(session, user.id)
     bal_before = await get_account_balance(session, user_id=user.id, for_update=True)
     if payload.amount_rub < 0 and abs(payload.amount_rub) > bal_before.bonus_available:
@@ -947,7 +948,11 @@ async def _adjust_refund_debit(
     locked_user = await _lock_active_user(session, user.id)
     if locked_user is None:
         return web.json_response({"ok": False, "error": "Пользователь не найден"}, status=404)
-    assert payload.order_id is not None and payload.amount_rub is not None
+    if payload.order_id is None or payload.amount_rub is None:
+        return web.json_response(
+            {"ok": False, "error": "Не указаны ID заказа или сумма списания"},
+            status=400,
+        )
     try:
         order_uuid = UUID(payload.order_id.strip())
     except ValueError:
