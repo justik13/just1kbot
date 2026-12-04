@@ -224,7 +224,10 @@ export async function prefetchCabinetBalance() {
 
 export async function loadAndRenderUserCabinet(initialRoot, options = {}) {
     let root = initialRoot || document.getElementById("appRoot");
-    _state.loadOptions = options;
+    const persistentLoadOptions = {
+        isActive: typeof options.isActive === "function" ? options.isActive : undefined,
+    };
+    _state.loadOptions = persistentLoadOptions;
     if (options.tab) {
         if (options.tab === "profile" && ["connect", "tariffs", "more"].includes(_state.tab)) {
             _state.profileReturnTab = _state.tab;
@@ -258,7 +261,7 @@ export async function loadAndRenderUserCabinet(initialRoot, options = {}) {
     const shouldSkipStale = Boolean(options.skipStaleRender && currentDisplayedTab === _state.tab);
     if (hasCached && !shouldSkipStale) {
         root = _render(root, {
-            loadOptions: options,
+            loadOptions: persistentLoadOptions,
             preserveScroll: false,
             remount: Boolean(currentDisplayedTab && currentDisplayedTab !== _state.tab),
         });
@@ -284,10 +287,10 @@ export async function loadAndRenderUserCabinet(initialRoot, options = {}) {
                 syncTopbarProfilePreview(data);
                 return;
             }
-            _render(liveRoot, { loadOptions: options, preserveScroll: true, preserveDetails: true });
+            _render(liveRoot, { loadOptions: persistentLoadOptions, preserveScroll: true, preserveDetails: true });
         } else {
             _render(liveRoot, {
-                loadOptions: options,
+                loadOptions: persistentLoadOptions,
                 preserveScroll: false,
             });
         }
@@ -1201,11 +1204,11 @@ function _renderTariffsTab(body, d, reload) {
     });
 
     const rerenderTariffs = (focusedId) => {
+        if (!body.isConnected || _state.tab !== "tariffs") return;
         const sy = window.scrollY;
-        const curBody = document.getElementById("userTabBody") || body;
-        _renderTariffsTab(curBody, _state.data || d, reload);
+        _renderTariffsTab(body, _state.data || d, reload);
         window.scrollTo(0, sy);
-        if (focusedId) curBody.querySelector(`#${focusedId}`)?.focus({ preventScroll: true });
+        if (focusedId) body.querySelector(`#${focusedId}`)?.focus({ preventScroll: true });
     };
     _bindAutoRenewToggle(body.querySelector("#stdAutoRenewChk"), "standard", "standard", rerenderTariffs);
 
@@ -1247,7 +1250,7 @@ function _bindAutoRenewToggle(chk, scope, stateKey, onChanged = null) {
                 _state.data[stateKey].auto_renew_enabled = nextVal;
             }
             showToast(nextVal ? "Автопродление включено" : "Автопродление выключено");
-            if (typeof onChanged === "function") onChanged(chk.id);
+            if (typeof onChanged === "function" && chk.isConnected) onChanged(chk.id);
         } catch (err) {
             chk.checked = !nextVal;
             if (_state.data && _state.data[stateKey]) {
