@@ -609,3 +609,166 @@ async def test_admin_refresh_nodes_triggers_topology_sync_and_clears_block_on_eu
     serialized = admin_nodes_service.serialize_server_node(broken_eu)
     assert serialized["bridge_transport"] == "vision"
     assert len(res["nodes"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_node_monitor_eu_bridge_change_syncs_before_ru_hub_and_skips_stale_probe():
+    node_monitor._monitor_states.clear()
+    ru_hub = _make_ru_hub(10, blocked_eu_ids=[30])
+    ru_hub.extra_data["bridge_health_state"] = {"30": {"blocked": True, "fails": 2}}
+    eu30 = _make_eu_hub(30, "198.51.100.30", "eu30.example.test", "22222222-2222-2222-2222-222222222230")
+
+    events: list[str] = []
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            return None
+
+        async def check_health(self, api_url: str, api_key: str):
+            if "eu30" in api_url:
+                events.append("check_eu30")
+                return True, "epoch-eu", {
+                    "status": "ok",
+                    "xray_running": True,
+                    "grpc_ok": True,
+                    "role": "eu_hub",
+                    "relay_port": 443,
+                    "bridge_transport": "xhttp",
+                    "bridge_xhttp_path": "/assets_12345678",
+                    "bridge_fp": "firefox",
+                }
+            events.append("check_ru10")
+            return True, "epoch-ru", {
+                "status": "ok",
+                "xray_running": True,
+                "grpc_ok": True,
+                "role": "ru_hub",
+                "bridge_health": {
+                    "198.51.100.30": {
+                        "ok": False,
+                        "error": "stale vision probe",
+                        "checked_at": 1000.0,
+                    }
+                },
+            }
+
+    async def _fake_get_by_id(_session, sid: int, for_update: bool = False):
+        return {10: ru_hub, 30: eu30}.get(sid)
+
+    async def _fake_update_server(_session, srv: Server, **kwargs):
+        if "extra_data" in kwargs:
+            srv.extra_data = kwargs["extra_data"]
+        return srv
+
+    async def _fake_topo_sync(reason: str, *, only_changed: bool = False):
+        events.append(f"topo_sync:{reason}:{only_changed}")
+        return {10: True, 30: True}
+
+    with (
+        patch.object(node_monitor, "session_scope", _dummy_session_scope),
+        patch.object(node_monitor, "get_all_servers", new=AsyncMock(return_value=[ru_hub, eu30])),
+        patch.object(node_monitor, "get_server_by_id", new=AsyncMock(side_effect=_fake_get_by_id)),
+        patch.object(node_monitor, "update_server", new=AsyncMock(side_effect=_fake_update_server)),
+        patch("services.xray_node_client.XrayNodeClient", _FakeClient),
+        patch.object(
+            node_monitor,
+            "update_server_xray_epoch_cas",
+            new=AsyncMock(side_effect=lambda _s, sid, **kw: (True, {10: ru_hub, 30: eu30}[sid])),
+        ),
+        patch.object(
+            node_monitor,
+            "update_server_health_snapshot",
+            new=AsyncMock(side_effect=lambda _s, sid, **kw: ({10: ru_hub, 30: eu30}[sid], True)),
+        ),
+        patch.object(node_monitor, "_run_topology_sync_with_retry_tracking", side_effect=_fake_topo_sync),
+        patch("services.topology_sync_service.is_topology_retry_pending", return_value=False),
+    ):
+        await node_monitor.check_node_resources_and_alerts(SimpleNamespace())
+
+    assert events == ["check_eu30", "topo_sync:monitor_cycle:True", "check_ru10"]
+    assert "blocked_eu_ids" not in ru_hub.extra_data
+    assert "30" not in (ru_hub.extra_data.get("bridge_health_state") or {})
+
+
+@pytest.mark.asyncio
+async def test_node_monitor_last_apply_failure_invalidates_hash_once_per_failure():
+    from services import topology_sync_service
+
+    node_monitor._monitor_states.clear()
+    ru_hub = _make_ru_hub(10)
+    topology_sync_service._last_pushed_payload_hashes[10] = ("epoch-ru", "abc123")
+
+    last_apply_payload = {"ok": False, "ts": 555, "error": "nginx_test_failed"}
+
+    class _FailApplyClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            return None
+
+        async def check_health(self, api_url: str, api_key: str):
+            return True, "epoch-ru", {
+                "status": "ok",
+                "xray_running": True,
+                "grpc_ok": True,
+                "role": "ru_hub",
+                "last_apply": dict(last_apply_payload),
+            }
+
+    async def _fake_get_by_id(_session, sid: int, for_update: bool = False):
+        return ru_hub if sid == 10 else None
+
+    async def _fake_update_server(_session, srv: Server, **kwargs):
+        if "extra_data" in kwargs:
+            srv.extra_data = kwargs["extra_data"]
+        return srv
+
+    topo_sync_mock = AsyncMock()
+    with (
+        patch.object(node_monitor, "session_scope", _dummy_session_scope),
+        patch.object(node_monitor, "get_all_servers", new=AsyncMock(return_value=[ru_hub])),
+        patch.object(node_monitor, "get_server_by_id", new=AsyncMock(side_effect=_fake_get_by_id)),
+        patch.object(node_monitor, "update_server", new=AsyncMock(side_effect=_fake_update_server)),
+        patch.object(node_monitor, "_send_admin_alert_msg", new=AsyncMock(return_value=True)),
+        patch("services.xray_node_client.XrayNodeClient", _FailApplyClient),
+        patch.object(
+            node_monitor,
+            "update_server_xray_epoch_cas",
+            new=AsyncMock(return_value=(True, ru_hub)),
+        ),
+        patch.object(
+            node_monitor,
+            "update_server_health_snapshot",
+            new=AsyncMock(return_value=(ru_hub, True)),
+        ),
+        patch.object(node_monitor, "_run_topology_sync_with_retry_tracking", topo_sync_mock),
+        patch("services.topology_sync_service.is_topology_retry_pending", return_value=False),
+    ):
+        # Cycle 1: new failure -> invalidates hash and triggers 1 topology sync retry
+        await node_monitor.check_node_resources_and_alerts(SimpleNamespace())
+        assert 10 not in topology_sync_service._last_pushed_payload_hashes
+        assert ru_hub.extra_data["last_apply_retry_key"] == "555"
+        topo_sync_mock.assert_awaited_once_with("monitor_cycle", only_changed=True)
+
+        # Cycle 2: same failure ts -> no repeat invalidation/sync storm
+        topo_sync_mock.reset_mock()
+        topology_sync_service._last_pushed_payload_hashes[10] = ("epoch-ru", "abc123")
+        await node_monitor.check_node_resources_and_alerts(SimpleNamespace())
+        assert 10 in topology_sync_service._last_pushed_payload_hashes
+        topo_sync_mock.assert_not_awaited()
+
+        # Cycle 3: recovery -> clears last_apply_retry_key
+        last_apply_payload.clear()
+        last_apply_payload.update({"ok": True, "ts": 556})
+        await node_monitor.check_node_resources_and_alerts(SimpleNamespace())
+        assert "last_apply_retry_key" not in ru_hub.extra_data

@@ -101,6 +101,11 @@ def clear_topology_push_cache() -> None:
     _last_pushed_payload_hashes.clear()
 
 
+def invalidate_pushed_topology_hash(server_id: int) -> None:
+    """Drop cached payload hash for a single node so the next sync re-pushes links.json."""
+    _last_pushed_payload_hashes.pop(server_id, None)
+
+
 def _hash_topology_payload(payload: dict[str, Any]) -> str:
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()
