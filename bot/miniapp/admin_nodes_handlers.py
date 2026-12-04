@@ -123,6 +123,7 @@ async def api_admin_nodes_patch_handler(request: web.Request) -> web.Response:
             fragment_length=payload.fragment_length,
             fragment_interval=payload.fragment_interval,
             wi_fp=payload.wi_fp,
+            manual_blocked_eu_ids=payload.manual_blocked_eu_ids,
         )
         return web.json_response({"ok": True, "node": node})
     except AdminNodeServiceError as exc:

@@ -500,60 +500,118 @@ function _openRuAntiTspuModal(node, onDone) {
     });
 }
 
-function _renderBridgeHealthCard(node, allNodes = []) {
-    if (node.role !== "ru_hub") return "";
-    const bh = node.bridge_health_state && typeof node.bridge_health_state === "object" ? node.bridge_health_state : {};
-    const blockedIds = new Set((node.blocked_eu_ids || []).map((x) => Number(x)).filter(Number.isFinite));
-    const euMap = new Map();
-    (allNodes || []).forEach((n) => {
-        if (n && n.role === "eu_hub") euMap.set(Number(n.id), n);
-    });
-    const allIds = new Set([...euMap.keys(), ...blockedIds]);
-    Object.keys(bh).forEach((k) => {
-        const n = Number(k);
-        if (Number.isFinite(n)) allIds.add(n);
-    });
-    if (!allIds.size) return "";
+function _toNumIdSet(items) {
+    return new Set((items || []).map((x) => Number(x)).filter(Number.isFinite));
+}
 
-    const rowsHtml = [...allIds]
-        .sort((a, b) => a - b)
-        .map((eid) => {
-            const entry = bh[String(eid)] && typeof bh[String(eid)] === "object" ? bh[String(eid)] : null;
-            const euNode = euMap.get(eid);
-            const euLabel = euNode ? `${euNode.name} (#${eid})` : `Внешний шлюз #${eid}`;
-            const isBlocked = blockedIds.has(eid) || Boolean(entry && entry.blocked);
-            const fails = Number(entry?.fails ?? entry?.consecutive_fails ?? 0);
-            let badgeHtml = `<span class="chip chip-muted">Нет данных</span>`;
-            if (isBlocked) {
-                badgeHtml = `<span class="chip chip-err">ТСПУ-блокировка</span>`;
-            } else if (fails > 0) {
-                badgeHtml = `<span class="chip chip-warn">Сбои (${fails})</span>`;
-            } else if (entry && entry.last_checked_at != null) {
-                badgeHtml = `<span class="chip chip-ok">Доступен</span>`;
-            }
-            const errNote = entry && entry.last_error && (isBlocked || fails > 0)
-                ? `<div class="meta-text" style="margin-top:2px;">${escapeHtml(String(entry.last_error).slice(0, 140))}</div>`
-                : "";
-            return `
-                <div class="detail-item" style="grid-column: 1 / -1;">
-                    <div class="row" style="gap:8px;">
-                        <span>${escapeHtml(euLabel)}</span>
-                        ${badgeHtml}
-                    </div>
-                    ${errNote}
-                </div>
-            `;
-        })
-        .join("");
+function _bridgeRouteStatusChip(isManualBlocked, isBlocked, fails, entry) {
+    if (isManualBlocked) return `<span class="chip chip-muted">Отключён вручную</span>`;
+    if (isBlocked) return `<span class="chip chip-err">ТСПУ-блокировка</span>`;
+    if (fails > 0) return `<span class="chip chip-warn">Сбои (${fails})</span>`;
+    if (entry && entry.last_checked_at != null) return `<span class="chip chip-ok">Доступен</span>`;
+    return `<span class="chip chip-muted">Нет данных</span>`;
+}
 
+function _renderBridgeRouteRow({ label, ruId, euId, isManual, isBlocked, fails, entry, showToggle }) {
+    const badgeHtml = _bridgeRouteStatusChip(isManual, isBlocked, fails, entry);
+    const toggleBtnHtml = showToggle
+        ? `<button type="button" class="btn btn-sm ${isManual ? "btn-primary" : ""}" data-manual-ru="${ruId}" data-manual-eu="${euId}" data-manual-enable="${isManual ? "1" : "0"}" data-manual-target="${escapeHtml(label)}">${isManual ? "Включить" : "Отключить"}</button>`
+        : "";
+    const errNote = !isManual && entry && entry.last_error && (isBlocked || fails > 0)
+        ? `<div class="meta-text" style="margin-top:2px;">${escapeHtml(String(entry.last_error).slice(0, 140))}</div>`
+        : "";
     return `
-        <section class="card">
-            <h2 class="card-title">Маршруты к внешним шлюзам</h2>
-            <div class="detail-grid">
-                ${rowsHtml}
+        <div class="detail-item" style="grid-column: 1 / -1;">
+            <div class="row" style="gap:8px; justify-content:space-between; align-items:center; flex-wrap:wrap;">
+                <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap;">
+                    <span>${escapeHtml(label)}</span>
+                    ${badgeHtml}
+                </div>
+                ${toggleBtnHtml}
             </div>
-        </section>
+            ${errNote}
+        </div>
     `;
+}
+
+function _renderBridgeHealthCard(node, allNodes = []) {
+    if (node.role === "ru_hub") {
+        const bh = node.bridge_health_state && typeof node.bridge_health_state === "object" ? node.bridge_health_state : {};
+        const blockedIds = _toNumIdSet(node.blocked_eu_ids);
+        const manualIds = _toNumIdSet(node.manual_blocked_eu_ids);
+        const euMap = new Map();
+        (allNodes || []).forEach((n) => {
+            if (n && n.role === "eu_hub") euMap.set(Number(n.id), n);
+        });
+        const allIds = new Set([...euMap.keys(), ...blockedIds, ...manualIds]);
+        Object.keys(bh).forEach((k) => {
+            const n = Number(k);
+            if (Number.isFinite(n)) allIds.add(n);
+        });
+        if (!allIds.size) return "";
+
+        const rowsHtml = [...allIds]
+            .sort((a, b) => a - b)
+            .map((eid) => {
+                const entry = bh[String(eid)] && typeof bh[String(eid)] === "object" ? bh[String(eid)] : null;
+                const euNode = euMap.get(eid);
+                return _renderBridgeRouteRow({
+                    label: euNode ? `${euNode.name} (#${eid})` : `Внешний шлюз #${eid}`,
+                    ruId: Number(node.id),
+                    euId: eid,
+                    isManual: manualIds.has(eid),
+                    isBlocked: blockedIds.has(eid) || Boolean(entry && entry.blocked),
+                    fails: Number(entry?.fails ?? entry?.consecutive_fails ?? 0),
+                    entry,
+                    showToggle: Boolean(euNode),
+                });
+            })
+            .join("");
+
+        return `
+            <section class="card">
+                <h2 class="card-title">Маршруты к внешним шлюзам</h2>
+                <div class="detail-grid">
+                    ${rowsHtml}
+                </div>
+            </section>
+        `;
+    }
+
+    if (node.role === "eu_hub") {
+        const ruNodes = (allNodes || [])
+            .filter((n) => n && n.role === "ru_hub")
+            .sort((a, b) => Number(a.id) - Number(b.id));
+        if (!ruNodes.length) return "";
+        const euId = Number(node.id);
+        const rowsHtml = ruNodes
+            .map((ru) => {
+                const bh = ru.bridge_health_state && typeof ru.bridge_health_state === "object" ? ru.bridge_health_state : {};
+                const entry = bh[String(euId)] && typeof bh[String(euId)] === "object" ? bh[String(euId)] : null;
+                return _renderBridgeRouteRow({
+                    label: `${ru.name} (#${ru.id})`,
+                    ruId: Number(ru.id),
+                    euId,
+                    isManual: _toNumIdSet(ru.manual_blocked_eu_ids).has(euId),
+                    isBlocked: _toNumIdSet(ru.blocked_eu_ids).has(euId) || Boolean(entry && entry.blocked),
+                    fails: Number(entry?.fails ?? entry?.consecutive_fails ?? 0),
+                    entry,
+                    showToggle: true,
+                });
+            })
+            .join("");
+
+        return `
+            <section class="card">
+                <h2 class="card-title">Маршруты от входных шлюзов</h2>
+                <div class="detail-grid">
+                    ${rowsHtml}
+                </div>
+            </section>
+        `;
+    }
+
+    return "";
 }
 
 function _renderExitSubscriptionCard(node) {
@@ -779,6 +837,44 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
 
     root.querySelector("#detailEditBtn").addEventListener("click", () => {
         _openEditModal(node, onReload);
+    });
+
+    root.querySelectorAll("[data-manual-ru][data-manual-eu]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const ruId = Number(btn.dataset.manualRu);
+            const euId = Number(btn.dataset.manualEu);
+            const willEnable = btn.dataset.manualEnable === "1";
+            const targetLabel = btn.dataset.manualTarget || `#${euId}`;
+            const ruNode = Number(node.id) === ruId ? node : (allNodes || []).find((n) => Number(n.id) === ruId);
+            if (!ruNode) return;
+            const nextSet = _toNumIdSet(ruNode.manual_blocked_eu_ids);
+            if (willEnable) {
+                nextSet.delete(euId);
+            } else {
+                nextSet.add(euId);
+            }
+            const nextList = [...nextSet].sort((a, b) => a - b);
+            showConfirmModal({
+                title: willEnable ? `Включить маршрут?` : `Отключить маршрут вручную?`,
+                message: willEnable
+                    ? `Разрешить маршрут ${ruNode.name} (#${ruId}) → ${targetLabel} и сразу пересчитать топологию.`
+                    : `Узел ${ruNode.name} (#${ruId}) перестанет использовать «${targetLabel}» для трафика и проверок до ручного включения.`,
+                confirmText: willEnable ? "Включить" : "Отключить",
+                cancelText: "Отмена",
+                isDestructive: !willEnable,
+                onConfirm: async () => {
+                    await withButtonLoading(btn, "Применение...", async () => {
+                        try {
+                            await api.patchNode(ruId, { manual_blocked_eu_ids: nextList });
+                            showToast(willEnable ? "Маршрут включён" : "Маршрут отключён вручную");
+                            await onReload();
+                        } catch (err) {
+                            showToast(err.message || "Не удалось обновить маршрут", "error");
+                        }
+                    });
+                },
+            });
+        });
     });
 
     root.querySelector("#detailDeleteBtn").addEventListener("click", () => {

@@ -197,6 +197,21 @@ def _extract_bridge_uuid(server: Server) -> str | None:
         return None
 
 
+def _extract_int_id_set(extra: dict[str, Any] | None, key: str) -> set[int]:
+    """Return validated set of integer server IDs from an extra_data list field."""
+    if not isinstance(extra, dict):
+        return set()
+    result: set[int] = set()
+    for raw_id in extra.get(key) or []:
+        if isinstance(raw_id, bool):
+            continue
+        with contextlib.suppress(TypeError, ValueError):
+            val = int(raw_id)
+            if val > 0:
+                result.add(val)
+    return result
+
+
 def _resolve_eu_relay_port(eu_extra: dict[str, Any] | None) -> int:
     """Return validated EU hub relay port (1..65535), falling back to 443."""
     if isinstance(eu_extra, dict):
@@ -277,7 +292,7 @@ def build_v2_topology_links(
     effective_eu = _select_healthy_or_configured(configured_eu, "eu_hub")
     effective_exit = _select_healthy_or_configured(configured_exit, "exit_node")
 
-    ru_ips = [ip for ip in (_extract_ipv4(s) for s in _select_healthy_or_configured(configured_ru, "ru_hub")) if ip]
+    effective_ru_for_ufw = _select_healthy_or_configured(configured_ru, "ru_hub")
     eu_ips = [ip for ip in (_extract_ipv4(s) for s in effective_eu) if ip]
 
     valid_eu: list[tuple[Server, str, str, str]] = []
@@ -287,6 +302,13 @@ def build_v2_topology_links(
         b_uid = _extract_bridge_uuid(eu)
         if ip and dom and b_uid:
             valid_eu.append((eu, ip, dom, b_uid))
+
+    valid_eu_ids = {eu.id for eu, _ip, _dom, _b_uid in valid_eu}
+
+    def _effective_manual_blocked(rh_extra: dict[str, Any] | None) -> set[int]:
+        raw_manual = _extract_int_id_set(rh_extra, "manual_blocked_eu_ids")
+        # Fail-safe: if every valid eu_hub is manually excluded, ignore manual mask rather than blackholing all traffic
+        return raw_manual if (valid_eu_ids - raw_manual) else set()
 
     valid_exit: list[tuple[Server, str, str, str, str]] = []
     for ex in effective_exit:
@@ -334,8 +356,16 @@ def build_v2_topology_links(
                 "route_user": f"route-{loc_code}@just1k",
                 "exit_code": loc_code,
             })
+        eu_allowed_ru_ips: list[str] = []
+        for rh in effective_ru_for_ufw:
+            rh_ip = _extract_ipv4(rh)
+            if not rh_ip:
+                continue
+            rh_extra = rh.extra_data if isinstance(rh.extra_data, dict) else None
+            if eu.id not in _effective_manual_blocked(rh_extra):
+                eu_allowed_ru_ips.append(rh_ip)
         payloads[eu.id] = {
-            "allowed_ru_ips": list(dict.fromkeys(ru_ips)),
+            "allowed_ru_ips": list(dict.fromkeys(eu_allowed_ru_ips)),
             "exit_nodes": exit_specs,
             "routes": routes_specs,
         }
@@ -348,19 +378,17 @@ def build_v2_topology_links(
         seen_bi_locs: set[str] = set()
 
         rh_extra = rh.extra_data if isinstance(rh.extra_data, dict) else {}
-        raw_blocked = rh_extra.get("blocked_eu_ids") or []
-        blocked_eu_ids: set[int] = set()
-        for raw_bid in raw_blocked:
-            with contextlib.suppress(TypeError, ValueError):
-                blocked_eu_ids.add(int(raw_bid))
+        blocked_eu_ids = _extract_int_id_set(rh_extra, "blocked_eu_ids")
+        manual_blocked_eu_ids = _effective_manual_blocked(rh_extra)
 
-        available_eu = [item for item in valid_eu if item[0].id not in blocked_eu_ids]
+        non_manual_eu = [item for item in valid_eu if item[0].id not in manual_blocked_eu_ids]
+        available_eu = [item for item in non_manual_eu if item[0].id not in blocked_eu_ids]
         if available_eu:
             routed_eu = available_eu
-            excluded_eu = [item for item in valid_eu if item[0].id in blocked_eu_ids]
+            excluded_eu = [item for item in non_manual_eu if item[0].id in blocked_eu_ids]
         else:
-            # Fail-safe: never leave ru_hub with zero bridges when all eu_hubs are flagged
-            routed_eu = valid_eu
+            # Fail-safe: never leave ru_hub with zero bridges when all non-excluded eu_hubs are flagged
+            routed_eu = non_manual_eu
             excluded_eu = []
 
         multi_eu = len(routed_eu) > 1

@@ -286,6 +286,9 @@ def serialize_server_node(server: Server) -> dict[str, Any]:
         "blocked_eu_ids": [
             int(x) for x in (extra.get("blocked_eu_ids") or []) if str(x).isdigit()
         ],
+        "manual_blocked_eu_ids": sorted({
+            int(x) for x in (extra.get("manual_blocked_eu_ids") or []) if str(x).isdigit()
+        }),
         "last_successful_check": (
             server.last_successful_check.isoformat() if server.last_successful_check else None
         ),
@@ -636,6 +639,7 @@ async def update_node_settings(
     fragment_length: str | None = None,
     fragment_interval: str | None = None,
     wi_fp: str | None = None,
+    manual_blocked_eu_ids: list[int] | None = None,
 ) -> dict[str, Any]:
     """Update admin-editable node metadata and credentials, probing changed endpoints outside DB tx."""
     clean_url: str | None = None
@@ -729,7 +733,9 @@ async def update_node_settings(
             fragment_length,
             fragment_interval,
             wi_fp,
+            manual_blocked_eu_ids,
         )
+        manual_exclusions_changed = False
         if any(v is not None for v in extra_fields):
             base_extra = updates.get("extra_data")
             extra = (
@@ -737,6 +743,58 @@ async def update_node_settings(
                 if isinstance(base_extra, dict)
                 else (dict(server.extra_data) if isinstance(server.extra_data, dict) else {})
             )
+            if manual_blocked_eu_ids is not None:
+                if get_server_role(server) != "ru_hub":
+                    raise AdminNodeServiceError(
+                        "Ручное исключение маршрутов поддерживается только для входного шлюза (ru_hub)",
+                        status_code=400,
+                    )
+                all_servers = await get_all_servers(s)
+                eu_by_id = {
+                    srv.id: srv for srv in all_servers if get_server_role(srv) == "eu_hub"
+                }
+                unknown_ids = [eid for eid in manual_blocked_eu_ids if eid not in eu_by_id]
+                if unknown_ids:
+                    raise AdminNodeServiceError(
+                        f"Внешний шлюз #{unknown_ids[0]} не найден",
+                        status_code=400,
+                    )
+                cleaned_manual = sorted({int(eid) for eid in manual_blocked_eu_ids})
+                active_eu_ids = {eid for eid, esrv in eu_by_id.items() if esrv.is_active}
+                if active_eu_ids and active_eu_ids.issubset(set(cleaned_manual)):
+                    raise AdminNodeServiceError(
+                        "Нельзя вручную отключить все активные внешние шлюзы",
+                        status_code=400,
+                    )
+                prev_manual = sorted({
+                    int(x) for x in (extra.get("manual_blocked_eu_ids") or []) if str(x).isdigit()
+                })
+                if cleaned_manual != prev_manual:
+                    manual_exclusions_changed = True
+                if cleaned_manual:
+                    extra["manual_blocked_eu_ids"] = cleaned_manual
+                else:
+                    extra.pop("manual_blocked_eu_ids", None)
+                if cleaned_manual:
+                    manual_set = set(cleaned_manual)
+                    cur_auto_blocked = [
+                        int(x) for x in (extra.get("blocked_eu_ids") or [])
+                        if str(x).isdigit() and int(x) not in manual_set
+                    ]
+                    if cur_auto_blocked:
+                        extra["blocked_eu_ids"] = sorted(set(cur_auto_blocked))
+                    else:
+                        extra.pop("blocked_eu_ids", None)
+                    cur_bhs = extra.get("bridge_health_state")
+                    if isinstance(cur_bhs, dict):
+                        cleaned_bhs = {
+                            k: v for k, v in cur_bhs.items()
+                            if not (str(k).isdigit() and int(k) in manual_set)
+                        }
+                        if cleaned_bhs:
+                            extra["bridge_health_state"] = cleaned_bhs
+                        else:
+                            extra.pop("bridge_health_state", None)
             if in_standard is not None:
                 extra["in_standard"] = bool(in_standard)
             if in_white_internet is not None:
@@ -783,6 +841,7 @@ async def update_node_settings(
         elif (
             "api_url" in updates
             or ip_changed
+            or manual_exclusions_changed
             or any(v is not None for v in (in_standard, in_white_internet))
         ):
             _queue_topology_sync(s)
@@ -1053,15 +1112,16 @@ async def delete_node(
             continue
         cur_extra = dict(srv.extra_data) if isinstance(srv.extra_data, dict) else {}
         extra_changed = False
-        raw_blocked = cur_extra.get("blocked_eu_ids")
-        if isinstance(raw_blocked, list):
-            new_blocked = [x for x in raw_blocked if str(x) != sid_key]
-            if new_blocked != raw_blocked:
-                if new_blocked:
-                    cur_extra["blocked_eu_ids"] = new_blocked
-                else:
-                    cur_extra.pop("blocked_eu_ids", None)
-                extra_changed = True
+        for list_key in ("blocked_eu_ids", "manual_blocked_eu_ids"):
+            raw_list = cur_extra.get(list_key)
+            if isinstance(raw_list, list):
+                filtered_list = [x for x in raw_list if str(x) != sid_key]
+                if filtered_list != raw_list:
+                    if filtered_list:
+                        cur_extra[list_key] = filtered_list
+                    else:
+                        cur_extra.pop(list_key, None)
+                    extra_changed = True
         bhs = cur_extra.get("bridge_health_state")
         if isinstance(bhs, dict) and sid_key in bhs:
             new_bhs = dict(bhs)
