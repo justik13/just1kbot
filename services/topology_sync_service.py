@@ -217,10 +217,9 @@ def _deterministic_route_uuid(eu_hub_id: int, exit_node_id: int, eu_bridge_uuid:
     ).lower()
 
 
-def _is_node_eligible(srv: Server) -> bool:
+def _is_node_configured(srv: Server) -> bool:
+    """Return True if server is an active v2 topology member regardless of transient health_state."""
     if not bool(srv.is_active):
-        return False
-    if srv.health_state not in (ServerHealthState.ONLINE, ServerHealthState.WAITING_CONFIRMATION):
         return False
     if not is_v2_node_server(srv):
         return False
@@ -233,6 +232,12 @@ def _is_node_eligible(srv: Server) -> bool:
     return getattr(srv, "lifecycle_status", None) in allowed_lifecycle
 
 
+def _is_node_eligible(srv: Server) -> bool:
+    if not _is_node_configured(srv):
+        return False
+    return srv.health_state in (ServerHealthState.ONLINE, ServerHealthState.WAITING_CONFIRMATION)
+
+
 def build_v2_topology_links(
     servers: list[Server],
     *,
@@ -243,41 +248,86 @@ def build_v2_topology_links(
     active_ru: list[Server] = []
     active_eu: list[Server] = []
     active_exit: list[Server] = []
+    configured_ru: list[Server] = []
+    configured_eu: list[Server] = []
+    configured_exit: list[Server] = []
 
     for srv in sorted(servers, key=lambda s: s.id):
-        if not _is_node_eligible(srv):
+        if not _is_node_configured(srv):
             continue
         role = get_server_role(srv)
+        is_healthy = _is_node_eligible(srv)
         if role == "ru_hub":
-            active_ru.append(srv)
+            configured_ru.append(srv)
+            if is_healthy:
+                active_ru.append(srv)
         elif role == "eu_hub":
-            active_eu.append(srv)
+            configured_eu.append(srv)
+            if is_healthy:
+                active_eu.append(srv)
         elif role == "exit_node":
-            active_exit.append(srv)
+            configured_exit.append(srv)
+            if is_healthy:
+                active_exit.append(srv)
 
     active_ru.sort(key=lambda s: int(s.id or 0))
     active_eu.sort(key=lambda s: int(s.id or 0))
+    configured_ru.sort(key=lambda s: int(s.id or 0))
+    configured_eu.sort(key=lambda s: int(s.id or 0))
 
-    ru_ips = [ip for ip in (_extract_ipv4(s) for s in active_ru) if ip]
-    eu_ips = [ip for ip in (_extract_ipv4(s) for s in active_eu) if ip]
+    def _collect_valid_eu(eu_list: list[Server]) -> list[tuple[Server, str, str, str]]:
+        out: list[tuple[Server, str, str, str]] = []
+        for eu in eu_list:
+            ip = _extract_ipv4(eu)
+            dom = _extract_domain(eu)
+            b_uid = _extract_bridge_uuid(eu)
+            if ip and dom and b_uid:
+                out.append((eu, ip, dom, b_uid))
+        return out
 
-    valid_eu: list[tuple[Server, str, str, str]] = []
-    for eu in active_eu:
-        ip = _extract_ipv4(eu)
-        dom = _extract_domain(eu)
-        b_uid = _extract_bridge_uuid(eu)
-        if ip and dom and b_uid:
-            valid_eu.append((eu, ip, dom, b_uid))
+    def _collect_valid_exit(exit_list: list[Server]) -> list[tuple[Server, str, str, str, str]]:
+        out: list[tuple[Server, str, str, str, str]] = []
+        for ex in exit_list:
+            ip = _extract_ipv4(ex)
+            dom = _extract_domain(ex)
+            b_uid = _extract_bridge_uuid(ex)
+            ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
+            loc_code = _clean_code(ex_extra.get("location_code"), f"exit{ex.id}")
+            if ip and dom and b_uid:
+                out.append((ex, ip, dom, b_uid, loc_code))
+        return out
 
-    valid_exit: list[tuple[Server, str, str, str, str]] = []
-    for ex in active_exit:
-        ip = _extract_ipv4(ex)
-        dom = _extract_domain(ex)
-        b_uid = _extract_bridge_uuid(ex)
-        ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
-        loc_code = _clean_code(ex_extra.get("location_code"), f"exit{ex.id}")
-        if ip and dom and b_uid:
-            valid_exit.append((ex, ip, dom, b_uid, loc_code))
+    # Fail-safe against bot-server network/DNS outages: if an entire tier is transiently
+    # marked PROBLEM while configured active members exist, preserve configured members
+    # instead of pushing empty bridges/routes/firewalls to live nodes.
+    ru_for_ips = active_ru or configured_ru
+    if not active_ru and configured_ru:
+        logger.warning(
+            "All %d configured ru_hubs are transiently unhealthy; preserving configured RU IPs in topology links.",
+            len(configured_ru),
+        )
+    ru_ips = [ip for ip in (_extract_ipv4(s) for s in ru_for_ips) if ip]
+
+    valid_eu = _collect_valid_eu(active_eu)
+    if not valid_eu and configured_eu:
+        fallback_eu = _collect_valid_eu(configured_eu)
+        if fallback_eu:
+            logger.warning(
+                "All %d configured eu_hubs are transiently unhealthy; preserving configured EU hubs in topology links.",
+                len(fallback_eu),
+            )
+            valid_eu = fallback_eu
+    eu_ips = [ip for _eu, ip, _dom, _b_uid in valid_eu]
+
+    valid_exit = _collect_valid_exit(active_exit)
+    if not valid_exit and configured_exit:
+        fallback_exit = _collect_valid_exit(configured_exit)
+        if fallback_exit:
+            logger.warning(
+                "All %d configured exit_nodes are transiently unhealthy; preserving configured exit nodes in topology links.",
+                len(fallback_exit),
+            )
+            valid_exit = fallback_exit
 
     payloads: dict[int, dict[str, Any]] = {}
 
@@ -427,7 +477,7 @@ async def push_v2_topology_links(
     match the last successfully pushed snapshot are skipped to avoid unnecessary Xray restarts.
     """
     for srv in servers:
-        if _is_node_eligible(srv) and not _extract_ipv4(srv):
+        if _is_node_configured(srv) and not _extract_ipv4(srv):
             ip_res = await _extract_ipv4_async(srv)
             if ip_res:
                 extra = dict(srv.extra_data or {})

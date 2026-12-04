@@ -550,9 +550,6 @@ async def _reconcile_vless_inventory_drift() -> int:
                 _vless_inventory_fail_backoff[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
                 continue
 
-            _last_vless_inventory_sweep_by_server[server_id] = time.monotonic()
-            _vless_inventory_fail_backoff.pop(server_id, None)
-
             inventory = inv_data["inventory"]
             node_epoch = inv_data.get("node_epoch")
             node_epoch_str = str(node_epoch).strip() if isinstance(node_epoch, str) and node_epoch.strip() else None
@@ -581,6 +578,8 @@ async def _reconcile_vless_inventory_drift() -> int:
 
             candidate_stale = sorted(node_active_uuids - expected_active_uuids)
             if not candidate_stale:
+                _last_vless_inventory_sweep_by_server[server_id] = time.monotonic()
+                _vless_inventory_fail_backoff.pop(server_id, None)
                 continue
 
             # Re-read DB truth immediately after get_inventory to close TOCTOU races (fail closed on error).
@@ -592,10 +591,13 @@ async def _reconcile_vless_inventory_drift() -> int:
                     server_id,
                     exc,
                 )
+                _vless_inventory_fail_backoff[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
                 continue
 
             stale_uuids = [u for u in candidate_stale if u not in fresh_expected]
             if not stale_uuids:
+                _last_vless_inventory_sweep_by_server[server_id] = time.monotonic()
+                _vless_inventory_fail_backoff.pop(server_id, None)
                 continue
 
             logger.info(
@@ -613,12 +615,15 @@ async def _reconcile_vless_inventory_drift() -> int:
                     inv_versions_by_uuid,
                     node_epoch=node_epoch_str,
                 )
+                _last_vless_inventory_sweep_by_server[server_id] = time.monotonic()
+                _vless_inventory_fail_backoff.pop(server_id, None)
             except Exception as exc:
                 logger.warning(
                     "Failed deprovisioning orphaned Standard (:std) UUIDs on server %d: %s",
                     server_id,
                     exc,
                 )
+                _vless_inventory_fail_backoff[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
 
     return total_deprovisioned
 
