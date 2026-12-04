@@ -530,10 +530,6 @@ function _openStubModal(stub, settingsState, onDone) {
     });
 }
 
-function _prefersReducedMotion() {
-    return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
 function _detectActiveBiCdns(nodes) {
     const ruHubs = (nodes || []).filter((n) => n.role === "ru_hub" && n.is_active);
     const cdns = new Set();
@@ -740,37 +736,13 @@ function _moveNodeAtomically(container, node, referenceNode) {
     }
 }
 
-function _flipAnimateOrder(container, mutateDomFn) {
-    const children = [...container.children];
-    const prevRects = new Map(
-        children.map((el) => {
-            if (typeof el.getAnimations === "function") {
-                el.getAnimations().forEach((anim) => anim.finish());
-            }
-            return [el, el.getBoundingClientRect()];
-        })
-    );
-    mutateDomFn();
-    if (_prefersReducedMotion()) return;
-    [...container.children].forEach((el) => {
-        const prev = prevRects.get(el);
-        if (!prev) return;
-        const dy = prev.top - el.getBoundingClientRect().top;
-        if (dy !== 0 && typeof el.animate === "function") {
-            el.animate(
-                [{ transform: `translateY(${dy}px)` }, { transform: "translateY(0px)" }],
-                { duration: 200, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
-            );
-        }
-    });
-}
-
 export async function renderSubscriptionSettingsView(body, state = null, onReloadNodes = null) {
     const reqId = ++_subSettingsReqId;
     if (_subViewAbortCtrl) {
         _subViewAbortCtrl.abort();
         _subViewAbortCtrl = null;
     }
+    document.body?.classList.remove("is-reordering");
     document.getElementById("subOrderMoveMenu")?.remove();
 
     body.innerHTML = `<section class="card card-center"><div class="muted">Загрузка настроек подписки...</div></section>`;
@@ -1054,17 +1026,13 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         }, 60);
     };
 
-    const moveRowToIndex = (row, targetIdx, { animate = true } = {}) => {
+    const moveRowToIndex = (row, targetIdx) => {
         const rows = getOrderRows();
         const idx = rows.indexOf(row);
         const clamped = Math.max(0, Math.min(rows.length - 1, targetIdx));
         if (idx < 0 || clamped === idx) return false;
         const refNode = clamped < idx ? rows[clamped] : rows[clamped].nextElementSibling;
-        if (animate) {
-            _flipAnimateOrder(orderListEl, () => _moveNodeAtomically(orderListEl, row, refNode));
-        } else {
-            _moveNodeAtomically(orderListEl, row, refNode);
-        }
+        _moveNodeAtomically(orderListEl, row, refNode);
         syncPositionsAndControls();
         row.scrollIntoView({ block: "nearest", inline: "nearest" });
         const item = currentItemsMap.get(row.dataset.key);
@@ -1221,7 +1189,7 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
 
     const endPointerDrag = (commit) => {
         if (!activeDrag) return;
-        const { row, handle, started, startY, lastY, startScrollY, refNode, pointerId } = activeDrag;
+        const { row, handle, started, refNode, pointerId } = activeDrag;
         activeDrag = null;
         stopAutoScroll();
         document.body.classList.remove("is-reordering");
@@ -1234,31 +1202,10 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             if (commit) openMoveMenu(handle, row);
             return;
         }
-        const movedY = lastY - startY + (window.scrollY - startScrollY);
-        const currentRect = row.getBoundingClientRect();
         row.style.transform = "";
         if (commit && refNode !== row && refNode !== row.nextElementSibling) {
-            const prevRects = new Map(getOrderRows().map((el) => [el, el.getBoundingClientRect()]));
             _moveNodeAtomically(orderListEl, row, refNode);
             syncPositionsAndControls();
-            if (!_prefersReducedMotion()) {
-                getOrderRows().forEach((el) => {
-                    const prev = el === row ? currentRect : prevRects.get(el);
-                    if (!prev) return;
-                    const dy = prev.top - el.getBoundingClientRect().top;
-                    if (dy !== 0 && typeof el.animate === "function") {
-                        el.animate(
-                            [{ transform: `translateY(${dy}px)` }, { transform: "translateY(0px)" }],
-                            { duration: 200, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
-                        );
-                    }
-                });
-            }
-        } else if (!_prefersReducedMotion() && Math.abs(movedY) > 1 && typeof row.animate === "function") {
-            row.animate(
-                [{ transform: `translateY(${movedY}px)` }, { transform: "translateY(0px)" }],
-                { duration: 180, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
-            );
         }
     };
 
@@ -1394,11 +1341,11 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             if (!grabbed) return;
             if (e.key === "ArrowUp") {
                 e.preventDefault();
-                moveRowToIndex(row, getOrderRows().indexOf(row) - 1, { animate: false });
+                moveRowToIndex(row, getOrderRows().indexOf(row) - 1);
                 handleBtn.focus({ preventScroll: true });
             } else if (e.key === "ArrowDown") {
                 e.preventDefault();
-                moveRowToIndex(row, getOrderRows().indexOf(row) + 1, { animate: false });
+                moveRowToIndex(row, getOrderRows().indexOf(row) + 1);
                 handleBtn.focus({ preventScroll: true });
             } else if (e.key === "Escape") {
                 e.preventDefault();
@@ -1534,11 +1481,9 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
 
     const applySortedOrder = (newKeys) => {
         const rowByKey = new Map(getOrderRows().map((el) => [el.dataset.key, el]));
-        _flipAnimateOrder(orderListEl, () => {
-            newKeys.forEach((k) => {
-                const row = rowByKey.get(k);
-                if (row) _moveNodeAtomically(orderListEl, row, null);
-            });
+        newKeys.forEach((k) => {
+            const row = rowByKey.get(k);
+            if (row) _moveNodeAtomically(orderListEl, row, null);
         });
         syncPositionsAndControls();
     };

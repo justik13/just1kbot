@@ -5,6 +5,8 @@ import {
     formatBytesGb,
     formatDate,
     openExternalLink,
+    remountAppRoot,
+    setCabinetNavVisible,
     setPageBackButton,
     showConfirmModal,
     showToast,
@@ -28,6 +30,7 @@ const _state = {
     avatarFailed: false,
     guidesReturnTab: "connect",
     guidesReturnScrollY: 0,
+    profileReturnScrollY: 0,
     guideTab: null,
     guideIosMethod: "region",
     guideAndroidMethod: "play",
@@ -56,9 +59,37 @@ function _getStdGraceInfo(d, std) {
     return { stdExpMs, isStdGrace, graceHoursLeft };
 }
 
-function _scrollTopSmooth() {
-    const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    window.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
+function _pauseAllVideos(container) {
+    if (!container) return;
+    container.querySelectorAll("video").forEach((v) => {
+        try {
+            if (!v.paused) v.pause();
+        } catch {
+            // Non-critical
+        }
+    });
+}
+
+function _captureDetailStates(container) {
+    const states = new Map();
+    if (!container) return states;
+    container.querySelectorAll("details").forEach((det) => {
+        const key = det.id
+            ? `id:${det.id}`
+            : `sum:${(det.querySelector("summary")?.textContent || "").trim()}`;
+        if (key !== "sum:") states.set(key, Boolean(det.open));
+    });
+    return states;
+}
+
+function _restoreDetailStates(container, states) {
+    if (!container || !states || !states.size) return;
+    container.querySelectorAll("details").forEach((det) => {
+        const key = det.id
+            ? `id:${det.id}`
+            : `sum:${(det.querySelector("summary")?.textContent || "").trim()}`;
+        if (states.has(key)) det.open = states.get(key);
+    });
 }
 
 function _safeFormatDate(iso) {
@@ -191,11 +222,13 @@ export async function prefetchCabinetBalance() {
     }
 }
 
-export async function loadAndRenderUserCabinet(root, options = {}) {
+export async function loadAndRenderUserCabinet(initialRoot, options = {}) {
+    let root = initialRoot || document.getElementById("appRoot");
     _state.loadOptions = options;
     if (options.tab) {
         if (options.tab === "profile" && ["connect", "tariffs", "more"].includes(_state.tab)) {
             _state.profileReturnTab = _state.tab;
+            if (options.returnScrollY != null) _state.profileReturnScrollY = options.returnScrollY;
         }
         _state.tab = options.tab;
     } else if (options.resetTab) {
@@ -218,15 +251,19 @@ export async function loadAndRenderUserCabinet(root, options = {}) {
     };
 
     const hasCached = Boolean(_state.data && !options.forceFetch);
+    const currentDisplayedTab = root?.querySelector("#userTabBody")?.dataset?.tab;
     if (hasCached) {
         resolveDefaultTab(_state.data);
-        _render(root, {
+    }
+    const shouldSkipStale = Boolean(options.skipStaleRender && currentDisplayedTab === _state.tab);
+    if (hasCached && !shouldSkipStale) {
+        root = _render(root, {
             loadOptions: options,
             preserveScroll: false,
-            animate: Boolean(options.animate),
-            direction: options.direction || "neutral",
+            remount: Boolean(currentDisplayedTab && currentDisplayedTab !== _state.tab),
         });
-    } else {
+    } else if (!hasCached) {
+        setCabinetNavVisible(false);
         root.innerHTML = `<section class="card card-center"><div class="muted">Загрузка кабинета...</div></section>`;
     }
 
@@ -235,42 +272,43 @@ export async function loadAndRenderUserCabinet(root, options = {}) {
             api.getUserDashboard(),
             loadGuidesData().catch(() => null),
         ]);
-        if (reqId !== _dashReqId || !isActive() || !root.isConnected) return;
+        const liveRoot = document.getElementById("appRoot");
+        if (reqId !== _dashReqId || !isActive() || !liveRoot || !liveRoot.isConnected) return;
         _state.data = data;
         _syncServerClock(data);
         resolveDefaultTab(data);
 
         if (hasCached) {
-            const hasPlayingVideo = Array.from(root.querySelectorAll("video")).some((v) => !v.paused);
+            const hasPlayingVideo = Array.from(liveRoot.querySelectorAll("video")).some((v) => !v.paused);
             if (hasPlayingVideo) {
                 syncTopbarProfilePreview(data);
                 return;
             }
-            _render(root, { loadOptions: options, preserveScroll: true, animate: false });
+            _render(liveRoot, { loadOptions: options, preserveScroll: true, preserveDetails: true });
         } else {
-            _render(root, {
+            _render(liveRoot, {
                 loadOptions: options,
                 preserveScroll: false,
-                animate: Boolean(options.animate),
-                direction: options.direction || "neutral",
             });
         }
     } catch (err) {
-        if (reqId !== _dashReqId || !isActive() || !root.isConnected) return;
+        const liveRoot = document.getElementById("appRoot");
+        if (reqId !== _dashReqId || !isActive() || !liveRoot || !liveRoot.isConnected) return;
         if (err && err.code === "init_data_expired") return;
         if (hasCached) {
             showToast(err.message || "Не удалось обновить данные кабинета", "error");
             return;
         }
-        root.innerHTML = `
+        setCabinetNavVisible(false);
+        liveRoot.innerHTML = `
             <section class="card card-center">
                 <div class="card-title">Не удалось загрузить кабинет</div>
                 <p class="muted">${escapeHtml(err.message || "Попробуйте обновить экран")}</p>
                 <button id="retryDashBtn" type="button" class="btn btn-primary btn-sm">Повторить</button>
             </section>
         `;
-        const retry = root.querySelector("#retryDashBtn");
-        if (retry) retry.addEventListener("click", () => loadAndRenderUserCabinet(root, options));
+        const retry = liveRoot.querySelector("#retryDashBtn");
+        if (retry) retry.addEventListener("click", () => loadAndRenderUserCabinet(document.getElementById("appRoot") || liveRoot, options));
     }
 }
 
@@ -322,12 +360,10 @@ function _setCabinetBackButton(onBack) {
     setPageBackButton(onBack);
 }
 
-function _render(root, { preserveScroll = true, loadOptions = _state.loadOptions, animate = false, direction = "neutral" } = {}) {
+function _render(initialRoot, { preserveScroll = true, preserveDetails = false, remount = false, loadOptions = _state.loadOptions } = {}) {
     const d = _state.data;
-    if (!d) return;
-    const prevGuideOpen = Boolean(root.querySelector("#connectGuide")?.open);
-    const prevAddDeviceOpen = Boolean(root.querySelector("#connectAddDeviceDetails")?.open);
-    const prevScrollY = preserveScroll ? window.scrollY : 0;
+    const prevRoot = initialRoot || document.getElementById("appRoot");
+    if (!d || !prevRoot) return prevRoot;
     const stdActive = Boolean(d.standard && d.standard.active);
     const wiActive = _wiHasActivePeriod(d.wi);
     const hasAny = stdActive || wiActive;
@@ -351,51 +387,56 @@ function _render(root, { preserveScroll = true, loadOptions = _state.loadOptions
         _state.tab = hasAny ? "connect" : "tariffs";
     }
 
+    const prevBody = prevRoot.querySelector("#userTabBody");
+    const isSameTab = Boolean(prevBody && prevBody.dataset.tab === _state.tab);
+    const savedDetails = (preserveDetails && isSameTab) ? _captureDetailStates(prevBody) : null;
+    const prevScrollY = preserveScroll ? window.scrollY : 0;
+
     _syncTopbarProfile(d);
 
+    const root = remount ? remountAppRoot(prevRoot) : prevRoot;
     let body = root.querySelector("#userTabBody");
-    let nav = root.querySelector("#cabinetNav");
-    const isFreshShell = !body || !nav;
-    if (isFreshShell) {
-        root.innerHTML = `
-            <div id="userTabBody" class="app-main"></div>
-            <nav id="cabinetNav" class="bottom-nav" aria-label="Разделы кабинета">
-                ${navTabs.map((t) => `
-                    <button type="button" class="nav-item" data-utab="${t.id}">
-                        ${t.icon}
-                        <span>${escapeHtml(t.label)}</span>
-                    </button>
-                `).join("")}
-            </nav>
-        `;
+    if (!body) {
+        root.innerHTML = `<div id="userTabBody" class="stack-md"></div>`;
         body = root.querySelector("#userTabBody");
-        nav = root.querySelector("#cabinetNav");
-        nav.querySelectorAll("[data-utab]").forEach((b) => {
-            b.addEventListener("click", () => {
-                const nextTab = b.dataset.utab;
-                if (!nextTab || _state.tab === nextTab) return;
-                const prevIdx = navTabs.findIndex((t) => t.id === _state.tab);
-                const nextIdx = navTabs.findIndex((t) => t.id === nextTab);
-                const dir = prevIdx !== -1 && nextIdx !== -1
-                    ? (nextIdx > prevIdx ? "forward" : "backward")
-                    : "neutral";
-                _state.tab = nextTab;
-                _render(root, { preserveScroll: false, animate: true, direction: dir });
-                _scrollTopSmooth();
+    }
+    body.dataset.tab = _state.tab;
+
+    const nav = document.getElementById("cabinetNav");
+    if (nav) {
+        if (!nav.dataset.bound) {
+            nav.dataset.bound = "1";
+            nav.innerHTML = navTabs.map((t) => `
+                <button type="button" class="nav-item" data-utab="${t.id}">
+                    ${t.icon}
+                    <span>${escapeHtml(t.label)}</span>
+                </button>
+            `).join("");
+            nav.querySelectorAll("[data-utab]").forEach((b) => {
+                b.addEventListener("click", () => {
+                    const nextTab = b.dataset.utab;
+                    if (!nextTab || _state.tab === nextTab) return;
+                    const curRoot = document.getElementById("appRoot");
+                    _pauseAllVideos(curRoot);
+                    _state.tab = nextTab;
+                    _render(curRoot, { preserveScroll: false, remount: true });
+                    window.scrollTo(0, 0);
+                });
             });
+        }
+        nav.querySelectorAll("[data-utab]").forEach((b) => {
+            const isCurrent = _state.tab === b.dataset.utab;
+            b.classList.toggle("active", isCurrent);
+            if (isCurrent) b.setAttribute("aria-current", "page");
+            else b.removeAttribute("aria-current");
         });
+        setCabinetNavVisible(true);
     }
 
-    nav.querySelectorAll("[data-utab]").forEach((b) => {
-        const isCurrent = _state.tab === b.dataset.utab;
-        b.classList.toggle("active", isCurrent);
-        if (isCurrent) b.setAttribute("aria-current", "page");
-        else b.removeAttribute("aria-current");
-    });
-
-    const reload = (extraOpts = {}) => loadAndRenderUserCabinet(root, {
+    const reload = (extraOpts = {}) => loadAndRenderUserCabinet(document.getElementById("appRoot") || root, {
         ...(loadOptions || {}),
         resetTab: false,
+        skipStaleRender: !extraOpts.tab,
         ...extraOpts,
     });
 
@@ -410,16 +451,10 @@ function _render(root, { preserveScroll = true, loadOptions = _state.loadOptions
         _renderMoreTab(body, d, root);
     } else if (_state.tab === "guides") {
         const goBack = () => {
-            body.querySelectorAll("video").forEach((v) => {
-                try {
-                    if (!v.paused) v.pause();
-                } catch {
-                    // Non-critical
-                }
-            });
+            _pauseAllVideos(body);
             _setCabinetBackButton(null);
             _state.tab = _state.guidesReturnTab || "connect";
-            _render(root, { preserveScroll: false, animate: true, direction: "backward" });
+            _render(document.getElementById("appRoot"), { preserveScroll: false, remount: true });
             requestAnimationFrame(() => window.scrollTo(0, _state.guidesReturnScrollY || 0));
         };
         _setCabinetBackButton(goBack);
@@ -428,23 +463,20 @@ function _render(root, { preserveScroll = true, loadOptions = _state.loadOptions
         const goBackProfile = () => {
             _setCabinetBackButton(null);
             _state.tab = _state.profileReturnTab || "connect";
-            _render(root, { preserveScroll: false, animate: true, direction: "backward" });
+            _render(document.getElementById("appRoot"), { preserveScroll: false, remount: true });
+            requestAnimationFrame(() => window.scrollTo(0, _state.profileReturnScrollY || 0));
         };
         _setCabinetBackButton(goBackProfile);
         _renderProfileTab(body, d, reload, goBackProfile);
     }
 
-    if (prevAddDeviceOpen) {
-        const nextAddDev = root.querySelector("#connectAddDeviceDetails");
-        if (nextAddDev) nextAddDev.open = true;
-    }
-    if (prevGuideOpen) {
-        const nextGuide = root.querySelector("#connectGuide");
-        if (nextGuide) nextGuide.open = true;
+    if (savedDetails) {
+        _restoreDetailStates(body, savedDetails);
     }
     if (preserveScroll && prevScrollY > 0 && _state.tab !== "profile" && _state.tab !== "guides") {
         window.scrollTo(0, prevScrollY);
     }
+    return root;
 }
 
 function _buildGuideHtml() {
@@ -490,12 +522,15 @@ function _bindGuideEvents(container, root) {
         btn.addEventListener("click", () => {
             _state.platform = btn.dataset.platform;
             const guideWasOpen = Boolean(container.querySelector("#connectGuide")?.open);
-            _render(root);
+            const nextRoot = _render(document.getElementById("appRoot") || root, {
+                preserveScroll: true,
+                preserveDetails: true,
+            });
             if (guideWasOpen) {
-                const nextGuide = root.querySelector("#connectGuide");
+                const nextGuide = nextRoot?.querySelector("#connectGuide");
                 if (nextGuide) nextGuide.open = true;
             }
-            root.querySelector(`[data-platform="${_state.platform}"]`)?.focus({ preventScroll: true });
+            nextRoot?.querySelector(`[data-platform="${_state.platform}"]`)?.focus({ preventScroll: true });
         });
     });
     container.querySelectorAll("[data-download]").forEach((btn) => {
@@ -559,14 +594,14 @@ function _renderConnectTab(body, d, reload, root) {
         `;
         body.querySelector("#goTariffsBtn").addEventListener("click", () => {
             _state.tab = "tariffs";
-            _render(root, { preserveScroll: false });
-            _scrollTopSmooth();
+            _render(document.getElementById("appRoot") || root, { preserveScroll: false, remount: true });
+            window.scrollTo(0, 0);
         });
         body.querySelector("#openGuidesFromInactiveBtn")?.addEventListener("click", () => {
             _state.guidesReturnTab = "connect";
             _state.guidesReturnScrollY = window.scrollY;
             _state.tab = "guides";
-            _render(root, { preserveScroll: false });
+            _render(document.getElementById("appRoot") || root, { preserveScroll: false, remount: true });
             window.scrollTo(0, 0);
         });
         _bindGuideEvents(body, root);
@@ -812,16 +847,16 @@ function _renderConnectTab(body, d, reload, root) {
     body.querySelectorAll("[data-jump-tariffs]").forEach((btn) => {
         btn.addEventListener("click", () => {
             _state.tab = "tariffs";
-            _render(root, { preserveScroll: false });
-            _scrollTopSmooth();
+            _render(document.getElementById("appRoot") || root, { preserveScroll: false, remount: true });
+            window.scrollTo(0, 0);
         });
     });
     body.querySelectorAll("[data-quick-buy]").forEach((btn) => {
         btn.addEventListener("click", () => {
             if (payDisabled) {
                 _state.tab = "tariffs";
-                _render(root, { preserveScroll: false });
-                _scrollTopSmooth();
+                _render(document.getElementById("appRoot") || root, { preserveScroll: false, remount: true });
+                window.scrollTo(0, 0);
                 return;
             }
             const target = btn.dataset.quickBuy;
@@ -878,7 +913,7 @@ function _renderConnectTab(body, d, reload, root) {
         _state.guidesReturnTab = "connect";
         _state.guidesReturnScrollY = window.scrollY;
         _state.tab = "guides";
-        _render(root, { preserveScroll: false });
+        _render(document.getElementById("appRoot") || root, { preserveScroll: false, remount: true });
         window.scrollTo(0, 0);
     });
     body.querySelector("#connectSupportBtn")?.addEventListener("click", () => {
@@ -1165,7 +1200,13 @@ function _renderTariffsTab(body, d, reload) {
         _openStandardDevicesModal(d, reload, modalHelpers);
     });
 
-    const rerenderTariffs = () => _renderTariffsTab(body, _state.data || d, reload);
+    const rerenderTariffs = (focusedId) => {
+        const sy = window.scrollY;
+        const curBody = document.getElementById("userTabBody") || body;
+        _renderTariffsTab(curBody, _state.data || d, reload);
+        window.scrollTo(0, sy);
+        if (focusedId) curBody.querySelector(`#${focusedId}`)?.focus({ preventScroll: true });
+    };
     _bindAutoRenewToggle(body.querySelector("#stdAutoRenewChk"), "standard", "standard", rerenderTariffs);
 
     const wiBuyBtn = body.querySelector("#wiBuyBtn");
@@ -1206,7 +1247,7 @@ function _bindAutoRenewToggle(chk, scope, stateKey, onChanged = null) {
                 _state.data[stateKey].auto_renew_enabled = nextVal;
             }
             showToast(nextVal ? "Автопродление включено" : "Автопродление выключено");
-            if (typeof onChanged === "function") onChanged();
+            if (typeof onChanged === "function") onChanged(chk.id);
         } catch (err) {
             chk.checked = !nextVal;
             if (_state.data && _state.data[stateKey]) {
@@ -1614,7 +1655,7 @@ function _renderMoreTab(body, d, root) {
                 <button id="copyRefBtn" type="button" class="btn">${_ICONS.copy} Копировать</button>
             </div>
             ${invitedUsers.length ? `
-                <details class="guide-details" style="margin-top:4px;">
+                <details id="moreRefInvitedDetails" class="guide-details" style="margin-top:4px;">
                     <summary class="guide-summary">
                         <span>Приглашённые пользователи (${invitedUsers.length})</span>
                         <span class="disclosure-pill"><span>Показать</span>${_ICONS.chevronDown}</span>
@@ -1633,7 +1674,7 @@ function _renderMoreTab(body, d, root) {
                 </details>
             ` : ""}
             ${leaderboard.length ? `
-                <details class="guide-details" style="margin-top:4px;">
+                <details id="moreRefLeaderboardDetails" class="guide-details" style="margin-top:4px;">
                     <summary class="guide-summary">
                         <span>Рейтинг лидеров ${ref.user_rank ? `(Ваше место: #${ref.user_rank})` : ""}</span>
                         <span class="disclosure-pill"><span>Показать</span>${_ICONS.chevronDown}</span>
@@ -1690,7 +1731,7 @@ function _renderMoreTab(body, d, root) {
         _state.guidesReturnTab = "more";
         _state.guidesReturnScrollY = window.scrollY;
         _state.tab = "guides";
-        _render(root, { preserveScroll: false });
+        _render(document.getElementById("appRoot") || root, { preserveScroll: false, remount: true });
         window.scrollTo(0, 0);
     });
     body.querySelector("#shareRefBtn").addEventListener("click", () => openExternalLink(shareUrl));

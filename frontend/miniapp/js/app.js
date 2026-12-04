@@ -1,5 +1,5 @@
 import { api, setOnInitDataExpired } from "./api.js?v=2.8.0";
-import { closeAllModals, escapeHtml, setPageBackButton, showToast } from "./ui.js?v=2.8.0";
+import { closeAllModals, escapeHtml, remountAppRoot, setCabinetNavVisible, setPageBackButton, showToast } from "./ui.js?v=2.8.0";
 import { clearBroadcastPollTimer, renderAdminBroadcastsView } from "./views/admin_broadcasts.js?v=2.8.0";
 import { renderAdminFinancesView } from "./views/admin_finances.js?v=2.8.0";
 import { renderAdminOverviewView } from "./views/admin_overview.js?v=2.8.0";
@@ -109,7 +109,7 @@ const appState = {
         appState.adminTab = "users";
         appState.selectedNodeId = null;
         appState.selectedUserId = id;
-        _renderAdminView({ animate: true, direction: "forward" });
+        _renderAdminView();
     },
     onOpenNode: (nodeId) => {
         const id = nodeId == null ? null : _parsePositiveInt(nodeId);
@@ -122,7 +122,7 @@ const appState = {
         if (id != null && (!appState.nodesLoaded || !appState.nodes.some((n) => n.id === id))) {
             appState.nodesLoaded = false;
         }
-        _renderAdminView({ animate: true, direction: "forward" });
+        _renderAdminView();
     },
     onOpenFinances: (query = "", attentionOnly = false, subTab = "orders") => {
         closeAllModals();
@@ -141,7 +141,7 @@ const appState = {
         appState.selectedNodeId = null;
         appState.selectedUserId = null;
         window.scrollTo(0, 0);
-        _renderAdminView({ animate: true, direction: "forward" });
+        _renderAdminView();
     },
     onOpenAudit: (query = "") => {
         closeAllModals();
@@ -154,7 +154,7 @@ const appState = {
         appState.selectedNodeId = null;
         appState.selectedUserId = null;
         window.scrollTo(0, 0);
-        _renderAdminView({ animate: true, direction: "forward" });
+        _renderAdminView();
     },
     onOpenUsersFilter: (filter = "all", query = "") => {
         closeAllModals();
@@ -167,7 +167,7 @@ const appState = {
         appState.selectedNodeId = null;
         appState.selectedUserId = null;
         window.scrollTo(0, 0);
-        _renderAdminView({ animate: true, direction: "forward" });
+        _renderAdminView();
     },
     onOpenBroadcasts: () => {
         closeAllModals();
@@ -176,7 +176,7 @@ const appState = {
         appState.selectedNodeId = null;
         appState.selectedUserId = null;
         window.scrollTo(0, 0);
-        _renderAdminView({ animate: true, direction: "forward" });
+        _renderAdminView();
     },
     onOpenSubscription: (nodeId = null) => {
         const id = nodeId == null ? null : _parsePositiveInt(nodeId);
@@ -187,7 +187,7 @@ const appState = {
         appState.selectedUserId = null;
         appState.pendingSubscriptionNodeId = id;
         window.scrollTo(0, 0);
-        _renderAdminView({ animate: true, direction: "forward" });
+        _renderAdminView();
     },
 };
 
@@ -248,6 +248,7 @@ function _syncModeSwitch() {
     if (shell) shell.classList.toggle("mode-admin", inAdminMode);
     if (inAdminMode) {
         delete document.body.dataset.tier;
+        setCabinetNavVisible(false);
     }
     if (profilePill) {
         profilePill.hidden = !appState.user;
@@ -267,17 +268,8 @@ function _syncModeSwitch() {
     });
 }
 
-function _remountAppRoot(root) {
-    if (!root || !root.parentNode) return root;
-    const next = document.createElement("main");
-    next.id = "appRoot";
-    next.className = "app-main";
-    root.replaceWith(next);
-    return next;
-}
-
 async function _renderAdminView(options = {}) {
-    const { cabinetTab = null } = options;
+    const { cabinetTab = null, returnScrollY = null } = options;
     let root = document.getElementById("appRoot");
     if (!root) return;
     const seq = ++_tabSwitchSeq;
@@ -288,10 +280,11 @@ async function _renderAdminView(options = {}) {
         appState.selectedNodeId = null;
         appState.selectedUserId = null;
         _updateTelegramBackButton(null);
-        root = _remountAppRoot(root);
+        root = remountAppRoot(root);
         await loadAndRenderUserCabinet(root, {
             isActive: () => seq === _tabSwitchSeq && appState.mode === "cabinet",
             tab: cabinetTab,
+            returnScrollY,
         });
         return;
     }
@@ -304,7 +297,7 @@ async function _renderAdminView(options = {}) {
     let nodesFetchError = null;
 
     if (appState.adminTab === "nodes" && appState.selectedNodeId != null) {
-        root = _remountAppRoot(root);
+        root = remountAppRoot(root);
         if (!appState.nodesLoaded) {
             root.innerHTML = `<section class="card card-center"><div class="muted">Загрузка ноды...</div></section>`;
             nodesFetchedThisRender = true;
@@ -324,7 +317,7 @@ async function _renderAdminView(options = {}) {
                 appState.selectedNodeId = null;
                 _updateTelegramBackButton(null);
                 window.scrollTo(0, 0);
-                _renderAdminView({ animate: true, direction: "backward" });
+                _renderAdminView();
             };
             _updateTelegramBackButton(onBack);
             root.innerHTML = `
@@ -348,7 +341,7 @@ async function _renderAdminView(options = {}) {
                 appState.selectedNodeId = null;
                 _updateTelegramBackButton(null);
                 window.scrollTo(0, 0);
-                _renderAdminView({ animate: true, direction: "backward" });
+                _renderAdminView();
             };
             _updateTelegramBackButton(onBack);
             renderNodeDetailView(root, node, onBack, _reloadNodesAndRender, appState.nodes || [], appState.onOpenSubscription);
@@ -359,7 +352,7 @@ async function _renderAdminView(options = {}) {
     }
 
     if (appState.adminTab === "users" && appState.selectedUserId != null) {
-        root = _remountAppRoot(root);
+        root = remountAppRoot(root);
         const usersList = (appState.usersData && appState.usersData.users) || [];
         const userSummary = usersList.find((u) => u.id === appState.selectedUserId) || {
             id: appState.selectedUserId,
@@ -369,7 +362,7 @@ async function _renderAdminView(options = {}) {
             appState.selectedUserId = null;
             _updateTelegramBackButton(null);
             window.scrollTo(0, 0);
-            _renderAdminView({ animate: true, direction: "backward" });
+            _renderAdminView();
         };
         const onReloadUser = async () => {
             const q = appState.usersQuery || "";
@@ -410,7 +403,7 @@ async function _renderAdminView(options = {}) {
     const isFreshShell = !tabsBar || !pageTitleEl || !body;
 
     if (isFreshShell) {
-        root = _remountAppRoot(root);
+        root = remountAppRoot(root);
         const tabsHtml = _ADMIN_TABS
             .map((t) => `<button type="button" class="tab-btn" data-atab="${t.id}">${t.label}</button>`)
             .join("");
@@ -419,7 +412,7 @@ async function _renderAdminView(options = {}) {
             <div class="admin-page-head">
                 <h1 id="adminPageTitle" class="admin-page-title"></h1>
             </div>
-            <div id="adminTabBody" class="app-main"></div>
+            <div id="adminTabBody" class="stack-md"></div>
         `;
         tabsBar = root.querySelector("#adminTabsBar");
         pageTitleEl = root.querySelector("#adminPageTitle");
@@ -433,15 +426,10 @@ async function _renderAdminView(options = {}) {
                 if (appState.adminTab === "broadcasts" && nextTab !== "broadcasts") {
                     clearBroadcastPollTimer();
                 }
-                const prevIdx = _ADMIN_TABS.findIndex((t) => t.id === appState.adminTab);
-                const nextIdx = _ADMIN_TABS.findIndex((t) => t.id === nextTab);
-                const dir = prevIdx !== -1 && nextIdx !== -1
-                    ? (nextIdx > prevIdx ? "forward" : "backward")
-                    : "neutral";
                 appState.adminTab = nextTab;
                 appState.selectedNodeId = null;
                 appState.selectedUserId = null;
-                _renderAdminView({ animate: true, direction: dir });
+                _renderAdminView();
             });
         });
     }
@@ -501,7 +489,7 @@ async function _renderAdminView(options = {}) {
             }
             renderNodesView(body, appState, _reloadNodesAndRender, (id) => {
                 appState.selectedNodeId = id;
-                _renderAdminView({ animate: true, direction: "forward" });
+                _renderAdminView();
             });
         } else if (appState.adminTab === "subscription") {
             let subNodesErr = null;
@@ -560,7 +548,7 @@ async function _renderAdminView(options = {}) {
             }
             renderAdminUsersView(body, appState, (u) => {
                 appState.selectedUserId = u.id;
-                _renderAdminView({ animate: true, direction: "forward" });
+                _renderAdminView();
             });
         } else if (appState.adminTab === "broadcasts") {
             let bcErr = null;
@@ -687,6 +675,7 @@ async function _reloadNodesAndRender({ skipRender = false, removeNodeId = null, 
 setOnInitDataExpired(() => {
     clearBroadcastPollTimer();
     closeAllModals();
+    setCabinetNavVisible(false);
     if (!appState.initDataExpiredShown) {
         appState.initDataExpiredShown = true;
         showToast("Сессия Telegram устарела. Закройте и откройте Mini App заново.", "error");
@@ -717,10 +706,7 @@ async function bootstrap() {
                 closeAllModals();
                 appState.mode = nextMode;
                 window.scrollTo(0, 0);
-                _renderAdminView({
-                    animate: true,
-                    direction: nextMode === "admin" ? "forward" : "backward",
-                });
+                _renderAdminView();
             });
         });
     }
@@ -731,13 +717,12 @@ async function bootstrap() {
             if (!appState.user) return;
             if (appState.mode === "cabinet" && getCabinetTab() === "profile") return;
             closeAllModals();
-            const switchingMode = appState.mode !== "cabinet";
+            const savedScrollY = appState.mode === "cabinet" ? window.scrollY : 0;
             appState.mode = "cabinet";
             window.scrollTo(0, 0);
             _renderAdminView({
-                animate: true,
-                direction: switchingMode ? "backward" : "forward",
                 cabinetTab: "profile",
+                returnScrollY: savedScrollY,
             });
         });
     }
