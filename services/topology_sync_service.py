@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from config.enums import ServerHealthState, ServerLifecycleStatus
 from database.models import Server
 from database.repositories.servers_repo import (
+    extract_extra_int_id_set,
     get_all_servers,
     get_server_role,
     get_server_xray_api_url,
@@ -197,21 +198,6 @@ def _extract_bridge_uuid(server: Server) -> str | None:
         return None
 
 
-def _extract_int_id_set(extra: dict[str, Any] | None, key: str) -> set[int]:
-    """Return validated set of integer server IDs from an extra_data list field."""
-    if not isinstance(extra, dict):
-        return set()
-    result: set[int] = set()
-    for raw_id in extra.get(key) or []:
-        if isinstance(raw_id, bool):
-            continue
-        with contextlib.suppress(TypeError, ValueError):
-            val = int(raw_id)
-            if val > 0:
-                result.add(val)
-    return result
-
-
 def _resolve_eu_relay_port(eu_extra: dict[str, Any] | None) -> int:
     """Return validated EU hub relay port (1..65535), falling back to 443."""
     if isinstance(eu_extra, dict):
@@ -306,7 +292,7 @@ def build_v2_topology_links(
     valid_eu_ids = {eu.id for eu, _ip, _dom, _b_uid in valid_eu}
 
     def _effective_manual_blocked(rh_extra: dict[str, Any] | None) -> set[int]:
-        raw_manual = _extract_int_id_set(rh_extra, "manual_blocked_eu_ids")
+        raw_manual = extract_extra_int_id_set(rh_extra, "manual_blocked_eu_ids")
         # Fail-safe: if every valid eu_hub is manually excluded, ignore manual mask rather than blackholing all traffic
         return raw_manual if (valid_eu_ids - raw_manual) else set()
 
@@ -378,7 +364,7 @@ def build_v2_topology_links(
         seen_bi_locs: set[str] = set()
 
         rh_extra = rh.extra_data if isinstance(rh.extra_data, dict) else {}
-        blocked_eu_ids = _extract_int_id_set(rh_extra, "blocked_eu_ids")
+        blocked_eu_ids = extract_extra_int_id_set(rh_extra, "blocked_eu_ids")
         manual_blocked_eu_ids = _effective_manual_blocked(rh_extra)
 
         non_manual_eu = [item for item in valid_eu if item[0].id not in manual_blocked_eu_ids]

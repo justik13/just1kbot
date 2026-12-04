@@ -49,20 +49,22 @@ from config.constants import (
     WHITE_INTERNET_CAPABILITY,
     WHITE_INTERNET_SUB_PATH_PREFIX,
 )
-from config.enums import ServerLifecycleStatus
 from config.settings import get_settings
 from database.connection import session_scope
 from database.models import Server
 from database.repositories.servers_repo import (
     derive_v2_capabilities,
+    extract_extra_int_id_set,
     get_all_servers,
     get_server_by_id,
     get_server_role,
     get_server_xray_api_url,
+    is_eu_hub_enabled,
     is_v2_node_server,
     is_vless_capable_server,
     is_vless_sync_target_server,
     merge_v2_extra_data,
+    prune_ru_hub_bridge_state,
     update_server,
     update_server_health_snapshot,
     update_server_xray_epoch_cas,
@@ -531,9 +533,8 @@ async def clear_eu_bridge_block_state_on_ru_hubs(
         if get_server_role(srv) != "ru_hub":
             continue
         extra = srv.extra_data if isinstance(srv.extra_data, dict) else {}
-        raw_blocked = extra.get("blocked_eu_ids") or []
         bh_state = extra.get("bridge_health_state") if isinstance(extra.get("bridge_health_state"), dict) else {}
-        has_blocked = any(str(x).isdigit() and int(x) == target_eu_id for x in raw_blocked)
+        has_blocked = target_eu_id in extract_extra_int_id_set(extra, "blocked_eu_ids")
         has_bh = eu_key in bh_state
         if not has_blocked and not has_bh:
             continue
@@ -542,27 +543,7 @@ async def clear_eu_bridge_block_state_on_ru_hubs(
         if fresh_ru is None:
             continue
         ru_extra = dict(fresh_ru.extra_data or {})
-        changed = False
-
-        fresh_blocked = [
-            int(x) for x in (ru_extra.get("blocked_eu_ids") or [])
-            if str(x).isdigit() and int(x) != target_eu_id
-        ]
-        if len(fresh_blocked) != len(ru_extra.get("blocked_eu_ids") or []):
-            if fresh_blocked:
-                ru_extra["blocked_eu_ids"] = sorted(set(fresh_blocked))
-            else:
-                ru_extra.pop("blocked_eu_ids", None)
-            changed = True
-
-        fresh_bh = dict(ru_extra.get("bridge_health_state") or {})
-        if eu_key in fresh_bh:
-            fresh_bh.pop(eu_key, None)
-            if fresh_bh:
-                ru_extra["bridge_health_state"] = fresh_bh
-            else:
-                ru_extra.pop("bridge_health_state", None)
-            changed = True
+        changed = prune_ru_hub_bridge_state(ru_extra, {target_eu_id})
 
         if changed:
             await update_server(session, fresh_ru, extra_data=ru_extra)
@@ -695,12 +676,10 @@ async def _evaluate_ru_hub_bridge_health(
             else:
                 ru_extra = dict(fresh_ru.extra_data or {})
                 bh_state: dict[str, dict[str, Any]] = dict(ru_extra.get("bridge_health_state") or {})
-                manual_blocked = {
-                    int(x) for x in (ru_extra.get("manual_blocked_eu_ids") or []) if str(x).isdigit()
-                }
+                manual_blocked = extract_extra_int_id_set(ru_extra, "manual_blocked_eu_ids")
                 raw_active_auto = all_enabled_eu_ids - manual_blocked
                 active_auto_eu_ids = raw_active_auto if raw_active_auto else all_enabled_eu_ids
-                prev_blocked = {int(x) for x in (ru_extra.get("blocked_eu_ids") or []) if str(x).isdigit()}
+                prev_blocked = extract_extra_int_id_set(ru_extra, "blocked_eu_ids")
                 new_blocked = {eid for eid in prev_blocked if eid in active_auto_eu_ids}
                 bh_changed = new_blocked != prev_blocked
                 now_wall = time.time()
@@ -980,7 +959,7 @@ async def check_node_resources_and_alerts(bot: Bot):
             _dom = _extract_domain(_srv)
             if _dom:
                 eu_hubs_by_domain[_dom] = _srv
-            if _srv.is_active and getattr(_srv, "lifecycle_status", None) in (None, ServerLifecycleStatus.ACTIVE):
+            if is_eu_hub_enabled(_srv):
                 all_enabled_eu_ids.add(_srv.id)
 
     probe_timeout = aiohttp.ClientTimeout(

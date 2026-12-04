@@ -23,12 +23,15 @@ from database.repositories.servers_repo import (
     create_server,
     delete_server,
     derive_v2_capabilities,
+    extract_extra_int_id_set,
     get_all_servers,
     get_server_by_api_url,
     get_server_by_id,
     get_server_role,
     get_server_xray_api_url,
+    is_eu_hub_enabled,
     merge_v2_extra_data,
+    prune_ru_hub_bridge_state,
     update_server,
 )
 from database.connection import queue_post_commit_task, session_scope
@@ -283,12 +286,8 @@ def serialize_server_node(server: Server) -> dict[str, Any]:
             if isinstance(extra.get("bridge_health_state"), dict)
             else {}
         ),
-        "blocked_eu_ids": [
-            int(x) for x in (extra.get("blocked_eu_ids") or []) if str(x).isdigit()
-        ],
-        "manual_blocked_eu_ids": sorted({
-            int(x) for x in (extra.get("manual_blocked_eu_ids") or []) if str(x).isdigit()
-        }),
+        "blocked_eu_ids": sorted(extract_extra_int_id_set(extra, "blocked_eu_ids")),
+        "manual_blocked_eu_ids": sorted(extract_extra_int_id_set(extra, "manual_blocked_eu_ids")),
         "last_successful_check": (
             server.last_successful_check.isoformat() if server.last_successful_check else None
         ),
@@ -760,41 +759,20 @@ async def update_node_settings(
                         status_code=400,
                     )
                 cleaned_manual = sorted({int(eid) for eid in manual_blocked_eu_ids})
-                active_eu_ids = {eid for eid, esrv in eu_by_id.items() if esrv.is_active}
+                active_eu_ids = {eid for eid, esrv in eu_by_id.items() if is_eu_hub_enabled(esrv)}
                 if active_eu_ids and active_eu_ids.issubset(set(cleaned_manual)):
                     raise AdminNodeServiceError(
                         "Нельзя вручную отключить все активные внешние шлюзы",
                         status_code=400,
                     )
-                prev_manual = sorted({
-                    int(x) for x in (extra.get("manual_blocked_eu_ids") or []) if str(x).isdigit()
-                })
+                prev_manual = sorted(extract_extra_int_id_set(extra, "manual_blocked_eu_ids"))
                 if cleaned_manual != prev_manual:
                     manual_exclusions_changed = True
                 if cleaned_manual:
                     extra["manual_blocked_eu_ids"] = cleaned_manual
+                    prune_ru_hub_bridge_state(extra, set(cleaned_manual))
                 else:
                     extra.pop("manual_blocked_eu_ids", None)
-                if cleaned_manual:
-                    manual_set = set(cleaned_manual)
-                    cur_auto_blocked = [
-                        int(x) for x in (extra.get("blocked_eu_ids") or [])
-                        if str(x).isdigit() and int(x) not in manual_set
-                    ]
-                    if cur_auto_blocked:
-                        extra["blocked_eu_ids"] = sorted(set(cur_auto_blocked))
-                    else:
-                        extra.pop("blocked_eu_ids", None)
-                    cur_bhs = extra.get("bridge_health_state")
-                    if isinstance(cur_bhs, dict):
-                        cleaned_bhs = {
-                            k: v for k, v in cur_bhs.items()
-                            if not (str(k).isdigit() and int(k) in manual_set)
-                        }
-                        if cleaned_bhs:
-                            extra["bridge_health_state"] = cleaned_bhs
-                        else:
-                            extra.pop("bridge_health_state", None)
             if in_standard is not None:
                 extra["in_standard"] = bool(in_standard)
             if in_white_internet is not None:
@@ -1111,27 +1089,7 @@ async def delete_node(
         if srv.id == server_id or get_server_role(srv) != "ru_hub":
             continue
         cur_extra = dict(srv.extra_data) if isinstance(srv.extra_data, dict) else {}
-        extra_changed = False
-        for list_key in ("blocked_eu_ids", "manual_blocked_eu_ids"):
-            raw_list = cur_extra.get(list_key)
-            if isinstance(raw_list, list):
-                filtered_list = [x for x in raw_list if str(x) != sid_key]
-                if filtered_list != raw_list:
-                    if filtered_list:
-                        cur_extra[list_key] = filtered_list
-                    else:
-                        cur_extra.pop(list_key, None)
-                    extra_changed = True
-        bhs = cur_extra.get("bridge_health_state")
-        if isinstance(bhs, dict) and sid_key in bhs:
-            new_bhs = dict(bhs)
-            new_bhs.pop(sid_key, None)
-            if new_bhs:
-                cur_extra["bridge_health_state"] = new_bhs
-            else:
-                cur_extra.pop("bridge_health_state", None)
-            extra_changed = True
-        if extra_changed:
+        if prune_ru_hub_bridge_state(cur_extra, {server_id}, include_manual=True):
             await update_server(session, srv, extra_data=cur_extra)
 
     from database.repositories.system_settings_repo import get_system_setting, set_system_setting
