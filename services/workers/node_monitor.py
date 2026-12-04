@@ -180,16 +180,11 @@ _EU_BRIDGE_CONFIG_KEYS = frozenset({
 })
 
 
-def _eu_bridge_effective_tuple(extra: dict[str, Any] | None) -> tuple[int, str, str, str]:
-    port, tr, xp, fp = resolve_effective_eu_bridge_config(extra)
-    return (port, tr, xp or "", fp)
-
-
 def _has_effective_eu_bridge_cfg_change(
     old_extra: dict[str, Any] | None,
     new_extra: dict[str, Any] | None,
 ) -> bool:
-    return _eu_bridge_effective_tuple(old_extra) != _eu_bridge_effective_tuple(new_extra)
+    return resolve_effective_eu_bridge_config(old_extra) != resolve_effective_eu_bridge_config(new_extra)
 
 
 class ServerMonitorState:
@@ -1894,6 +1889,7 @@ async def check_node_resources_and_alerts(bot: Bot):
             tel_alerts_to_send: list[tuple[str, str, Any]] = []
 
             last_apply = tel_extra.get("last_apply")
+            apply_failed_active = False
             if isinstance(last_apply, dict):
                 apply_status_raw = str(last_apply.get("status") or "").strip().lower()
                 apply_failed = (
@@ -1906,6 +1902,7 @@ async def check_node_resources_and_alerts(bot: Bot):
                     )
                 )
                 if apply_failed:
+                    apply_failed_active = True
                     err_text = str(
                         last_apply.get("rollback_error")
                         or last_apply.get("error")
@@ -1920,10 +1917,10 @@ async def check_node_resources_and_alerts(bot: Bot):
                         or ""
                     ).strip()
                     apply_key = applied_at_raw or f"{apply_status_raw}:{err_text[:60]}"
-                    if str(tel_extra.get("last_apply_retry_key") or "").strip() != apply_key:
+                    if not tel_extra.get("last_apply_retried"):
                         invalidate_pushed_topology_hash(server.id)
                         topology_dirty = True
-                        tel_extra_patch["last_apply_retry_key"] = apply_key
+                        tel_extra_patch["last_apply_retried"] = True
                     if str(tel_extra.get("last_apply_alert_ts") or "").strip() != apply_key:
                         tel_alerts_to_send.append((
                             "last_apply_alert_ts",
@@ -1935,16 +1932,10 @@ async def check_node_resources_and_alerts(bot: Bot):
                             ),
                             apply_key,
                         ))
-                else:
-                    if "last_apply_alert_ts" in tel_extra:
-                        tel_extra_patch["last_apply_alert_ts"] = None
-                    if "last_apply_retry_key" in tel_extra:
-                        tel_extra_patch["last_apply_retry_key"] = None
-            else:
-                if "last_apply_alert_ts" in tel_extra:
-                    tel_extra_patch["last_apply_alert_ts"] = None
-                if "last_apply_retry_key" in tel_extra:
-                    tel_extra_patch["last_apply_retry_key"] = None
+            if not apply_failed_active:
+                for _clr_key in ("last_apply_alert_ts", "last_apply_retried"):
+                    if _clr_key in tel_extra:
+                        tel_extra_patch[_clr_key] = None
 
             ssl_cert = tel_extra.get("ssl_cert")
             if isinstance(ssl_cert, dict):
@@ -2006,24 +1997,20 @@ async def check_node_resources_and_alerts(bot: Bot):
     # ru_hub bridge health evaluation always sees settled eu_hub states in the same cycle.
     non_ru_servers = [s for s in servers if get_server_role(s) != "ru_hub"]
     ru_servers = [s for s in servers if get_server_role(s) == "ru_hub"]
-    try:
-        for batch_start in range(0, len(non_ru_servers), CHECK_PARALLELISM):
-            batch = non_ru_servers[batch_start:batch_start + CHECK_PARALLELISM]
+    async def _run_group(group: list[Server]) -> None:
+        for batch_start in range(0, len(group), CHECK_PARALLELISM):
+            batch = group[batch_start:batch_start + CHECK_PARALLELISM]
             batch_results = await asyncio.gather(*(_check_one(s) for s in batch), return_exceptions=True)
             for res in batch_results:
                 if isinstance(res, Exception):
                     logger.error("Error in node_monitor batch check: %s", res)
 
+    try:
+        await _run_group(non_ru_servers)
         if eu_bridge_cfg_changed_ids:
             await _run_topology_sync_with_retry_tracking("monitor_cycle", only_changed=True)
             topology_dirty = is_topology_retry_pending()
-
-        for batch_start in range(0, len(ru_servers), CHECK_PARALLELISM):
-            batch = ru_servers[batch_start:batch_start + CHECK_PARALLELISM]
-            batch_results = await asyncio.gather(*(_check_one(s) for s in batch), return_exceptions=True)
-            for res in batch_results:
-                if isinstance(res, Exception):
-                    logger.error("Error in node_monitor batch check: %s", res)
+        await _run_group(ru_servers)
     finally:
         await shared_probe_sess.close()
 

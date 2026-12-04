@@ -757,18 +757,19 @@ async def test_node_monitor_last_apply_failure_invalidates_hash_once_per_failure
         # Cycle 1: new failure -> invalidates hash and triggers 1 topology sync retry
         await node_monitor.check_node_resources_and_alerts(SimpleNamespace())
         assert 10 not in topology_sync_service._last_pushed_payload_hashes
-        assert ru_hub.extra_data["last_apply_retry_key"] == "555"
+        assert ru_hub.extra_data["last_apply_retried"] is True
         topo_sync_mock.assert_awaited_once_with("monitor_cycle", only_changed=True)
 
-        # Cycle 2: same failure ts -> no repeat invalidation/sync storm
+        # Cycle 2: repeat apply failure with new ts -> no repeat invalidation/sync storm
         topo_sync_mock.reset_mock()
+        last_apply_payload["ts"] = 556
         topology_sync_service._last_pushed_payload_hashes[10] = ("epoch-ru", "abc123")
         await node_monitor.check_node_resources_and_alerts(SimpleNamespace())
         assert 10 in topology_sync_service._last_pushed_payload_hashes
         topo_sync_mock.assert_not_awaited()
 
-        # Cycle 3: recovery -> clears last_apply_retry_key
+        # Cycle 3: recovery -> clears last_apply_retried
         last_apply_payload.clear()
-        last_apply_payload.update({"ok": True, "ts": 556})
+        last_apply_payload.update({"ok": True, "ts": 557})
         await node_monitor.check_node_resources_and_alerts(SimpleNamespace())
-        assert "last_apply_retry_key" not in ru_hub.extra_data
+        assert "last_apply_retried" not in ru_hub.extra_data
