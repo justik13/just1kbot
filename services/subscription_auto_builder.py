@@ -72,7 +72,7 @@ _AUTO_INBOUNDS: tuple[dict[str, Any], ...] = (
     },
 )
 
-_AUTO_DNS_BOOTSTRAP_URL = "https://77.88.8.8/dns-query"
+_AUTO_DNS_BOOTSTRAP_URL = "https+local://77.88.8.8/dns-query"
 _AUTO_DNS_PROXY_SERVERS: tuple[str, ...] = (
     "https://1.1.1.1/dns-query",
     "https://8.8.8.8/dns-query",
@@ -312,11 +312,10 @@ def _build_dns_and_routing_rules(
             {
                 "address": _AUTO_DNS_BOOTSTRAP_URL,
                 "domains": bootstrap_domains,
-                "tag": "dns-bootstrap",
                 "skipFallback": True,
+                "finalQuery": True,
             }
         )
-        rules.append({"type": "field", "inboundTag": ["dns-bootstrap"], "outboundTag": "direct"})
 
     dns_servers.extend(_AUTO_DNS_PROXY_SERVERS)
     rules.append({"type": "field", "inboundTag": ["dns-proxy"], **proxy_target})
