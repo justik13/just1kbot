@@ -113,7 +113,8 @@ async def _ensure_user(session, ctx) -> User:
         username=ctx.username or None,
         first_name=ctx.first_name or None,
     )
-    assert user is not None
+    if user is None:
+        raise RuntimeError(f"Failed to onboard user telegram_id={ctx.telegram_id}")
     return user
 
 
