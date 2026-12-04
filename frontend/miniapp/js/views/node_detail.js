@@ -504,7 +504,23 @@ function _toNumIdSet(items) {
     return new Set((items || []).map((x) => Number(x)).filter(Number.isFinite));
 }
 
-function _bridgeRouteStatusChip(isManualBlocked, isBlocked, fails, entry) {
+function _getActiveEuIds(allNodes = []) {
+    return new Set(
+        (allNodes || [])
+            .filter(
+                (n) => n && n.role === "eu_hub" && n.is_active && (!n.lifecycle_status || String(n.lifecycle_status).toUpperCase() === "ACTIVE")
+            )
+            .map((n) => Number(n.id))
+            .filter(Number.isFinite)
+    );
+}
+
+function _isManualMaskInFailSafe(manualIds, activeEuIds) {
+    return activeEuIds.size > 0 && [...activeEuIds].every((id) => manualIds.has(id));
+}
+
+function _bridgeRouteStatusChip(isManualBlocked, isFailSafe, isBlocked, fails, entry) {
+    if (isManualBlocked && isFailSafe) return `<span class="chip chip-warn">Аварийный обход</span>`;
     if (isManualBlocked) return `<span class="chip chip-muted">Отключён вручную</span>`;
     if (isBlocked) return `<span class="chip chip-err">ТСПУ-блокировка</span>`;
     if (fails > 0) return `<span class="chip chip-warn">Сбои (${fails})</span>`;
@@ -512,14 +528,17 @@ function _bridgeRouteStatusChip(isManualBlocked, isBlocked, fails, entry) {
     return `<span class="chip chip-muted">Нет данных</span>`;
 }
 
-function _renderBridgeRouteRow({ label, ruId, euId, isManual, isBlocked, fails, entry, showToggle }) {
-    const badgeHtml = _bridgeRouteStatusChip(isManual, isBlocked, fails, entry);
+function _renderBridgeRouteRow({ label, ruId, euId, isManual, isFailSafe, isBlocked, fails, entry, showToggle }) {
+    const badgeHtml = _bridgeRouteStatusChip(isManual, isFailSafe, isBlocked, fails, entry);
     const toggleBtnHtml = showToggle
         ? `<button type="button" class="btn btn-sm ${isManual ? "btn-primary" : ""}" data-manual-ru="${ruId}" data-manual-eu="${euId}" data-manual-enable="${isManual ? "1" : "0"}" data-manual-target="${escapeHtml(label)}">${isManual ? "Включить" : "Отключить"}</button>`
         : "";
-    const errNote = !isManual && entry && entry.last_error && (isBlocked || fails > 0)
-        ? `<div class="meta-text" style="margin-top:2px;">${escapeHtml(String(entry.last_error).slice(0, 140))}</div>`
-        : "";
+    let noteHtml = "";
+    if (isManual && isFailSafe) {
+        noteHtml = `<div class="meta-text" style="margin-top:2px;">Единственный активный внешний шлюз — ручное отключение временно игнорируется</div>`;
+    } else if (!isManual && entry && entry.last_error && (isBlocked || fails > 0)) {
+        noteHtml = `<div class="meta-text" style="margin-top:2px;">${escapeHtml(String(entry.last_error).slice(0, 140))}</div>`;
+    }
     return `
         <div class="detail-item" style="grid-column: 1 / -1;">
             <div class="row" style="gap:8px; justify-content:space-between; align-items:center; flex-wrap:wrap;">
@@ -529,16 +548,19 @@ function _renderBridgeRouteRow({ label, ruId, euId, isManual, isBlocked, fails, 
                 </div>
                 ${toggleBtnHtml}
             </div>
-            ${errNote}
+            ${noteHtml}
         </div>
     `;
 }
 
 function _renderBridgeHealthCard(node, allNodes = []) {
+    const activeEuIds = _getActiveEuIds(allNodes);
+
     if (node.role === "ru_hub") {
         const bh = node.bridge_health_state && typeof node.bridge_health_state === "object" ? node.bridge_health_state : {};
         const blockedIds = _toNumIdSet(node.blocked_eu_ids);
         const manualIds = _toNumIdSet(node.manual_blocked_eu_ids);
+        const manualFailSafe = _isManualMaskInFailSafe(manualIds, activeEuIds);
         const euMap = new Map();
         (allNodes || []).forEach((n) => {
             if (n && n.role === "eu_hub") euMap.set(Number(n.id), n);
@@ -555,11 +577,13 @@ function _renderBridgeHealthCard(node, allNodes = []) {
             .map((eid) => {
                 const entry = bh[String(eid)] && typeof bh[String(eid)] === "object" ? bh[String(eid)] : null;
                 const euNode = euMap.get(eid);
+                const isManual = manualIds.has(eid);
                 return _renderBridgeRouteRow({
                     label: euNode ? `${euNode.name} (#${eid})` : `Внешний шлюз #${eid}`,
                     ruId: Number(node.id),
                     euId: eid,
-                    isManual: manualIds.has(eid),
+                    isManual,
+                    isFailSafe: isManual && manualFailSafe,
                     isBlocked: blockedIds.has(eid) || Boolean(entry && entry.blocked),
                     fails: Number(entry?.fails ?? entry?.consecutive_fails ?? 0),
                     entry,
@@ -588,11 +612,14 @@ function _renderBridgeHealthCard(node, allNodes = []) {
             .map((ru) => {
                 const bh = ru.bridge_health_state && typeof ru.bridge_health_state === "object" ? ru.bridge_health_state : {};
                 const entry = bh[String(euId)] && typeof bh[String(euId)] === "object" ? bh[String(euId)] : null;
+                const ruManualIds = _toNumIdSet(ru.manual_blocked_eu_ids);
+                const isManual = ruManualIds.has(euId);
                 return _renderBridgeRouteRow({
                     label: `${ru.name} (#${ru.id})`,
                     ruId: Number(ru.id),
                     euId,
-                    isManual: _toNumIdSet(ru.manual_blocked_eu_ids).has(euId),
+                    isManual,
+                    isFailSafe: isManual && _isManualMaskInFailSafe(ruManualIds, activeEuIds),
                     isBlocked: _toNumIdSet(ru.blocked_eu_ids).has(euId) || Boolean(entry && entry.blocked),
                     fails: Number(entry?.fails ?? entry?.consecutive_fails ?? 0),
                     entry,

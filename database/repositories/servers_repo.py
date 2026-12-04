@@ -78,6 +78,68 @@ def get_server_xray_api_url(server) -> str | None:
     return extra.get("xray_api_url") or getattr(server, "api_url", None)
 
 
+def is_eu_hub_enabled(server) -> bool:
+    """Return True if server is an active eu_hub in ACTIVE (or unset) lifecycle state."""
+    if not server or not bool(getattr(server, "is_active", False)):
+        return False
+    if get_server_role(server) != "eu_hub":
+        return False
+    return getattr(server, "lifecycle_status", None) in (None, ServerLifecycleStatus.ACTIVE)
+
+
+def extract_extra_int_id_set(extra: dict | None, key: str) -> set[int]:
+    """Return validated set of positive integer server IDs from an extra_data list field."""
+    if not isinstance(extra, dict):
+        return set()
+    result: set[int] = set()
+    for raw_id in extra.get(key) or []:
+        if isinstance(raw_id, bool):
+            continue
+        try:
+            val = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if val > 0:
+            result.add(val)
+    return result
+
+
+def prune_ru_hub_bridge_state(
+    extra: dict,
+    eu_ids: set[int],
+    *,
+    include_manual: bool = False,
+) -> bool:
+    """Remove target EU hub IDs from bridge block lists and health state in extra_data."""
+    if not isinstance(extra, dict) or not eu_ids:
+        return False
+    changed = False
+    list_keys = ("blocked_eu_ids", "manual_blocked_eu_ids") if include_manual else ("blocked_eu_ids",)
+    for list_key in list_keys:
+        raw_list = extra.get(list_key)
+        if not isinstance(raw_list, list):
+            continue
+        kept = sorted(extract_extra_int_id_set(extra, list_key) - eu_ids)
+        if kept != raw_list:
+            if kept:
+                extra[list_key] = kept
+            else:
+                extra.pop(list_key, None)
+            changed = True
+
+    bhs = extra.get("bridge_health_state")
+    if isinstance(bhs, dict):
+        eu_keys = {str(eid) for eid in eu_ids}
+        cleaned_bhs = {k: v for k, v in bhs.items() if k not in eu_keys}
+        if len(cleaned_bhs) != len(bhs):
+            if cleaned_bhs:
+                extra["bridge_health_state"] = cleaned_bhs
+            else:
+                extra.pop("bridge_health_state", None)
+            changed = True
+    return changed
+
+
 def derive_v2_capabilities(
     status_data: dict | None = None,
     health_data: dict | None = None,
