@@ -23,9 +23,8 @@ from database.repositories.servers_repo import (
     get_server_role,
     get_server_xray_api_url,
     is_v2_node_server,
-    normalize_bridge_fp,
     normalize_bridge_transport,
-    normalize_bridge_xhttp_path,
+    resolve_effective_eu_bridge_config,
     resolve_relay_port,
 )
 from database.repositories.system_settings_repo import (
@@ -218,24 +217,20 @@ def _resolve_eu_bridge_transport(
     """Return (transport, xhttp_path), failing safe to ('vision', None) if path is missing/invalid."""
     if not isinstance(eu_extra, dict):
         return "vision", None
-    transport = normalize_bridge_transport(eu_extra.get("bridge_transport")) or "vision"
-    if transport != "xhttp":
-        return "vision", None
-    path = normalize_bridge_xhttp_path(eu_extra.get("bridge_xhttp_path"))
-    if not path:
+    raw_tr = normalize_bridge_transport(eu_extra.get("bridge_transport")) or "vision"
+    _port, eff_tr, eff_xp, _fp = resolve_effective_eu_bridge_config(eu_extra)
+    if raw_tr == "xhttp" and eff_tr != "xhttp":
         logger.warning(
             "EU hub %s has bridge_transport='xhttp' without valid bridge_xhttp_path; failing safe to 'vision'.",
             eu_id if eu_id is not None else "?",
         )
-        return "vision", None
-    return "xhttp", path
+    return eff_tr, eff_xp
 
 
 def _resolve_eu_bridge_fp(eu_extra: dict[str, Any] | None) -> str:
     """Return validated EU hub bridge uTLS fingerprint, defaulting to DEFAULT_BRIDGE_FP."""
-    if isinstance(eu_extra, dict):
-        return normalize_bridge_fp(eu_extra.get("bridge_fp")) or DEFAULT_BRIDGE_FP
-    return DEFAULT_BRIDGE_FP
+    _port, _tr, _xp, fp = resolve_effective_eu_bridge_config(eu_extra)
+    return fp
 
 
 def _build_bridge_item(

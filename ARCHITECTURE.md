@@ -89,11 +89,11 @@
 - **Ретраи и ошибки:** экспоненциальный backoff на HTTP `502/503/504`, сетевые ошибки и таймауты. UUID в URL маскируются в логах.
 - **Эндпоинты `just1knode`, вызываемые со стороны бота:**
   - `GET /v1/health` — fail-closed проверка (`status == "ok"`, `xray_running is True`, `grpc_ok is True`), отдаёт `node_epoch`, `boot_id`, `starttime`, `capabilities`/`services`, `system_load`.
-  - `GET /v1/node/status` — auto-discovery v2 (`role`: `ru_hub`/`eu_hub`/`exit_node`, `country_code`, домены, CDN-домены, `bridge_uuid`, `xhttp_locations`, `sni_routes`, `last_apply`, `ssl_cert`; опциональный `location_code` подхватывается при наличии, иначе для `exit_node` назначается ботом).
+  - `GET /v1/node/status` — auto-discovery v2 (`role`: `ru_hub`/`eu_hub`/`exit_node`, `country_code`, домены, CDN-домены, `bridge_uuid`, `relay_port`, `bridge_transport`, `bridge_xhttp_path`, `bridge_fp`, `xhttp_locations`, `sni_routes`, `last_apply`, `ssl_cert`; опциональный `location_code` подхватывается при наличии, иначе для `exit_node` назначается ботом).
   - `PUT /v1/node/links` — пуш вычисленной топологии (SSOT = бот):
     - `exit_node`: `allowed_hub_ips`, `incoming_hubs`;
     - `eu_hub`: `allowed_ru_ips`, `exit_nodes`, `routes` (с детерминированным UUIDv5 по `(eu_id, exit_id, eu_bridge_uuid)`);
-    - `ru_hub`: `standard.bridges`, `bi.{bridges, locations, secret_base_path}`, опционально `probe_bridges`.
+    - `ru_hub`: `standard.bridges`, `bi.{bridges, locations, secret_base_path}`, опционально `probe_bridges` (с параметрами моста `eu_hub`: `port`, опционально `transport`/`xhttp_path`/`fp`).
   - `POST /v1/clients/sync` — синхронизация одного клиента (`client_id`, `desired_state`: `active`|`disabled`, `version`, `expected_node_epoch`, `idempotency_key`, `service`: `vless`|`white_internet`, `email`). Ответ маппится в `SyncResult`: `APPLIED`, `ALREADY_NEWER`, `FENCED` (бот маппит и HTTP `412` epoch fencing, и HTTP `409` конфликта `idempotency_key` в `FENCED`), `FAILED`, с полями `verified_epoch`, `verified_inbounds`, `all_inbounds_verified`.
   - `POST /v1/clients/batch-sync` — пакетная синхронизация (`{"clients": [...]}` → `succeeded`, `failed`; при `404` graceful fallback на поштучный sync).
   - `POST /v1/clients/inventory` — фактическое состояние клиентов в памяти Xray (`client_ids`, `service`).
@@ -105,7 +105,7 @@
 - **СУБД:** PostgreSQL 16 (`asyncpg`, пул соединений с `statement_timeout` и `idle_in_transaction_session_timeout`), SQLAlchemy 2 Async ORM (`database/models.py`), миграции Alembic (`alembic/versions/`).
 - **Ключевые таблицы (`database/models.py`) и репозитории (`database/repositories/`):**
   - `users` (`users_repo.py`) — Telegram-профиль, `referred_by`, флаги `financial_hold`/`topup_blocked`/`is_bot_blocked`/`is_deleted`, счётчики трафика;
-  - `servers` (`servers_repo.py`) — v2-ноды (`role`, unique `api_url`, `api_key` через `EncryptedString(critical=True)`, `health_state`, `lifecycle_status`, `capabilities`/`extra_data` JSONB включая per-node `ru_hub` параметры `fp`/`wi_fp`/`fragment_*`, `xray_instance_epoch`/`boot_id`/`starttime`);
+  - `servers` (`servers_repo.py`) — v2-ноды (`role`, unique `api_url`, `api_key` через `EncryptedString(critical=True)`, `health_state`, `lifecycle_status`, `capabilities`/`extra_data` JSONB включая per-node `ru_hub` параметры `fp`/`wi_fp`/`fragment_*` и `eu_hub` параметры моста `relay_port`/`bridge_transport`/`bridge_xhttp_path`/`bridge_fp`, `xray_instance_epoch`/`boot_id`/`starttime`);
   - `orders` — заказы (`standard`, `white_internet`, `topup`), статусы, уникальные partial-индексы на `external_id` и `(user_id, idempotency_key)`, `metadata` JSONB;
   - `account_ledger_entries` (`account_ledger_repo.py`) — append-only леджер в целых рублях с корзинами `real`/`bonus`, строгими CHECK-ограничениями формы записей (`payment_credit`, `purchase_debit`, `refund_debit`, `admin_adjustment`) и уникальными partial-индексами по `order_id` и `idempotency_key`;
   - `webhook_inbox` — идемпотентный приёмник вебхуков (`provider`, `event_key`, `status`, `payload` JSONB);

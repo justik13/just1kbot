@@ -63,12 +63,9 @@ from database.repositories.servers_repo import (
     is_v2_node_server,
     is_vless_capable_server,
     is_vless_sync_target_server,
-    normalize_bridge_xhttp_path,
-    resolve_bridge_fp_or_default,
-    resolve_bridge_transport_or_default,
-    resolve_relay_port,
     merge_v2_extra_data,
     prune_ru_hub_bridge_state,
+    resolve_effective_eu_bridge_config,
     update_server,
     update_server_health_snapshot,
     update_server_xray_epoch_cas,
@@ -99,6 +96,15 @@ OUTAGE_REMINDER_INTERVAL_SECONDS = 3600.0  # 1 час между повторн�
 # bounded parallel batches keeps one degraded node from freezing alerts for
 # every other node in the cycle.
 CHECK_PARALLELISM = 6
+
+
+_REMOVABLE_EXTRA_KEYS = (
+    "last_apply",
+    "ssl_cert",
+    "bridge_transport",
+    "bridge_xhttp_path",
+    "bridge_fp",
+)
 
 
 def _build_v2_extra_patch(
@@ -135,7 +141,7 @@ def _build_v2_extra_patch(
     for k, v in merged.items():
         if k not in base or base[k] != v:
             patch[k] = v
-    for k in ("last_apply", "ssl_cert"):
+    for k in _REMOVABLE_EXTRA_KEYS:
         if k in base and k not in merged:
             patch[k] = None
     return patch
@@ -148,7 +154,7 @@ def apply_v2_extra_patch(
     """Return a new extra_data dict with a _build_v2_extra_patch diff applied."""
     extra = dict(existing_extra) if isinstance(existing_extra, dict) else {}
     for pk, pv in patch.items():
-        if pv is None and pk in ("last_apply", "ssl_cert"):
+        if pv is None and pk in _REMOVABLE_EXTRA_KEYS:
             extra.pop(pk, None)
         else:
             extra[pk] = pv
@@ -175,15 +181,8 @@ _EU_BRIDGE_CONFIG_KEYS = frozenset({
 
 
 def _eu_bridge_effective_tuple(extra: dict[str, Any] | None) -> tuple[int, str, str, str]:
-    d = extra if isinstance(extra, dict) else {}
-    tr = resolve_bridge_transport_or_default(d.get("bridge_transport"))
-    xp = (normalize_bridge_xhttp_path(d.get("bridge_xhttp_path")) or "") if tr == "xhttp" else ""
-    return (
-        resolve_relay_port(d.get("relay_port")),
-        tr,
-        xp,
-        resolve_bridge_fp_or_default(d.get("bridge_fp")),
-    )
+    port, tr, xp, fp = resolve_effective_eu_bridge_config(extra)
+    return (port, tr, xp or "", fp)
 
 
 def _has_effective_eu_bridge_cfg_change(

@@ -32,15 +32,14 @@ from database.repositories.servers_repo import (
     is_eu_hub_enabled,
     merge_v2_extra_data,
     prune_ru_hub_bridge_state,
-    resolve_bridge_fp_or_default,
-    resolve_bridge_transport_or_default,
-    resolve_relay_port,
+    resolve_effective_eu_bridge_config,
     update_server,
 )
 from database.connection import queue_post_commit_task, session_scope
 from services.audit_service import AuditService
 from services.workers.node_monitor import (
     _build_v2_extra_patch,
+    _has_effective_eu_bridge_cfg_change,
     apply_v2_extra_patch,
     clear_eu_bridge_block_state_on_ru_hubs,
     reset_server_monitor_state,
@@ -215,6 +214,7 @@ def serialize_server_node(server: Server) -> dict[str, Any]:
         location_code = f"exit{server.id}"
 
     module_errors = extra.get("module_errors") if isinstance(extra.get("module_errors"), dict) else {}
+    eff_relay_port, eff_bridge_tr, _eff_bridge_xp, eff_bridge_fp = resolve_effective_eu_bridge_config(extra)
     return {
         "id": server.id,
         "name": server.name,
@@ -262,9 +262,9 @@ def serialize_server_node(server: Server) -> dict[str, Any]:
         "sub_path_prefix": extra.get("sub_path_prefix") or "",
         "secret_base_path": extra.get("secret_base_path") or "",
         "bridge_uuid": extra.get("bridge_uuid") or "",
-        "relay_port": resolve_relay_port(extra.get("relay_port")),
-        "bridge_transport": resolve_bridge_transport_or_default(extra.get("bridge_transport")),
-        "bridge_fp": resolve_bridge_fp_or_default(extra.get("bridge_fp")),
+        "relay_port": eff_relay_port,
+        "bridge_transport": eff_bridge_tr,
+        "bridge_fp": eff_bridge_fp,
         "modules": extra.get("modules") if isinstance(extra.get("modules"), dict) else {},
         "module_errors": module_errors,
         "module_errors_count": len(module_errors),
@@ -396,6 +396,7 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
     succeeded_count = sum(1 for _, ok, _, _ in results if ok)
     failed_node_ids = sorted(sid for sid, ok, _, _ in results if not ok)
 
+    changed_eu_ids: list[int] = []
     async with session_scope() as session:
         for server_id, probe_ok, health_data, status_data in sorted(results, key=lambda r: r[0]):
             payload = health_data if isinstance(health_data, dict) else status_data
@@ -417,9 +418,16 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                 continue
 
             update_kwargs: dict[str, Any] = {}
-            extra_patch = _build_v2_extra_patch(srv.extra_data, status_data, health_data)
+            prev_extra = srv.extra_data
+            extra_patch = _build_v2_extra_patch(prev_extra, status_data, health_data)
             if extra_patch:
-                update_kwargs["extra_data"] = apply_v2_extra_patch(srv.extra_data, extra_patch)
+                next_extra = apply_v2_extra_patch(prev_extra, extra_patch)
+                update_kwargs["extra_data"] = next_extra
+                if (
+                    get_server_role(srv) == "eu_hub"
+                    and _has_effective_eu_bridge_cfg_change(prev_extra, next_extra)
+                ):
+                    changed_eu_ids.append(server_id)
             if payload.get("role") or payload.get("capabilities"):
                 derived_caps = derive_v2_capabilities(None, payload)
                 if derived_caps and sorted(derived_caps) != sorted(srv.capabilities or []):
@@ -430,7 +438,22 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
             if update_kwargs:
                 await update_server(session, srv, **update_kwargs)
 
+        if changed_eu_ids:
+            all_servers_cache = await get_all_servers(session)
+            for eu_id in changed_eu_ids:
+                await clear_eu_bridge_block_state_on_ru_hubs(
+                    session, eu_id, servers_cache=all_servers_cache
+                )
+
         nodes = await list_nodes(session)
+
+    if changed_eu_ids:
+        from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
+
+        try:
+            await sync_v2_topology_to_nodes_nonblocking(only_changed=True)
+        except Exception as exc:
+            logger.warning("Post-refresh topology sync failed: %s", exc)
 
     probe_meta = {
         "probed_count": probed_count,
@@ -955,8 +978,9 @@ async def toggle_node(
                     if ok and isinstance(status_data, dict):
                         merged_status = merge_v2_extra_data({}, status_data=status_data)
                         for key in ("relay_port", "bridge_transport", "bridge_xhttp_path", "bridge_fp"):
-                            if key in merged_status:
-                                discovered_eu_patch[key] = merged_status[key]
+                            if key == "relay_port" and key not in merged_status:
+                                continue
+                            discovered_eu_patch[key] = merged_status.get(key)
                     elif err:
                         logger.warning(
                             "Pre-enable EU hub %s status refresh failed (%s); continuing.",
@@ -978,7 +1002,14 @@ async def toggle_node(
                             fresh_extra = dict(fresh_eu.extra_data or {})
                             changed = False
                             for key, val in discovered_eu_patch.items():
-                                if fresh_extra.get(key) != val:
+                                if val is None:
+                                    if (
+                                        key in ("bridge_transport", "bridge_xhttp_path", "bridge_fp")
+                                        and key in fresh_extra
+                                    ):
+                                        fresh_extra.pop(key, None)
+                                        changed = True
+                                elif fresh_extra.get(key) != val:
                                     fresh_extra[key] = val
                                     changed = True
                             if changed:
