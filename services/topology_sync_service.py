@@ -14,6 +14,7 @@ import uuid
 from typing import Any
 from urllib.parse import urlsplit
 
+from config.constants import DEFAULT_BRIDGE_FP
 from config.enums import ServerHealthState, ServerLifecycleStatus
 from database.models import Server
 from database.repositories.servers_repo import (
@@ -22,6 +23,10 @@ from database.repositories.servers_repo import (
     get_server_role,
     get_server_xray_api_url,
     is_v2_node_server,
+    normalize_bridge_fp,
+    normalize_bridge_transport,
+    normalize_bridge_xhttp_path,
+    resolve_relay_port,
 )
 from database.repositories.system_settings_repo import (
     get_system_setting,
@@ -201,15 +206,66 @@ def _extract_bridge_uuid(server: Server) -> str | None:
 def _resolve_eu_relay_port(eu_extra: dict[str, Any] | None) -> int:
     """Return validated EU hub relay port (1..65535), falling back to 443."""
     if isinstance(eu_extra, dict):
-        raw = eu_extra.get("relay_port")
-        if raw is not None and not isinstance(raw, bool):
-            try:
-                port = int(str(raw).strip())
-                if 1 <= port <= 65535:
-                    return port
-            except (TypeError, ValueError):
-                pass
+        return resolve_relay_port(eu_extra.get("relay_port"))
     return 443
+
+
+def _resolve_eu_bridge_transport(
+    eu_extra: dict[str, Any] | None,
+    *,
+    eu_id: int | None = None,
+) -> tuple[str, str | None]:
+    """Return (transport, xhttp_path), failing safe to ('vision', None) if path is missing/invalid."""
+    if not isinstance(eu_extra, dict):
+        return "vision", None
+    transport = normalize_bridge_transport(eu_extra.get("bridge_transport")) or "vision"
+    if transport != "xhttp":
+        return "vision", None
+    path = normalize_bridge_xhttp_path(eu_extra.get("bridge_xhttp_path"))
+    if not path:
+        logger.warning(
+            "EU hub %s has bridge_transport='xhttp' without valid bridge_xhttp_path; failing safe to 'vision'.",
+            eu_id if eu_id is not None else "?",
+        )
+        return "vision", None
+    return "xhttp", path
+
+
+def _resolve_eu_bridge_fp(eu_extra: dict[str, Any] | None) -> str:
+    """Return validated EU hub bridge uTLS fingerprint, defaulting to DEFAULT_BRIDGE_FP."""
+    if isinstance(eu_extra, dict):
+        return normalize_bridge_fp(eu_extra.get("bridge_fp")) or DEFAULT_BRIDGE_FP
+    return DEFAULT_BRIDGE_FP
+
+
+def _build_bridge_item(
+    *,
+    code: str,
+    location_code: str,
+    ip: str,
+    port: int,
+    sni: str,
+    uuid_str: str,
+    is_default: bool,
+    transport: str,
+    xhttp_path: str | None,
+    fp: str,
+) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "code": code,
+        "location_code": location_code,
+        "ip": ip,
+        "port": port,
+        "sni": sni,
+        "uuid": uuid_str,
+        "is_default": is_default,
+    }
+    if transport == "xhttp" and xhttp_path:
+        item["transport"] = "xhttp"
+        item["xhttp_path"] = xhttp_path
+    if fp and fp != DEFAULT_BRIDGE_FP:
+        item["fp"] = fp
+    return item
 
 
 def _deterministic_route_uuid(eu_hub_id: int, exit_node_id: int, eu_bridge_uuid: str) -> str:
@@ -379,33 +435,44 @@ def build_v2_topology_links(
 
         multi_eu = len(routed_eu) > 1
         for eu, eu_ip, eu_dom, eu_uid in routed_eu:
-            eu_relay_port = _resolve_eu_relay_port(
-                eu.extra_data if isinstance(eu.extra_data, dict) else None
-            )
+            eu_extra = eu.extra_data if isinstance(eu.extra_data, dict) else None
+            eu_relay_port = _resolve_eu_relay_port(eu_extra)
+            eu_transport, eu_xhttp_path = _resolve_eu_bridge_transport(eu_extra, eu_id=eu.id)
+            eu_bridge_fp = _resolve_eu_bridge_fp(eu_extra)
             for ex, _ex_ip, _ex_dom, _ex_uid, loc_code in valid_exit:
                 ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
                 r_uid = _deterministic_route_uuid(eu.id, ex.id, eu_uid)
                 bridge_id = _format_bridge_code(loc_code, eu.id) if multi_eu else loc_code[:32]
                 if ex_extra.get("in_standard") is not False:
-                    std_bridges.append({
-                        "code": bridge_id,
-                        "location_code": loc_code,
-                        "ip": eu_ip,
-                        "port": eu_relay_port,
-                        "sni": eu_dom,
-                        "uuid": r_uid,
-                        "is_default": len(std_bridges) == 0,
-                    })
+                    std_bridges.append(
+                        _build_bridge_item(
+                            code=bridge_id,
+                            location_code=loc_code,
+                            ip=eu_ip,
+                            port=eu_relay_port,
+                            sni=eu_dom,
+                            uuid_str=r_uid,
+                            is_default=len(std_bridges) == 0,
+                            transport=eu_transport,
+                            xhttp_path=eu_xhttp_path,
+                            fp=eu_bridge_fp,
+                        )
+                    )
                 if bool(ex_extra.get("in_white_internet", False)):
-                    bi_bridges.append({
-                        "code": bridge_id,
-                        "location_code": loc_code,
-                        "ip": eu_ip,
-                        "port": eu_relay_port,
-                        "sni": eu_dom,
-                        "uuid": r_uid,
-                        "is_default": len(bi_bridges) == 0,
-                    })
+                    bi_bridges.append(
+                        _build_bridge_item(
+                            code=bridge_id,
+                            location_code=loc_code,
+                            ip=eu_ip,
+                            port=eu_relay_port,
+                            sni=eu_dom,
+                            uuid_str=r_uid,
+                            is_default=len(bi_bridges) == 0,
+                            transport=eu_transport,
+                            xhttp_path=eu_xhttp_path,
+                            fp=eu_bridge_fp,
+                        )
+                    )
                     if loc_code not in seen_bi_locs:
                         seen_bi_locs.add(loc_code)
                         bi_locations.append({"code": loc_code, "bridge_code": loc_code})
@@ -413,20 +480,26 @@ def build_v2_topology_links(
         if excluded_eu and valid_exit:
             probe_exits = valid_exit[:2]
             for eu, eu_ip, eu_dom, eu_uid in excluded_eu:
-                eu_relay_port = _resolve_eu_relay_port(
-                    eu.extra_data if isinstance(eu.extra_data, dict) else None
-                )
+                eu_extra = eu.extra_data if isinstance(eu.extra_data, dict) else None
+                eu_relay_port = _resolve_eu_relay_port(eu_extra)
+                eu_transport, eu_xhttp_path = _resolve_eu_bridge_transport(eu_extra, eu_id=eu.id)
+                eu_bridge_fp = _resolve_eu_bridge_fp(eu_extra)
                 for p_ex, _pip, _pdom, _puid, p_loc in probe_exits:
                     r_uid = _deterministic_route_uuid(eu.id, p_ex.id, eu_uid)
-                    probe_bridges.append({
-                        "code": _format_bridge_code(p_loc, eu.id),
-                        "location_code": p_loc,
-                        "ip": eu_ip,
-                        "port": eu_relay_port,
-                        "sni": eu_dom,
-                        "uuid": r_uid,
-                        "is_default": False,
-                    })
+                    probe_bridges.append(
+                        _build_bridge_item(
+                            code=_format_bridge_code(p_loc, eu.id),
+                            location_code=p_loc,
+                            ip=eu_ip,
+                            port=eu_relay_port,
+                            sni=eu_dom,
+                            uuid_str=r_uid,
+                            is_default=False,
+                            transport=eu_transport,
+                            xhttp_path=eu_xhttp_path,
+                            fp=eu_bridge_fp,
+                        )
+                    )
 
         bi_section: dict[str, Any] = {
             "bridges": bi_bridges,

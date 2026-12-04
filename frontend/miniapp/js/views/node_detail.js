@@ -747,6 +747,19 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
                     <span class="detail-label">Bridge UUID</span>
                     <button type="button" class="mono-copy" data-copy="${escapeHtml(node.bridge_uuid)}">${escapeHtml(node.bridge_uuid)}</button>
                 </div>` : ""}
+                ${node.role === "eu_hub" ? `
+                <div class="detail-item">
+                    <span class="detail-label">Порт моста</span>
+                    <span class="mono">${escapeHtml(String(node.relay_port || 443))}</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">Транспорт моста</span>
+                    <span class="mono">${node.bridge_transport === "xhttp" ? "XHTTP (stream-one)" : "Vision (TCP)"}</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">uTLS моста</span>
+                    <span class="mono">${escapeHtml(node.bridge_fp || "hellochrome_155")}</span>
+                </div>` : ""}
                 ${node.role === "exit_node" ? `
                 <div class="detail-item">
                     <span class="detail-label">Код локации</span>

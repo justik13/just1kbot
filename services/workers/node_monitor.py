@@ -162,6 +162,14 @@ def _format_outage_duration(seconds: float) -> str:
     return TIME_MINUTES_FORMAT.format(minutes=minutes)
 
 
+_EU_BRIDGE_CONFIG_KEYS = frozenset({
+    "relay_port",
+    "bridge_transport",
+    "bridge_xhttp_path",
+    "bridge_fp",
+})
+
+
 class ServerMonitorState:
     def __init__(self, server_id: int):
         self.server_id = server_id
@@ -1720,7 +1728,7 @@ async def check_node_resources_and_alerts(bot: Bot):
             update_kwargs["next_check_at"] = None
 
         async with session_scope() as session:
-            eu_relay_port_changed = False
+            eu_bridge_cfg_changed = False
             # Monotonic CAS update for Xray generation
             if is_healthy and is_xray_node and xray_epoch:
                 prev_epoch = server.xray_instance_epoch
@@ -1756,9 +1764,12 @@ async def check_node_resources_and_alerts(bot: Bot):
                             flag_modified(updated_srv, "extra_data")
                             server.extra_data = extra
                             await session.flush()
-                            if "relay_port" in extra_patch and get_server_role(updated_srv) == "eu_hub":
+                            if (
+                                any(k in extra_patch for k in _EU_BRIDGE_CONFIG_KEYS)
+                                and get_server_role(updated_srv) == "eu_hub"
+                            ):
                                 topology_dirty = True
-                                eu_relay_port_changed = True
+                                eu_bridge_cfg_changed = True
                         update_kwargs.pop("extra_data", None)
 
                     # Trigger VLESS re-provisioning only if epoch changed or is unsynced on a VLESS sync target server (ru_hub)
@@ -1784,11 +1795,14 @@ async def check_node_resources_and_alerts(bot: Bot):
                     server.is_active = db_server.is_active
                     if (
                         isinstance(update_kwargs.get("extra_data"), dict)
-                        and "relay_port" in update_kwargs["extra_data"]
+                        and any(
+                            update_kwargs["extra_data"].get(k) != (server.extra_data or {}).get(k)
+                            for k in _EU_BRIDGE_CONFIG_KEYS
+                        )
                         and get_server_role(db_server) == "eu_hub"
                     ):
                         topology_dirty = True
-                        eu_relay_port_changed = True
+                        eu_bridge_cfg_changed = True
                 if applied and expected_health_state != st.health_state:
                     topology_states = (ServerHealthState.PROBLEM, ServerHealthState.MANUAL_DISABLED)
                     if (
@@ -1803,7 +1817,7 @@ async def check_node_resources_and_alerts(bot: Bot):
                 if db_server and not applied:
                     st.sync_from_db_server(db_server)
 
-            if eu_relay_port_changed:
+            if eu_bridge_cfg_changed:
                 await clear_eu_bridge_block_state_on_ru_hubs(session, server.id, servers_cache=servers)
 
         # 6. ВНЕШНИЕ ПОБОЧНЫЕ ЭФФЕКТЫ (TELEGRAM ALERT) ВЫПОЛНЯЮТСЯ СТРОГО ПОСЛЕ УСПЕШНОГО CAS

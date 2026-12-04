@@ -32,6 +32,9 @@ from database.repositories.servers_repo import (
     is_eu_hub_enabled,
     merge_v2_extra_data,
     prune_ru_hub_bridge_state,
+    resolve_bridge_fp_or_default,
+    resolve_bridge_transport_or_default,
+    resolve_relay_port,
     update_server,
 )
 from database.connection import queue_post_commit_task, session_scope
@@ -259,6 +262,9 @@ def serialize_server_node(server: Server) -> dict[str, Any]:
         "sub_path_prefix": extra.get("sub_path_prefix") or "",
         "secret_base_path": extra.get("secret_base_path") or "",
         "bridge_uuid": extra.get("bridge_uuid") or "",
+        "relay_port": resolve_relay_port(extra.get("relay_port")),
+        "bridge_transport": resolve_bridge_transport_or_default(extra.get("bridge_transport")),
+        "bridge_fp": resolve_bridge_fp_or_default(extra.get("bridge_fp")),
         "modules": extra.get("modules") if isinstance(extra.get("modules"), dict) else {},
         "module_errors": module_errors,
         "module_errors_count": len(module_errors),
@@ -939,7 +945,7 @@ async def toggle_node(
         ) -> None:
             from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
 
-            discovered_relay_port: int | None = None
+            discovered_eu_patch: dict[str, Any] = {}
             if api_url and api_key:
                 try:
                     async with XrayNodeClient(timeout=3.0) as client:
@@ -947,14 +953,10 @@ async def toggle_node(
                             api_url, api_key, timeout=3.0
                         )
                     if ok and isinstance(status_data, dict):
-                        raw_rp = status_data.get("relay_port")
-                        if raw_rp is not None and not isinstance(raw_rp, bool):
-                            try:
-                                rp_int = int(str(raw_rp).strip())
-                                if 1 <= rp_int <= 65535:
-                                    discovered_relay_port = rp_int
-                            except (TypeError, ValueError):
-                                pass
+                        merged_status = merge_v2_extra_data({}, status_data=status_data)
+                        for key in ("relay_port", "bridge_transport", "bridge_xhttp_path", "bridge_fp"):
+                            if key in merged_status:
+                                discovered_eu_patch[key] = merged_status[key]
                     elif err:
                         logger.warning(
                             "Pre-enable EU hub %s status refresh failed (%s); continuing.",
@@ -970,12 +972,16 @@ async def toggle_node(
 
             try:
                 async with session_scope() as post_session:
-                    if discovered_relay_port is not None:
+                    if discovered_eu_patch:
                         fresh_eu = await get_server_by_id(post_session, sid, for_update=True)
                         if fresh_eu is not None:
                             fresh_extra = dict(fresh_eu.extra_data or {})
-                            if fresh_extra.get("relay_port") != discovered_relay_port:
-                                fresh_extra["relay_port"] = discovered_relay_port
+                            changed = False
+                            for key, val in discovered_eu_patch.items():
+                                if fresh_extra.get(key) != val:
+                                    fresh_extra[key] = val
+                                    changed = True
+                            if changed:
                                 await update_server(post_session, fresh_eu, extra_data=fresh_extra)
                     await clear_eu_bridge_block_state_on_ru_hubs(post_session, sid)
             except Exception as exc:
