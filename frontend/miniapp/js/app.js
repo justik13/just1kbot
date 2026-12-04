@@ -456,7 +456,7 @@ async function _renderAdminView(options = {}) {
         activeBtn.scrollIntoView({
             inline: "nearest",
             block: "nearest",
-            behavior: reduced ? "auto" : "smooth",
+            behavior: isFreshShell || reduced ? "auto" : "smooth",
         });
     }
 

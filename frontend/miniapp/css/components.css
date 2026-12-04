@@ -1145,15 +1145,19 @@ dialog.modal-dialog {
     color: var(--text-primary);
     overscroll-behavior: contain;
     opacity: 1;
-    transform: translateY(0) scale(1);
-    transition: opacity var(--dur-mid) var(--ease-out), transform var(--dur-mid) var(--ease-out), overlay var(--dur-mid) allow-discrete, display var(--dur-mid) allow-discrete;
+    transition: opacity var(--dur-mid) var(--ease-out);
+}
+
+dialog.modal-dialog:modal {
+    overscroll-behavior: contain;
 }
 
 dialog.modal-dialog::backdrop {
     background: rgba(0, 0, 0, 0.72);
+    overflow: hidden;
     overscroll-behavior: contain;
     opacity: 1;
-    transition: opacity var(--dur-mid) var(--ease-out), overlay var(--dur-mid) allow-discrete, display var(--dur-mid) allow-discrete;
+    transition: opacity var(--dur-mid) var(--ease-out);
 }
 
 .modal-card {
@@ -1234,7 +1238,6 @@ dialog.modal-dialog::backdrop {
 @starting-style {
     dialog.modal-dialog[open] {
         opacity: 0;
-        transform: translateY(8px) scale(0.98);
     }
 
     dialog.modal-dialog[open]::backdrop {
