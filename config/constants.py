@@ -96,6 +96,11 @@ VALID_VLESS_TLS_FINGERPRINTS = frozenset({
     "hellochrome_155",
 })
 
+VALID_BRIDGE_TRANSPORTS = frozenset({"vision", "xhttp"})
+DEFAULT_BRIDGE_TRANSPORT = "vision"
+VALID_BRIDGE_FPS = frozenset({"hellochrome_155", "chrome", "firefox"})
+DEFAULT_BRIDGE_FP = "hellochrome_155"
+
 
 def _normalize_env_fp(env_var: str) -> str:
     raw = os.getenv(env_var, DEFAULT_VLESS_TLS_FINGERPRINT).strip().lower()

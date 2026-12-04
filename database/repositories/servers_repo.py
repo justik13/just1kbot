@@ -5,7 +5,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
+import re
+
 from config.constants import (
+    DEFAULT_BRIDGE_FP,
+    DEFAULT_BRIDGE_TRANSPORT,
+    VALID_BRIDGE_FPS,
+    VALID_BRIDGE_TRANSPORTS,
     VLESS_PROTOCOL,
     WHITE_INTERNET_CAPABILITY,
 )
@@ -190,6 +196,83 @@ def derive_v2_capabilities(
     return caps
 
 
+_SAFE_BRIDGE_XHTTP_PATH_RE = re.compile(r"^/[A-Za-z0-9._/~-]+$")
+
+
+def normalize_bridge_transport(val: object) -> str | None:
+    """Return validated EU hub bridge transport ('vision' | 'xhttp') or None."""
+    if not isinstance(val, str):
+        return None
+    clean = val.strip().lower()
+    return clean if clean in VALID_BRIDGE_TRANSPORTS else None
+
+
+def normalize_bridge_fp(val: object) -> str | None:
+    """Return validated EU hub bridge uTLS fingerprint or None."""
+    if not isinstance(val, str):
+        return None
+    clean = val.strip().lower()
+    return clean if clean in VALID_BRIDGE_FPS else None
+
+
+def normalize_bridge_xhttp_path(val: object) -> str | None:
+    """Return validated EU hub bridge XHTTP path or None."""
+    if not isinstance(val, str):
+        return None
+    clean = val.strip().rstrip("/")
+    if (
+        len(clean) < 3
+        or len(clean) > 128
+        or not clean.startswith("/")
+        or ".." in clean
+        or "//" in clean
+        or any(ch.isspace() for ch in clean)
+        or clean in ("/.", "/sub", "/std", "/none")
+        or "/./" in clean
+        or clean.endswith("/.")
+        or clean.startswith(("/sub/", "/std/"))
+        or not _SAFE_BRIDGE_XHTTP_PATH_RE.fullmatch(clean)
+    ):
+        return None
+    return clean
+
+
+def resolve_relay_port(val: object) -> int:
+    """Parse and validate EU hub relay_port (1..65535), falling back to 443."""
+    if val is not None and not isinstance(val, bool):
+        try:
+            port = int(str(val).strip())
+            if 1 <= port <= 65535:
+                return port
+        except (TypeError, ValueError):
+            pass
+    return 443
+
+
+def resolve_bridge_transport_or_default(val: object) -> str:
+    return normalize_bridge_transport(val) or DEFAULT_BRIDGE_TRANSPORT
+
+
+def resolve_bridge_fp_or_default(val: object) -> str:
+    return normalize_bridge_fp(val) or DEFAULT_BRIDGE_FP
+
+
+def resolve_effective_eu_bridge_config(
+    extra: dict | None,
+) -> tuple[int, str, str | None, str]:
+    """Return effective (relay_port, transport, xhttp_path, bridge_fp) with fail-safe to 'vision'."""
+    d = extra if isinstance(extra, dict) else {}
+    port = resolve_relay_port(d.get("relay_port"))
+    fp = resolve_bridge_fp_or_default(d.get("bridge_fp"))
+    tr = resolve_bridge_transport_or_default(d.get("bridge_transport"))
+    if tr != "xhttp":
+        return port, "vision", None, fp
+    xp = normalize_bridge_xhttp_path(d.get("bridge_xhttp_path"))
+    if not xp:
+        return port, "vision", None, fp
+    return port, "xhttp", xp, fp
+
+
 def merge_v2_extra_data(
     existing_extra: dict | None,
     status_data: dict | None = None,
@@ -233,7 +316,6 @@ def merge_v2_extra_data(
 
     raw_loc_code = _pick("location_code")
     if isinstance(raw_loc_code, str) and raw_loc_code.strip():
-        import re
         clean_loc = re.sub(r"[^a-z0-9_-]+", "", raw_loc_code.strip().lower())[:32]
         if clean_loc:
             merged["location_code"] = clean_loc
@@ -246,6 +328,32 @@ def merge_v2_extra_data(
                 merged["relay_port"] = relay_port_int
         except (TypeError, ValueError):
             pass
+
+    has_node_telemetry = any(
+        isinstance(d, dict) and any(k in d for k in ("role", "status", "xray_running"))
+        for d in (status_d, health_d)
+    )
+    has_bridge_transport_key = "bridge_transport" in status_d or "bridge_transport" in health_d
+    has_bridge_xhttp_path_key = "bridge_xhttp_path" in status_d or "bridge_xhttp_path" in health_d
+    has_bridge_fp_key = "bridge_fp" in status_d or "bridge_fp" in health_d
+
+    norm_transport = normalize_bridge_transport(_pick("bridge_transport"))
+    if norm_transport is not None:
+        merged["bridge_transport"] = norm_transport
+    elif has_node_telemetry and not has_bridge_transport_key:
+        merged.pop("bridge_transport", None)
+
+    norm_xhttp_path = normalize_bridge_xhttp_path(_pick("bridge_xhttp_path"))
+    if norm_xhttp_path is not None:
+        merged["bridge_xhttp_path"] = norm_xhttp_path
+    elif has_bridge_xhttp_path_key or has_node_telemetry:
+        merged.pop("bridge_xhttp_path", None)
+
+    norm_bridge_fp = normalize_bridge_fp(_pick("bridge_fp"))
+    if norm_bridge_fp is not None:
+        merged["bridge_fp"] = norm_bridge_fp
+    elif has_node_telemetry and not has_bridge_fp_key:
+        merged.pop("bridge_fp", None)
 
     cdn_domains = merged.get("cdn_domains")
     if isinstance(cdn_domains, dict):

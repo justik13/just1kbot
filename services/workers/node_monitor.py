@@ -65,6 +65,7 @@ from database.repositories.servers_repo import (
     is_vless_sync_target_server,
     merge_v2_extra_data,
     prune_ru_hub_bridge_state,
+    resolve_effective_eu_bridge_config,
     update_server,
     update_server_health_snapshot,
     update_server_xray_epoch_cas,
@@ -95,6 +96,15 @@ OUTAGE_REMINDER_INTERVAL_SECONDS = 3600.0  # 1 час между повторн�
 # bounded parallel batches keeps one degraded node from freezing alerts for
 # every other node in the cycle.
 CHECK_PARALLELISM = 6
+
+
+_REMOVABLE_EXTRA_KEYS = (
+    "last_apply",
+    "ssl_cert",
+    "bridge_transport",
+    "bridge_xhttp_path",
+    "bridge_fp",
+)
 
 
 def _build_v2_extra_patch(
@@ -131,7 +141,7 @@ def _build_v2_extra_patch(
     for k, v in merged.items():
         if k not in base or base[k] != v:
             patch[k] = v
-    for k in ("last_apply", "ssl_cert"):
+    for k in _REMOVABLE_EXTRA_KEYS:
         if k in base and k not in merged:
             patch[k] = None
     return patch
@@ -144,7 +154,7 @@ def apply_v2_extra_patch(
     """Return a new extra_data dict with a _build_v2_extra_patch diff applied."""
     extra = dict(existing_extra) if isinstance(existing_extra, dict) else {}
     for pk, pv in patch.items():
-        if pv is None and pk in ("last_apply", "ssl_cert"):
+        if pv is None and pk in _REMOVABLE_EXTRA_KEYS:
             extra.pop(pk, None)
         else:
             extra[pk] = pv
@@ -160,6 +170,21 @@ def _format_outage_duration(seconds: float) -> str:
     if hours > 0:
         return TIME_HOURS_LEFT.format(hours=hours)
     return TIME_MINUTES_FORMAT.format(minutes=minutes)
+
+
+_EU_BRIDGE_CONFIG_KEYS = frozenset({
+    "relay_port",
+    "bridge_transport",
+    "bridge_xhttp_path",
+    "bridge_fp",
+})
+
+
+def _has_effective_eu_bridge_cfg_change(
+    old_extra: dict[str, Any] | None,
+    new_extra: dict[str, Any] | None,
+) -> bool:
+    return resolve_effective_eu_bridge_config(old_extra) != resolve_effective_eu_bridge_config(new_extra)
 
 
 class ServerMonitorState:
@@ -650,6 +675,8 @@ async def _evaluate_ru_hub_bridge_health(
     eu_hubs_by_ip: dict[str, Server],
     eu_hubs_by_domain: dict[str, Server],
     all_enabled_eu_ids: set[int],
+    *,
+    skip_eu_ids: set[int] | None = None,
 ) -> bool:
     """Persist per-bridge TSPU block/recovery state for a healthy ru_hub and dispatch alerts.
 
@@ -725,6 +752,7 @@ async def _evaluate_ru_hub_bridge_health(
                             eu_srv = eu_hubs_by_domain.get(probe_sni)
                     if (
                         not eu_srv
+                        or (skip_eu_ids and eu_srv.id in skip_eu_ids)
                         or eu_srv.id not in active_auto_eu_ids
                         or not eu_srv.is_active
                         or eu_srv.health_state != ServerHealthState.ONLINE
@@ -951,11 +979,13 @@ async def check_node_resources_and_alerts(bot: Bot):
     from services.topology_sync_service import (
         _extract_domain,
         _extract_ipv4,
+        invalidate_pushed_topology_hash,
         is_topology_retry_pending,
     )
 
     now_m = time.monotonic()
     topology_dirty = is_topology_retry_pending()
+    eu_bridge_cfg_changed_ids: set[int] = set()
 
     eu_hubs_by_id: dict[int, Server] = {}
     eu_hubs_by_ip: dict[str, Server] = {}
@@ -1451,6 +1481,7 @@ async def check_node_resources_and_alerts(bot: Bot):
                 eu_hubs_by_ip,
                 eu_hubs_by_domain,
                 all_enabled_eu_ids,
+                skip_eu_ids=eu_bridge_cfg_changed_ids,
             )
         ):
             topology_dirty = True
@@ -1720,7 +1751,7 @@ async def check_node_resources_and_alerts(bot: Bot):
             update_kwargs["next_check_at"] = None
 
         async with session_scope() as session:
-            eu_relay_port_changed = False
+            eu_bridge_cfg_changed = False
             # Monotonic CAS update for Xray generation
             if is_healthy and is_xray_node and xray_epoch:
                 prev_epoch = server.xray_instance_epoch
@@ -1752,13 +1783,18 @@ async def check_node_resources_and_alerts(bot: Bot):
                             extra.pop("turboflare_domain", None)
                             extra_changed = True
                         if extra_changed:
+                            prev_eu_extra = updated_srv.extra_data
                             updated_srv.extra_data = extra
                             flag_modified(updated_srv, "extra_data")
                             server.extra_data = extra
                             await session.flush()
-                            if "relay_port" in extra_patch and get_server_role(updated_srv) == "eu_hub":
+                            if (
+                                any(k in extra_patch for k in _EU_BRIDGE_CONFIG_KEYS)
+                                and get_server_role(updated_srv) == "eu_hub"
+                                and _has_effective_eu_bridge_cfg_change(prev_eu_extra, extra)
+                            ):
                                 topology_dirty = True
-                                eu_relay_port_changed = True
+                                eu_bridge_cfg_changed = True
                         update_kwargs.pop("extra_data", None)
 
                     # Trigger VLESS re-provisioning only if epoch changed or is unsynced on a VLESS sync target server (ru_hub)
@@ -1782,13 +1818,16 @@ async def check_node_resources_and_alerts(bot: Bot):
                 if applied and db_server is not None:
                     server.health_state = db_server.health_state
                     server.is_active = db_server.is_active
+                    raw_extra_patch = update_kwargs.get("extra_data")
                     if (
-                        isinstance(update_kwargs.get("extra_data"), dict)
-                        and "relay_port" in update_kwargs["extra_data"]
+                        isinstance(raw_extra_patch, dict)
+                        and any(k in raw_extra_patch for k in _EU_BRIDGE_CONFIG_KEYS)
                         and get_server_role(db_server) == "eu_hub"
                     ):
-                        topology_dirty = True
-                        eu_relay_port_changed = True
+                        merged_fallback_extra = apply_v2_extra_patch(server.extra_data, raw_extra_patch)
+                        if _has_effective_eu_bridge_cfg_change(server.extra_data, merged_fallback_extra):
+                            topology_dirty = True
+                            eu_bridge_cfg_changed = True
                 if applied and expected_health_state != st.health_state:
                     topology_states = (ServerHealthState.PROBLEM, ServerHealthState.MANUAL_DISABLED)
                     if (
@@ -1803,7 +1842,8 @@ async def check_node_resources_and_alerts(bot: Bot):
                 if db_server and not applied:
                     st.sync_from_db_server(db_server)
 
-            if eu_relay_port_changed:
+            if eu_bridge_cfg_changed:
+                eu_bridge_cfg_changed_ids.add(server.id)
                 await clear_eu_bridge_block_state_on_ru_hubs(session, server.id, servers_cache=servers)
 
         # 6. ВНЕШНИЕ ПОБОЧНЫЕ ЭФФЕКТЫ (TELEGRAM ALERT) ВЫПОЛНЯЮТСЯ СТРОГО ПОСЛЕ УСПЕШНОГО CAS
@@ -1849,6 +1889,7 @@ async def check_node_resources_and_alerts(bot: Bot):
             tel_alerts_to_send: list[tuple[str, str, Any]] = []
 
             last_apply = tel_extra.get("last_apply")
+            apply_failed_active = False
             if isinstance(last_apply, dict):
                 apply_status_raw = str(last_apply.get("status") or "").strip().lower()
                 apply_failed = (
@@ -1861,6 +1902,7 @@ async def check_node_resources_and_alerts(bot: Bot):
                     )
                 )
                 if apply_failed:
+                    apply_failed_active = True
                     err_text = str(
                         last_apply.get("rollback_error")
                         or last_apply.get("error")
@@ -1875,6 +1917,10 @@ async def check_node_resources_and_alerts(bot: Bot):
                         or ""
                     ).strip()
                     apply_key = applied_at_raw or f"{apply_status_raw}:{err_text[:60]}"
+                    if not tel_extra.get("last_apply_retried"):
+                        invalidate_pushed_topology_hash(server.id)
+                        topology_dirty = True
+                        tel_extra_patch["last_apply_retried"] = True
                     if str(tel_extra.get("last_apply_alert_ts") or "").strip() != apply_key:
                         tel_alerts_to_send.append((
                             "last_apply_alert_ts",
@@ -1886,10 +1932,10 @@ async def check_node_resources_and_alerts(bot: Bot):
                             ),
                             apply_key,
                         ))
-                elif "last_apply_alert_ts" in tel_extra:
-                    tel_extra_patch["last_apply_alert_ts"] = None
-            elif "last_apply_alert_ts" in tel_extra:
-                tel_extra_patch["last_apply_alert_ts"] = None
+            if not apply_failed_active:
+                for _clr_key in ("last_apply_alert_ts", "last_apply_retried"):
+                    if _clr_key in tel_extra:
+                        tel_extra_patch[_clr_key] = None
 
             ssl_cert = tel_extra.get("ssl_cert")
             if isinstance(ssl_cert, dict):
@@ -1951,14 +1997,20 @@ async def check_node_resources_and_alerts(bot: Bot):
     # ru_hub bridge health evaluation always sees settled eu_hub states in the same cycle.
     non_ru_servers = [s for s in servers if get_server_role(s) != "ru_hub"]
     ru_servers = [s for s in servers if get_server_role(s) == "ru_hub"]
+    async def _run_group(group: list[Server]) -> None:
+        for batch_start in range(0, len(group), CHECK_PARALLELISM):
+            batch = group[batch_start:batch_start + CHECK_PARALLELISM]
+            batch_results = await asyncio.gather(*(_check_one(s) for s in batch), return_exceptions=True)
+            for res in batch_results:
+                if isinstance(res, Exception):
+                    logger.error("Error in node_monitor batch check: %s", res)
+
     try:
-        for group in (non_ru_servers, ru_servers):
-            for batch_start in range(0, len(group), CHECK_PARALLELISM):
-                batch = group[batch_start:batch_start + CHECK_PARALLELISM]
-                batch_results = await asyncio.gather(*(_check_one(s) for s in batch), return_exceptions=True)
-                for res in batch_results:
-                    if isinstance(res, Exception):
-                        logger.error("Error in node_monitor batch check: %s", res)
+        await _run_group(non_ru_servers)
+        if eu_bridge_cfg_changed_ids:
+            await _run_topology_sync_with_retry_tracking("monitor_cycle", only_changed=True)
+            topology_dirty = is_topology_retry_pending()
+        await _run_group(ru_servers)
     finally:
         await shared_probe_sess.close()
 
