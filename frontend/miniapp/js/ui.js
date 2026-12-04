@@ -447,6 +447,7 @@ function _restoreModalFocus(prevTrigger, restoreFocusSelector) {
 
 function _closeDialogElement(dialog) {
     if (!dialog) return;
+    dialog.getAnimations?.().forEach((anim) => anim.cancel());
     const toast = document.getElementById("toastRoot");
     if (toast && dialog.contains(toast) && document.body) {
         document.body.appendChild(toast);
@@ -484,7 +485,6 @@ export function closeAllModals() {
         }
         _closeDialogElement(item.dialog);
     }
-    document.body.style.overflow = "";
     if (modalRoot) {
         modalRoot.hidden = true;
         modalRoot.innerHTML = "";
@@ -569,7 +569,6 @@ export function openModal(
             return;
         }
 
-        document.body.style.overflow = "";
         modalRoot.hidden = true;
         _promoteVisibleToast();
         _syncTelegramBackButton();
@@ -621,7 +620,6 @@ export function openModal(
 
     modalRoot.hidden = false;
     modalRoot.appendChild(dialog);
-    document.body.style.overflow = "hidden";
 
     if (typeof dialog.showModal === "function") {
         dialog.showModal();
@@ -1011,10 +1009,13 @@ export function renderPagination({
     }
 }
 
-export function animateViewSwap(el, { direction = "neutral", distance = 8, duration = 180 } = {}) {
+export function animateViewSwap(el, { duration = 160 } = {}) {
     if (!el || typeof el.animate !== "function") return;
     try {
         el.getAnimations?.().forEach((anim) => anim.cancel());
+        // Avoid animating `transform` on persistent view containers (#appRoot),
+        // which breaks fixed descendants and can desync hit-testing in WebView2.
+        el.style.transform = "";
         const reduced =
             window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         if (reduced) {
@@ -1024,13 +1025,8 @@ export function animateViewSwap(el, { direction = "neutral", distance = 8, durat
             });
             return;
         }
-        const dx = direction === "forward" ? distance : direction === "backward" ? -distance : 0;
-        const dy = dx === 0 ? 6 : 0;
         el.animate(
-            [
-                { opacity: 0, transform: `translate3d(${dx}px, ${dy}px, 0)` },
-                { opacity: 1, transform: "translate3d(0, 0, 0)" },
-            ],
+            [{ opacity: 0 }, { opacity: 1 }],
             {
                 duration,
                 easing: "cubic-bezier(0.22, 1, 0.36, 1)",
