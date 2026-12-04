@@ -670,7 +670,7 @@ greenlet==3.5.6 \
     --hash=sha256:fea4427d1ffdb3b523d7daa6712038428a4c16c450b9777bdd1221cfee0eab49
     # via sqlalchemy
 idna==3.21 \
-    --hash=sha256:13c8b14853c5c336eaab526f3e8f02718e9c8fcd8fa175abdd1a7480a5c94f99cb \
+    --hash=sha256:13c8b14853c5c336eaab526f3390817e9c8fcd8fa175abdd1a7480a5c94f99cb \
     --hash=sha256:387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7
     # via yarl
 magic-filter==1.0.12 \
