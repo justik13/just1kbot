@@ -63,6 +63,10 @@ from database.repositories.servers_repo import (
     is_v2_node_server,
     is_vless_capable_server,
     is_vless_sync_target_server,
+    normalize_bridge_xhttp_path,
+    resolve_bridge_fp_or_default,
+    resolve_bridge_transport_or_default,
+    resolve_relay_port,
     merge_v2_extra_data,
     prune_ru_hub_bridge_state,
     update_server,
@@ -168,6 +172,25 @@ _EU_BRIDGE_CONFIG_KEYS = frozenset({
     "bridge_xhttp_path",
     "bridge_fp",
 })
+
+
+def _eu_bridge_effective_tuple(extra: dict[str, Any] | None) -> tuple[int, str, str, str]:
+    d = extra if isinstance(extra, dict) else {}
+    tr = resolve_bridge_transport_or_default(d.get("bridge_transport"))
+    xp = (normalize_bridge_xhttp_path(d.get("bridge_xhttp_path")) or "") if tr == "xhttp" else ""
+    return (
+        resolve_relay_port(d.get("relay_port")),
+        tr,
+        xp,
+        resolve_bridge_fp_or_default(d.get("bridge_fp")),
+    )
+
+
+def _has_effective_eu_bridge_cfg_change(
+    old_extra: dict[str, Any] | None,
+    new_extra: dict[str, Any] | None,
+) -> bool:
+    return _eu_bridge_effective_tuple(old_extra) != _eu_bridge_effective_tuple(new_extra)
 
 
 class ServerMonitorState:
@@ -1760,6 +1783,7 @@ async def check_node_resources_and_alerts(bot: Bot):
                             extra.pop("turboflare_domain", None)
                             extra_changed = True
                         if extra_changed:
+                            prev_eu_extra = updated_srv.extra_data
                             updated_srv.extra_data = extra
                             flag_modified(updated_srv, "extra_data")
                             server.extra_data = extra
@@ -1767,6 +1791,7 @@ async def check_node_resources_and_alerts(bot: Bot):
                             if (
                                 any(k in extra_patch for k in _EU_BRIDGE_CONFIG_KEYS)
                                 and get_server_role(updated_srv) == "eu_hub"
+                                and _has_effective_eu_bridge_cfg_change(prev_eu_extra, extra)
                             ):
                                 topology_dirty = True
                                 eu_bridge_cfg_changed = True
@@ -1793,16 +1818,16 @@ async def check_node_resources_and_alerts(bot: Bot):
                 if applied and db_server is not None:
                     server.health_state = db_server.health_state
                     server.is_active = db_server.is_active
+                    raw_extra_patch = update_kwargs.get("extra_data")
                     if (
-                        isinstance(update_kwargs.get("extra_data"), dict)
-                        and any(
-                            update_kwargs["extra_data"].get(k) != (server.extra_data or {}).get(k)
-                            for k in _EU_BRIDGE_CONFIG_KEYS
-                        )
+                        isinstance(raw_extra_patch, dict)
+                        and any(k in raw_extra_patch for k in _EU_BRIDGE_CONFIG_KEYS)
                         and get_server_role(db_server) == "eu_hub"
                     ):
-                        topology_dirty = True
-                        eu_bridge_cfg_changed = True
+                        merged_fallback_extra = apply_v2_extra_patch(server.extra_data, raw_extra_patch)
+                        if _has_effective_eu_bridge_cfg_change(server.extra_data, merged_fallback_extra):
+                            topology_dirty = True
+                            eu_bridge_cfg_changed = True
                 if applied and expected_health_state != st.health_state:
                     topology_states = (ServerHealthState.PROBLEM, ServerHealthState.MANUAL_DISABLED)
                     if (
