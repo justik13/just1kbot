@@ -127,8 +127,15 @@
         .btn:active {
             transform: scale(0.97);
         }
+        .btn-secondary {
+            background-color: var(--surface-elevated);
+            color: var(--text-main);
+            border: 1px solid var(--border-subtle);
+            margin-top: 8px;
+        }
         @media (hover: hover) and (pointer: fine) {
             .btn:hover { background-color: var(--cta-hover); }
+            .btn-secondary:hover { background-color: var(--surface-hover); }
         }
         .hint-note {
             font-size: 12px;
@@ -142,11 +149,13 @@
             margin-top: 12px;
             transition: background-color 150ms ease;
         }
-        .support-accordion:not(.open):hover {
+        .support-accordion:not([open]):hover {
             background-color: var(--surface-hover);
         }
         .support-accordion-header {
             width: 100%;
+            min-height: 44px;
+            list-style: none;
             display: flex;
             align-items: center;
             justify-content: space-between;
@@ -161,6 +170,9 @@
             -webkit-tap-highlight-color: transparent;
             transition: color 150ms ease;
         }
+        .support-accordion-header::-webkit-details-marker {
+            display: none;
+        }
         .support-header-left {
             display: flex;
             align-items: center;
@@ -174,7 +186,7 @@
             transition: color 150ms ease;
         }
         .support-accordion:hover .support-icon,
-        .support-accordion.open .support-icon {
+        .support-accordion[open] .support-icon {
             color: var(--text-main);
         }
         .support-chevron {
@@ -187,35 +199,30 @@
         .support-accordion:hover .support-chevron {
             color: var(--text-main);
         }
-        .support-accordion.open .support-chevron {
+        .support-accordion[open] .support-chevron {
             transform: rotate(180deg);
             color: var(--text-main);
         }
-        .support-form-container {
-            display: grid;
-            grid-template-rows: 0fr;
-            transition: grid-template-rows 260ms cubic-bezier(0.16, 1, 0.3, 1), visibility 260ms;
-            overflow: hidden;
-            visibility: hidden;
+        .support-accordion::details-content {
+            interpolate-size: allow-keywords;
+            overflow: clip;
+            contain: layout;
         }
-        .support-accordion.open .support-form-container {
-            grid-template-rows: 1fr;
-            visibility: visible;
+        .support-accordion:not([open])::details-content {
+            block-size: 0;
+        }
+        @media (prefers-reduced-motion: no-preference) {
+            .support-accordion::details-content {
+                transition: block-size, content-visibility, display;
+                transition-duration: 240ms;
+                transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+                transition-behavior: allow-discrete;
+            }
         }
         .support-form-inner {
-            min-height: 0;
-            overflow: hidden;
-            padding: 0 16px;
-            opacity: 0;
-            transform: translateY(-4px);
-            transition: opacity 180ms ease, transform 200ms ease, padding 260ms ease;
+            padding: 12px 16px 16px;
             text-align: left;
             background-color: var(--card-bg);
-        }
-        .support-accordion.open .support-form-inner {
-            padding: 12px 16px 16px;
-            opacity: 1;
-            transform: translateY(0);
         }
         .support-intro {
             font-size: 13px;
@@ -378,10 +385,29 @@
             }
         }
         @media (prefers-reduced-motion: reduce) {
-            *, *::before, *::after {
-                animation-duration: 0.01ms !important;
-                animation-delay: 0ms !important;
-                transition-duration: 0.01ms !important;
+            .card {
+                animation: none;
+            }
+            .btn,
+            .support-submit-btn,
+            .support-accordion,
+            .support-accordion-header,
+            .support-icon,
+            .support-reset-btn,
+            .support-input,
+            .support-textarea {
+                transition-property: color, background-color, border-color, opacity;
+                transition-duration: 150ms;
+            }
+            .support-chevron {
+                transition: none;
+            }
+            .btn:active,
+            .support-submit-btn:active {
+                transform: none;
+            }
+            .support-spinner {
+                animation-duration: 6s;
             }
         }
     </style>
@@ -406,8 +432,8 @@
         {extra_hint}
 
         <!-- Support Disclosure Accordion -->
-        <div id="supportAccordion" class="support-accordion">
-            <button id="supportToggleBtn" type="button" class="support-accordion-header" onclick="toggleSupportForm()" aria-expanded="false" aria-controls="supportFormContainer">
+        <details id="supportAccordion" class="support-accordion">
+            <summary id="supportToggleBtn" class="support-accordion-header">
                 <span class="support-header-left">
                     <svg class="support-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
@@ -417,8 +443,8 @@
                 <svg class="support-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <polyline points="6 9 12 15 18 9"/>
                 </svg>
-            </button>
-            <div id="supportFormContainer" class="support-form-container" role="region" aria-label="Форма связи с поддержкой" aria-hidden="true">
+            </summary>
+            <div id="supportFormContainer" class="support-form-container">
                 <div class="support-form-inner">
                     <p class="support-intro">Оставьте контакты для связи: мы напишем вам в удобное приложение и поможем с настройкой.</p>
                     <form id="emergencySupportForm" onsubmit="submitSupportReport(event)">
@@ -437,33 +463,28 @@
                     </form>
                 </div>
             </div>
-        </div>
+        </details>
     </div>
 
     <script>
         {extra_script}
-        function toggleSupportForm() {
+        (function initSupportDetails() {
             const accordion = document.getElementById("supportAccordion");
-            const btn = document.getElementById("supportToggleBtn");
-            const container = document.getElementById("supportFormContainer");
-            if (!accordion || !btn) return;
-            const isOpen = accordion.classList.contains("open");
-            if (isOpen) {
-                accordion.classList.remove("open");
-                btn.setAttribute("aria-expanded", "false");
-                if (container) container.setAttribute("aria-hidden", "true");
-                if (typeof resumeAutoRefresh === "function") resumeAutoRefresh();
-            } else {
-                if (typeof pauseAutoRefresh === "function") pauseAutoRefresh();
-                accordion.classList.add("open");
-                btn.setAttribute("aria-expanded", "true");
-                if (container) container.setAttribute("aria-hidden", "false");
-                setTimeout(function() {
+            if (!accordion) return;
+            accordion.addEventListener("toggle", function() {
+                if (accordion.open) {
+                    if (typeof pauseAutoRefresh === "function") pauseAutoRefresh();
                     const input = document.getElementById("supportContact");
-                    if (input) input.focus();
-                }, 160);
-            }
-        }
+                    if (input && typeof requestAnimationFrame === "function") {
+                        requestAnimationFrame(function() { input.focus(); });
+                    } else if (input) {
+                        input.focus();
+                    }
+                } else {
+                    if (typeof resumeAutoRefresh === "function") resumeAutoRefresh();
+                }
+            });
+        })();
 
         async function submitSupportReport(event) {
             event.preventDefault();

@@ -137,12 +137,21 @@ def get_vless_landing_inactive_html() -> str:
         .replace("/* {{SHARED_TOKENS_CSS}} */", get_shared_design_tokens_css())
         .replace("{page_title}", "Подключение к сервису")
         .replace("{head_extra}", "")
-        .replace(
-            "{extra_hint}",
-            '<p class="hint-note">Если Telegram не открывается, напишите нам через форму поддержки ниже</p>',
-        )
         .replace("{extra_script}", "")
     )
+
+
+def _sanitize_telegram_proxy_url(raw_url: str | None) -> str:
+    """Normalize tg://proxy or https://t.me proxy URL for safe HTML anchor rendering."""
+    raw = str(raw_url or "").strip()
+    if not raw:
+        return ""
+    if raw.lower().startswith("tg://proxy?"):
+        raw = "https://t.me/proxy?" + raw[len("tg://proxy?"):]
+    elif raw.lower().startswith("tg://resolve?domain="):
+        domain_part = raw.split("domain=", 1)[1].split("&", 1)[0].strip().lstrip("@")
+        raw = f"https://t.me/{domain_part}" if domain_part else ""
+    return _sanitize_header_url(raw)
 
 
 _ip_rate_limiter = HttpRateLimiter(rate_per_minute=60.0, burst=15)
@@ -356,6 +365,11 @@ def _render_vless_landing_html(
     tier: str = "basic",
     tariff_badge: str | None = None,
     device_limit: int | None = None,
+    mtproto_proxy_url: str = "",
+    backup_sub_url: str | None = None,
+    status_pill_text: str = "Активный доступ",
+    status_pill_cls: str = "status-pill",
+    status_notice_text: str = "",
 ) -> str:
     """Render universal landing page for INCY 1-click import and installation guidance."""
     clean_bot = html.escape(bot_username.strip().lstrip("@")) if bot_username else constants.DEFAULT_FALLBACK_BOT_USERNAME
@@ -365,28 +379,67 @@ def _render_vless_landing_html(
         badge = status_badge or texts.LANDING_INACTIVE_BADGE_PAUSED
         title = status_title or texts.LANDING_INACTIVE_TITLE_DEFAULT
         desc = status_description or texts.LANDING_INACTIVE_DESC_DEFAULT
+        safe_proxy = _sanitize_telegram_proxy_url(mtproto_proxy_url)
+        if safe_proxy:
+            extra_hint_html = (
+                f'<a href="{html.escape(safe_proxy, quote=True)}" class="btn btn-secondary" rel="noopener noreferrer">Доступ к Telegram</a>'
+                '<p class="hint-note">Если Telegram не открывается, нажмите «Доступ к Telegram» или напишите нам через форму поддержки ниже</p>'
+            )
+        else:
+            extra_hint_html = '<p class="hint-note">Если Telegram не открывается, напишите нам через форму поддержки ниже</p>'
         repls = {
             "{clean_bot}": clean_bot,
             "{bot_link}": bot_link,
             "{status_badge}": html.escape(badge),
             "{status_title}": html.escape(title),
             "{status_description}": html.escape(desc),
+            "{extra_hint}": extra_hint_html,
         }
         return re.sub(
-            r"\{(?:clean_bot|bot_link|status_badge|status_title|status_description)\}",
+            r"\{(?:clean_bot|bot_link|status_badge|status_title|status_description|extra_hint)\}",
             lambda m: repls[m.group(0)],
             get_vless_landing_inactive_html(),
         )
     badge_html = f'<div class="tier-badge">{html.escape(tariff_badge)}</div>' if tariff_badge else ""
     effective_title = page_title or texts.LANDING_VLESS_PAGE_TITLE
+    notice_html = (
+        f'<div class="status-notice-banner">{html.escape(status_notice_text)}</div>'
+        if status_notice_text
+        else ""
+    )
+    safe_backup = _sanitize_header_url(backup_sub_url)
+    if safe_backup:
+        esc_backup = html.escape(safe_backup, quote=True)
+        backup_html = (
+            '<div class="sub-bar">'
+            '<div class="sub-bar-meta">'
+            '<span class="sub-bar-label">Резервная (прямая)</span>'
+            f'<code class="sub-bar-text">{html.escape(safe_backup)}</code>'
+            "</div>"
+            f'<button type="button" class="sub-copy-btn" data-copy-url="{esc_backup}" data-copy-toast="Резервная ссылка скопирована" onclick="copyLink(this)">'
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>'
+            '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'
+            "</svg>"
+            '<span class="copy-btn-label">Скопировать</span>'
+            "</button>"
+            "</div>"
+            '<p class="sub-links-hint">Если основная не грузится, используйте резервную</p>'
+        )
+    else:
+        backup_html = ""
     repls_active = {
         "{page_title}": html.escape(effective_title),
         "{tier}": html.escape(tier),
         "{tariff_badge_html}": badge_html,
         "{device_limit}": str(device_limit or 1),
+        "{status_pill_cls}": html.escape(status_pill_cls),
+        "{status_pill_text}": html.escape(status_pill_text),
+        "{status_notice_html}": notice_html,
+        "{backup_sub_block}": backup_html,
     }
     return re.sub(
-        r"\{(?:page_title|tier|tariff_badge_html|device_limit)\}",
+        r"\{(?:page_title|tier|tariff_badge_html|device_limit|status_pill_cls|status_pill_text|status_notice_html|backup_sub_block)\}",
         lambda m: repls_active[m.group(0)],
         get_vless_landing_active_html(),
     )
@@ -737,6 +790,12 @@ async def serve_unified_subscription_feed(
                 )
 
             if not raw_hwid and _is_browser_request(request):
+                raw_mtproto = await get_system_setting(session, "mtproto_proxy_url", "")
+                std_expired = bool(
+                    vless_sub is not None
+                    and getattr(vless_sub, "expires_at", None) is not None
+                    and vless_sub.expires_at <= now
+                )
                 if is_financial_hold:
                     badge = texts.LANDING_INACTIVE_BADGE_PAUSED
                     title = texts.LANDING_INACTIVE_TITLE_DEFAULT
@@ -744,7 +803,11 @@ async def serve_unified_subscription_feed(
                 elif wi_sub is not None and wi_is_exhausted and not wi_is_expired:
                     badge = texts.LANDING_INACTIVE_BADGE_EXHAUSTED
                     title = texts.LANDING_INACTIVE_TITLE_EXHAUSTED
-                    desc = texts.LANDING_INACTIVE_DESC_EXHAUSTED
+                    desc = (
+                        "Срок действия «Стандарт» истёк, а трафик «Белого интернета» закончился. Для возобновления перейдите в бота."
+                        if std_expired
+                        else texts.LANDING_INACTIVE_DESC_EXHAUSTED
+                    )
                 elif wi_sub is not None and wi_is_disabled and not std_active:
                     badge = texts.LANDING_INACTIVE_BADGE_DISABLED
                     title = texts.LANDING_INACTIVE_TITLE_DISABLED
@@ -760,6 +823,7 @@ async def serve_unified_subscription_feed(
                     status_badge=badge,
                     status_title=title,
                     status_description=desc,
+                    mtproto_proxy_url=str(raw_mtproto or ""),
                 )
                 landing_headers = {
                     **common_headers,
@@ -821,8 +885,18 @@ async def serve_unified_subscription_feed(
 
         if not raw_hwid:
             if _is_browser_request(request):
+                from bot.miniapp.handlers_user import _build_backup_sub_url
+
                 landing_std_limit = max(1, std_limit) if std_active else max_devices
                 tariff_clean = await _resolve_clean_tariff_name(session, user, landing_std_limit) if std_active else ""
+                std_in_grace = bool(
+                    std_active
+                    and vless_sub is not None
+                    and getattr(vless_sub, "expires_at", None) is not None
+                    and not is_permanent_subscription(vless_sub.expires_at)
+                    and vless_sub.expires_at <= now
+                )
+                wi_combo_exhausted = bool(std_active and wi_sub is not None and wi_is_exhausted and not wi_is_expired)
                 if std_active:
                     if landing_std_limit > 5:
                         tier = "pro"
@@ -839,6 +913,26 @@ async def serve_unified_subscription_feed(
                     tariff_badge = texts.LANDING_SPECIAL_ACCESS_BADGE
                     page_title = texts.LANDING_WHITE_INTERNET_PAGE_TITLE
 
+                if std_in_grace and not wi_active:
+                    pill_text = texts.LANDING_GRACE_BADGE
+                    pill_cls = "status-pill status-pill-warn"
+                    notice_text = "Срок подписки истёк — действует льготный период. Продлите доступ в боте."
+                elif wi_combo_exhausted:
+                    pill_text = "Активный доступ"
+                    pill_cls = "status-pill"
+                    notice_text = texts.LANDING_COMBO_EXHAUSTED_NOTE
+                else:
+                    pill_text = "Активный доступ"
+                    pill_cls = "status-pill"
+                    notice_text = ""
+
+                backup_sub_url = _build_backup_sub_url(token)
+                if backup_sub_url:
+                    req_host = (request.host or "").split(":", 1)[0].lower()
+                    backup_host = urllib.parse.urlparse(backup_sub_url).hostname or ""
+                    if req_host and backup_host.lower() == req_host:
+                        backup_sub_url = None
+
                 html_body = _render_vless_landing_html(
                     bot_username=bot_username,
                     is_active=True,
@@ -846,6 +940,10 @@ async def serve_unified_subscription_feed(
                     tier=tier,
                     tariff_badge=tariff_badge,
                     device_limit=landing_std_limit,
+                    backup_sub_url=backup_sub_url,
+                    status_pill_text=pill_text,
+                    status_pill_cls=pill_cls,
+                    status_notice_text=notice_text,
                 )
                 landing_headers = {
                     **common_headers,

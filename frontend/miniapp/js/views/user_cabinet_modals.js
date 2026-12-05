@@ -218,16 +218,14 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
                 cleanup();
                 hintEl.textContent = "Платёж отменён или истёк. Попробуйте оформить заказ заново.";
                 reopenBtn.hidden = true;
-                checkBtn.disabled = false;
-                checkBtn.textContent = "Закрыть";
+                checkBtn.hidden = true;
                 return;
             }
             if (st.status === "refunded" || st.status === "partially_refunded") {
                 cleanup();
                 hintEl.textContent = "Платёж возвращён. Если нужно, оформите заказ заново.";
                 reopenBtn.hidden = true;
-                checkBtn.disabled = false;
-                checkBtn.textContent = "Закрыть";
+                checkBtn.hidden = true;
                 onReload();
                 return;
             }
@@ -309,21 +307,33 @@ export function openTopupModal(minTopup, onReload, onTabSwitch, initialAmount = 
     form.innerHTML = `
         <div class="field">
             <label for="topupAmountInput">Сумма пополнения (от ${minTopup} до 50000 ₽)</label>
-            <input id="topupAmountInput" name="amount" class="input tabular" type="number" min="${minTopup}" max="50000" step="1" value="${defaultVal}" required>
+            <input id="topupAmountInput" name="amount" class="input tabular" type="number" inputmode="numeric" autofocus min="${minTopup}" max="50000" step="1" value="${defaultVal}" required>
         </div>
         <div class="filter-pills">
-            <button type="button" class="pill-btn" data-amt="100">100 ₽</button>
-            <button type="button" class="pill-btn" data-amt="250">250 ₽</button>
-            <button type="button" class="pill-btn" data-amt="500">500 ₽</button>
-            <button type="button" class="pill-btn" data-amt="1000">1000 ₽</button>
+            <button type="button" class="pill-btn ${defaultVal === 100 ? "active" : ""}" aria-pressed="${defaultVal === 100 ? "true" : "false"}" data-amt="100">100 ₽</button>
+            <button type="button" class="pill-btn ${defaultVal === 250 ? "active" : ""}" aria-pressed="${defaultVal === 250 ? "true" : "false"}" data-amt="250">250 ₽</button>
+            <button type="button" class="pill-btn ${defaultVal === 500 ? "active" : ""}" aria-pressed="${defaultVal === 500 ? "true" : "false"}" data-amt="500">500 ₽</button>
+            <button type="button" class="pill-btn ${defaultVal === 1000 ? "active" : ""}" aria-pressed="${defaultVal === 1000 ? "true" : "false"}" data-amt="1000">1000 ₽</button>
         </div>
         <button type="submit" class="btn btn-primary btn-lg">Перейти к оплате</button>
     `;
     const close = openModal("Пополнение баланса", form);
     const amountInput = form.querySelector("#topupAmountInput");
+    const syncAmtPills = () => {
+        const cur = Number((amountInput && amountInput.value) || 0);
+        form.querySelectorAll("[data-amt]").forEach((b) => {
+            const on = Number(b.dataset.amt) === cur;
+            b.classList.toggle("active", on);
+            b.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+    };
+    if (amountInput) {
+        amountInput.addEventListener("input", syncAmtPills);
+    }
     form.querySelectorAll("[data-amt]").forEach((b) => {
         b.addEventListener("click", () => {
             if (amountInput) amountInput.value = b.dataset.amt;
+            syncAmtPills();
         });
     });
     let idemKey = _newIdempotencyKey();
@@ -535,19 +545,18 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
         ${allowDeviceChoice ? `
             ${isGraceRenew ? `<div class="notice-box notice-warn"><span>Льготный период: при продлении можно сразу выбрать нужное число устройств.</span></div>` : ""}
             <div class="field">
-                <span id="stdPresetsLabel" style="font-size:12px; color:var(--text-secondary);">Быстрый выбор</span>
-                <div class="filter-pills" role="group" aria-labelledby="stdPresetsLabel">
-                    <button type="button" class="pill-btn ${devices === 2 ? "active" : ""}" aria-pressed="${devices === 2 ? "true" : "false"}" data-preset="2">2 устр.</button>
-                    <button type="button" class="pill-btn ${devices === 5 ? "active" : ""}" aria-pressed="${devices === 5 ? "true" : "false"}" data-preset="5">5 устр.</button>
-                    <button type="button" class="pill-btn ${devices === 10 ? "active" : ""}" aria-pressed="${devices === 10 ? "true" : "false"}" data-preset="10">10 устр.</button>
-                </div>
-            </div>
-            <div class="field">
-                <span id="stdStepperLabel" style="font-size:12px; color:var(--text-secondary);">Точное число устройств (от 2 до 10)</span>
-                <div class="stepper" role="group" aria-labelledby="stdStepperLabel">
-                    <button type="button" class="stepper-btn" id="stepMinus" aria-label="Уменьшить количество устройств" ${devices <= 2 ? "disabled" : ""}>−</button>
-                    <span class="stepper-val" id="stepDevVal">${devices} устр.</span>
-                    <button type="button" class="stepper-btn" id="stepPlus" aria-label="Увеличить количество устройств" ${devices >= 10 ? "disabled" : ""}>+</button>
+                <span id="stdStepperLabel" style="font-size:12px; color:var(--text-secondary);">Устройства (от 2 до 10)</span>
+                <div class="compact-dev-row">
+                    <div class="filter-pills" role="group" aria-label="Быстрый выбор">
+                        <button type="button" class="pill-btn ${devices === 2 ? "active" : ""}" aria-pressed="${devices === 2 ? "true" : "false"}" data-preset="2">2</button>
+                        <button type="button" class="pill-btn ${devices === 5 ? "active" : ""}" aria-pressed="${devices === 5 ? "true" : "false"}" data-preset="5">5</button>
+                        <button type="button" class="pill-btn ${devices === 10 ? "active" : ""}" aria-pressed="${devices === 10 ? "true" : "false"}" data-preset="10">10</button>
+                    </div>
+                    <div class="stepper compact-stepper" role="group" aria-labelledby="stdStepperLabel">
+                        <button type="button" class="stepper-btn" id="stepMinus" aria-label="Уменьшить количество устройств" ${devices <= 2 ? "disabled" : ""}>−</button>
+                        <span class="stepper-val" id="stepDevVal">${devices} устр.</span>
+                        <button type="button" class="stepper-btn" id="stepPlus" aria-label="Увеличить количество устройств" ${devices >= 10 ? "disabled" : ""}>+</button>
+                    </div>
                 </div>
             </div>
         ` : `
@@ -1208,7 +1217,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
     updateView();
 }
 
-export function openWiManageModal(d, onReload, helpers) {
+export function openWiManageModal(d, onReload, helpers, initialPackGb = null) {
     const { safeFormatDate, onTabSwitch } = helpers;
     const wi = d.wi || {};
     const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
@@ -1235,9 +1244,14 @@ export function openWiManageModal(d, onReload, helpers) {
         ? "Профиль на проверке, платные опции временно недоступны."
         : "Приём платежей временно приостановлен (техработы).";
 
-    let selectedItem = wiPacks.length
-        ? { kind: "pack", gb: Number(wiPacks[0].gb), price: Number(wiPacks[0].price_rub) }
-        : (canAddSlot ? { kind: "slot" } : null);
+    const preselectedPack = initialPackGb != null
+        ? wiPacks.find((p) => Number(p.gb) === Number(initialPackGb))
+        : null;
+    let selectedItem = preselectedPack
+        ? { kind: "pack", gb: Number(preselectedPack.gb), price: Number(preselectedPack.price_rub) }
+        : (wiPacks.length
+            ? { kind: "pack", gb: Number(wiPacks[0].gb), price: Number(wiPacks[0].price_rub) }
+            : (canAddSlot ? { kind: "slot" } : null));
     let useBalance = availBal > 0;
     let idemKey = _newIdempotencyKey();
 

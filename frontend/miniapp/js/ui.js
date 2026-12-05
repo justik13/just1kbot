@@ -30,6 +30,23 @@ let _toastShownAt = 0;
 let _toastEscapeBound = false;
 
 function _announceToast(msg, isAssertive) {
+    const topDialog = _getTopOpenDialog();
+    if (topDialog) {
+        let dialogLive = topDialog.querySelector(".dialog-toast-live");
+        if (!dialogLive) {
+            dialogLive = document.createElement("div");
+            dialogLive.className = "visually-hidden dialog-toast-live";
+            dialogLive.setAttribute("aria-atomic", "true");
+            topDialog.appendChild(dialogLive);
+        }
+        dialogLive.setAttribute("role", isAssertive ? "alert" : "status");
+        dialogLive.setAttribute("aria-live", isAssertive ? "assertive" : "polite");
+        dialogLive.textContent = "";
+        requestAnimationFrame(() => {
+            dialogLive.textContent = msg;
+        });
+        return;
+    }
     const politeEl = document.getElementById("toastLivePolite");
     const assertiveEl = document.getElementById("toastLiveAssertive");
     const fallbackEl = document.getElementById("toastLiveRegion");
@@ -141,6 +158,8 @@ export function showToast(message, type = "success") {
     closeBtn.type = "button";
     closeBtn.className = "toast-close";
     closeBtn.setAttribute("aria-label", "Закрыть уведомление");
+    closeBtn.setAttribute("popovertarget", "toastRoot");
+    closeBtn.setAttribute("popovertargetaction", "hide");
     closeBtn.textContent = "×";
     closeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -151,7 +170,7 @@ export function showToast(message, type = "success") {
     toast.className = `toast toast-${normalized}`;
     toast.hidden = false;
     _placeToastInTopLayer(toast);
-    toast.onclick = _hideToast;
+    toast.onclick = null;
     toast.onmouseenter = _pauseToastTimer;
     toast.onmouseleave = () => {
         if (!toast.hidden && !toast.contains(document.activeElement)) {
@@ -454,6 +473,7 @@ function _closeDialogElement(dialog) {
         document.body.appendChild(toast);
     }
     if (typeof dialog.close === "function" && dialog.open) {
+        dialog.returnValue = "";
         dialog.close();
     } else {
         dialog.removeAttribute("open");
@@ -510,6 +530,9 @@ export function openModal(
     const prevTrigger = document.activeElement;
     const dialog = document.createElement("dialog");
     dialog.className = "modal-dialog";
+    if (!canClose) {
+        dialog.setAttribute("closedby", "any");
+    }
 
     const card = document.createElement("div");
     card.className = "modal-card";
@@ -519,7 +542,7 @@ export function openModal(
     const titleId = `modalDialogTitle_${_modalTitleSeq}`;
     const header = document.createElement("div");
     header.className = "row";
-    const h = document.createElement("h1");
+    const h = document.createElement("h2");
     h.className = "card-title";
     h.id = titleId;
     h.textContent = title;
@@ -585,11 +608,14 @@ export function openModal(
     dialog.addEventListener("pointerdown", (e) => {
         pointerDownOnBackdrop = e.target === dialog;
     });
-    dialog.addEventListener("click", (e) => {
-        if (e.target === dialog && pointerDownOnBackdrop) {
-            close();
-        }
+    dialog.addEventListener("pointerup", (e) => {
+        if (!pointerDownOnBackdrop) return;
         pointerDownOnBackdrop = false;
+        if (e.target === dialog) {
+            const rect = card.getBoundingClientRect();
+            const outside = e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom;
+            if (outside) close();
+        }
     });
 
     header.appendChild(h);
@@ -597,8 +623,9 @@ export function openModal(
     if (showCloseBtn) {
         const closeBtn = document.createElement("button");
         closeBtn.type = "button";
-        closeBtn.className = "btn btn-sm";
-        closeBtn.textContent = "Закрыть";
+        closeBtn.className = "btn btn-icon modal-close-x";
+        closeBtn.setAttribute("aria-label", "Закрыть");
+        closeBtn.innerHTML = `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
         closeBtn.addEventListener("click", () => close());
         header.appendChild(closeBtn);
     }

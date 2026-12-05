@@ -29,17 +29,16 @@
         }
 
         const openClientParam = (new URLSearchParams(window.location.search).get("open") || "").toLowerCase();
-        if (openClientParam === "happ" || openClientParam === "incy") {
+        const hasExplicitClient = openClientParam === "happ" || openClientParam === "incy";
+        if (hasExplicitClient) {
             updateActiveClient(openClientParam);
-            setTimeout(function() {
-                const deepLink = openClientParam + "://add/" + subUrl;
-                const a = document.createElement("a");
-                a.href = deepLink;
-                a.style.display = "none";
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-            }, 250);
+            const deepLink = openClientParam + "://add/" + subUrl;
+            const a = document.createElement("a");
+            a.href = deepLink;
+            a.style.display = "none";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
         }
 
         let activePlatform = "ios";
@@ -51,6 +50,8 @@
             macos: "Установка образа .dmg или App Store на macOS",
             github: "Сборка и запуск AppImage / deb / rpm для Linux"
         };
+
+        let preserveExplicitClient = hasExplicitClient;
 
         function switchPlatformTab(platform) {
             activePlatform = platform;
@@ -71,7 +72,9 @@
             if (triggerSub && _TRIGGER_COPY[platform]) {
                 triggerSub.textContent = _TRIGGER_COPY[platform];
             }
-            if (platform === "windows" || platform === "macos") {
+            if (preserveExplicitClient) {
+                preserveExplicitClient = false;
+            } else if (platform === "windows" || platform === "macos" || platform === "github") {
                 updateActiveClient("happ");
             } else if (platform === "ios" || platform === "android") {
                 updateActiveClient("incy");
@@ -101,26 +104,103 @@
         })();
 
         let copyResetTimer = null;
+        let copyRemainingMs = 0;
+        let copyShownAt = 0;
+        const copyBtnTimers = new WeakMap();
+
+        function hideCopyToast() {
+            const toast = document.getElementById("copyToast");
+            if (copyResetTimer) {
+                clearTimeout(copyResetTimer);
+                copyResetTimer = null;
+            }
+            copyRemainingMs = 0;
+            if (!toast) return;
+            if (typeof toast.hidePopover === "function" && toast.hasAttribute("popover")) {
+                try {
+                    if (toast.matches(":popover-open")) toast.hidePopover();
+                } catch (e) {
+                    // Fallback below
+                }
+            }
+            toast.classList.remove("visible", "error");
+            toast.hidden = true;
+        }
+
+        function startCopyToastTimer(ms) {
+            if (copyResetTimer) {
+                clearTimeout(copyResetTimer);
+                copyResetTimer = null;
+            }
+            const delay = Math.max(800, Number(ms) || 2600);
+            copyRemainingMs = delay;
+            copyShownAt = Date.now();
+            copyResetTimer = setTimeout(hideCopyToast, delay);
+        }
+
+        function pauseCopyToastTimer() {
+            if (!copyResetTimer) return;
+            clearTimeout(copyResetTimer);
+            copyResetTimer = null;
+            copyRemainingMs = Math.max(800, copyRemainingMs - (Date.now() - copyShownAt));
+        }
 
         function showCopyToast(msg, isError) {
             const toast = document.getElementById("copyToast");
-            if (!toast) return;
-            toast.textContent = msg;
-            if (isError) {
-                toast.classList.add("error");
-            } else {
-                toast.classList.remove("error");
+            const liveEl = document.getElementById("copyToastLive");
+            if (liveEl) {
+                liveEl.textContent = "";
+                requestAnimationFrame(function() { liveEl.textContent = msg; });
             }
-            toast.classList.add("visible");
-            if (copyResetTimer) clearTimeout(copyResetTimer);
-            copyResetTimer = setTimeout(function() {
-                toast.classList.remove("visible");
-                toast.classList.remove("error");
-                const label = document.getElementById("copyBtnLabel");
-                const btn = document.getElementById("copyUrlBtn");
-                if (label) label.textContent = "Скопировать";
-                if (btn) btn.classList.remove("copied");
-            }, 2200);
+            if (!toast) return;
+
+            toast.innerHTML = "";
+            const msgSpan = document.createElement("span");
+            msgSpan.className = "copy-toast-msg";
+            msgSpan.textContent = msg;
+
+            const closeBtn = document.createElement("button");
+            closeBtn.type = "button";
+            closeBtn.className = "copy-toast-close";
+            closeBtn.setAttribute("popovertarget", "copyToast");
+            closeBtn.setAttribute("popovertargetaction", "hide");
+            closeBtn.setAttribute("aria-label", "Закрыть уведомление");
+            closeBtn.textContent = "×";
+            closeBtn.addEventListener("click", function(e) {
+                e.stopPropagation();
+                hideCopyToast();
+            });
+
+            toast.appendChild(msgSpan);
+            toast.appendChild(closeBtn);
+            toast.classList.toggle("error", Boolean(isError));
+            toast.hidden = false;
+
+            if (typeof toast.showPopover === "function" && toast.hasAttribute("popover")) {
+                try {
+                    if (toast.matches(":popover-open")) toast.hidePopover();
+                    toast.showPopover();
+                } catch (e) {
+                    toast.classList.add("visible");
+                }
+            } else {
+                toast.classList.add("visible");
+            }
+
+            toast.onmouseenter = pauseCopyToastTimer;
+            toast.onmouseleave = function() {
+                if (!toast.hidden && !toast.contains(document.activeElement)) {
+                    startCopyToastTimer(copyRemainingMs);
+                }
+            };
+            toast.onfocusin = pauseCopyToastTimer;
+            toast.onfocusout = function(e) {
+                if (!toast.hidden && !toast.contains(e.relatedTarget)) {
+                    startCopyToastTimer(copyRemainingMs);
+                }
+            };
+
+            startCopyToastTimer(isError ? 3600 : 2600);
         }
 
         function fallbackCopyText(text) {
@@ -143,14 +223,24 @@
             }
         }
 
-        function copyLink() {
-            const btn = document.getElementById("copyUrlBtn");
-            const label = document.getElementById("copyBtnLabel");
+        function copyLink(btnEl) {
+            const btn = btnEl && btnEl.nodeType === 1 ? btnEl : document.getElementById("copyUrlBtn");
+            const targetUrl = (btn && btn.dataset && btn.dataset.copyUrl) ? btn.dataset.copyUrl : subUrl;
+            const toastMsg = (btn && btn.dataset && btn.dataset.copyToast) ? btn.dataset.copyToast : "Адрес подключения скопирован в буфер";
+            const label = btn ? (btn.querySelector(".copy-btn-label") || document.getElementById("copyBtnLabel")) : document.getElementById("copyBtnLabel");
 
             function onCopySuccess() {
                 if (label) label.textContent = "Скопировано";
-                if (btn) btn.classList.add("copied");
-                showCopyToast("Адрес подключения скопирован в буфер", false);
+                if (btn) {
+                    btn.classList.add("copied");
+                    const prevT = copyBtnTimers.get(btn);
+                    if (prevT) clearTimeout(prevT);
+                    copyBtnTimers.set(btn, setTimeout(function() {
+                        if (label) label.textContent = "Скопировать";
+                        btn.classList.remove("copied");
+                    }, 2200));
+                }
+                showCopyToast(toastMsg, false);
             }
 
             function onCopyFail() {
@@ -159,22 +249,22 @@
 
             if (navigator.clipboard && navigator.clipboard.writeText) {
                 try {
-                    navigator.clipboard.writeText(subUrl).then(onCopySuccess).catch(function() {
-                        if (fallbackCopyText(subUrl)) {
+                    navigator.clipboard.writeText(targetUrl).then(onCopySuccess).catch(function() {
+                        if (fallbackCopyText(targetUrl)) {
                             onCopySuccess();
                         } else {
                             onCopyFail();
                         }
                     });
                 } catch (e) {
-                    if (fallbackCopyText(subUrl)) {
+                    if (fallbackCopyText(targetUrl)) {
                         onCopySuccess();
                     } else {
                         onCopyFail();
                     }
                 }
             } else {
-                if (fallbackCopyText(subUrl)) {
+                if (fallbackCopyText(targetUrl)) {
                     onCopySuccess();
                 } else {
                     onCopyFail();
@@ -182,20 +272,11 @@
             }
         }
 
-        function toggleSupportForm() {
+        (function initSupportAccordion() {
             const accordion = document.getElementById("supportAccordion");
-            const btn = document.getElementById("supportToggleBtn");
-            const container = document.getElementById("supportFormContainer");
-            if (!accordion || !btn) return;
-            const isOpen = accordion.classList.contains("open");
-            if (isOpen) {
-                accordion.classList.remove("open");
-                btn.setAttribute("aria-expanded", "false");
-                if (container) container.setAttribute("aria-hidden", "true");
-            } else {
-                accordion.classList.add("open");
-                btn.setAttribute("aria-expanded", "true");
-                if (container) container.setAttribute("aria-hidden", "false");
+            if (!accordion) return;
+            accordion.addEventListener("toggle", function() {
+                if (!accordion.open) return;
                 const input = document.getElementById("supportContact");
                 if (input) {
                     if (window.requestAnimationFrame) {
@@ -204,8 +285,8 @@
                         input.focus();
                     }
                 }
-            }
-        }
+            });
+        })();
 
         async function submitSupportReport(event) {
             event.preventDefault();
@@ -513,14 +594,6 @@
             }
         }
 
-        function toggleGuideFaq(btn) {
-            const item = btn.closest(".guide-faq-item");
-            if (item) {
-                const isOpen = item.classList.toggle("open");
-                btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
-            }
-        }
-
         function markImgLoaded(img) {
             if (!img) return;
             img.classList.add("loaded");
@@ -528,14 +601,11 @@
             if (w) w.classList.add("img-loaded");
         }
 
-        let lastFocusedElementBeforeLightbox = null;
-
         function openImageLightbox(imgSrc, imgAlt) {
             const lightbox = document.getElementById("imageLightbox");
             const img = document.getElementById("lightboxImg");
             const caption = document.getElementById("lightboxCaption");
             if (!lightbox || !img) return;
-            lastFocusedElementBeforeLightbox = document.activeElement;
             img.src = imgSrc;
             img.alt = imgAlt || "";
             img.classList.remove("zoomed");
@@ -545,7 +615,6 @@
             } else {
                 lightbox.setAttribute("open", "");
             }
-            document.body.style.overflow = "hidden";
             const closeBtn = lightbox.querySelector(".lightbox-close-btn");
             if (closeBtn) closeBtn.focus();
         }
@@ -555,16 +624,10 @@
             if (!lightbox) return;
             const isOpen = lightbox.open || lightbox.hasAttribute("open");
             if (!isOpen) return;
-            const prevFocus = lastFocusedElementBeforeLightbox;
-            lastFocusedElementBeforeLightbox = null;
             if (typeof lightbox.close === "function") {
                 lightbox.close();
             } else {
                 lightbox.removeAttribute("open");
-            }
-            document.body.style.overflow = "";
-            if (prevFocus && typeof prevFocus.focus === "function") {
-                prevFocus.focus();
             }
         }
 
@@ -574,43 +637,33 @@
             if (img) img.classList.toggle("zoomed");
         }
 
-        function onLightboxBackdropClick(event) {
-            if (event.target && (
-                event.target.id === "lightboxImg" ||
-                event.target.closest(".lightbox-img-wrap") ||
-                event.target.closest(".lightbox-caption") ||
-                event.target.closest(".lightbox-tip") ||
-                event.target.closest(".lightbox-close-btn")
-            )) {
-                return;
-            }
-            closeImageLightbox();
-        }
-
         const lightboxModal = document.getElementById("imageLightbox");
         if (lightboxModal) {
-            const onLightboxDismiss = function() {
-                document.body.style.overflow = "";
+            lightboxModal.addEventListener("close", function() {
+                lightboxModal.returnValue = "";
                 const img = document.getElementById("lightboxImg");
                 if (img) img.classList.remove("zoomed");
-                const prevFocus = lastFocusedElementBeforeLightbox;
-                lastFocusedElementBeforeLightbox = null;
-                if (prevFocus && typeof prevFocus.focus === "function") {
-                    prevFocus.focus();
-                }
-            };
-            lightboxModal.addEventListener("close", onLightboxDismiss);
-            lightboxModal.addEventListener("cancel", onLightboxDismiss);
+            });
+
+            if (!("closedBy" in HTMLDialogElement.prototype)) {
+                const isOutsideDialog = function(e, dialog) {
+                    const r = dialog.getBoundingClientRect();
+                    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+                };
+                let pressedOutside = false;
+                lightboxModal.addEventListener("pointerdown", function(e) {
+                    pressedOutside = isOutsideDialog(e, lightboxModal);
+                });
+                lightboxModal.addEventListener("pointerup", function(e) {
+                    if (pressedOutside && isOutsideDialog(e, lightboxModal)) {
+                        closeImageLightbox();
+                    }
+                    pressedOutside = false;
+                });
+            }
         }
 
         document.addEventListener("keydown", function(e) {
-            if (e.key === "Escape") {
-                const lightbox = document.getElementById("imageLightbox");
-                if (lightbox && (lightbox.open || lightbox.hasAttribute("open"))) {
-                    closeImageLightbox();
-                }
-                return;
-            }
             if (e.key === "Enter" || e.key === " ") {
                 const wrapper = e.target.closest && e.target.closest(".guide-screenshot-wrapper");
                 if (wrapper) {

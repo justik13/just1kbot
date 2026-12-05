@@ -82,9 +82,16 @@ async def _build_start_profile_context(session, db_user) -> dict:
     wi_sub = await get_subscription_by_user_id(session, db_user.id)
 
     std_active = SubscriptionService.check_vpn_access(db_user, vless_sub=vless_sub)
+    std_in_grace = False
     if std_active and vless_sub and vless_sub.expires_at:
         if is_permanent_subscription(vless_sub.expires_at):
             std_line = f"Стандарт: <b>без срока</b> ({vless_sub.device_limit or 2} устр.)"
+        elif vless_sub.expires_at <= now:
+            std_in_grace = True
+            std_line = (
+                f"Стандарт: <b>льготный период</b> "
+                f"(истёк {vless_sub.expires_at.strftime('%d.%m.%Y')} — продлите)"
+            )
         else:
             std_line = f"Стандарт: до <b>{vless_sub.expires_at.strftime('%d.%m.%Y')}</b> ({vless_sub.device_limit or 2} устр.)"
     else:
@@ -167,7 +174,10 @@ async def _build_start_profile_context(session, db_user) -> dict:
             f"а вы — <b>{ref_rate_pct}%</b> бонусами на баланс."
         )
 
-    if has_active_sub:
+    is_std_grace_only = bool(std_in_grace and not wi_active)
+    if is_std_grace_only:
+        action_hint = "Срок «Стандарта» истёк — идёт льготный период. Нажмите <b>«Открыть кабинет»</b>, чтобы продлить подписку."
+    elif has_active_sub:
         action_hint = "Нажмите <b>«Подключить»</b>, чтобы открыть ссылку подключения, устройства и инструкции."
     elif wi_exhausted:
         action_hint = "Трафик «Белого интернета» исчерпан. Нажмите <b>«Открыть кабинет»</b>, чтобы докупить пакет ГБ или выбрать тариф."
@@ -179,6 +189,7 @@ async def _build_start_profile_context(session, db_user) -> dict:
         "referral_block": referral_block,
         "action_hint": action_hint,
         "has_active_sub": has_active_sub,
+        "is_std_grace_only": is_std_grace_only,
         "welcome_discount_pct": welcome_pct,
     }
 
@@ -291,7 +302,9 @@ async def cmd_start(message: Message) -> None:
         mtproto_url=mtproto_url,
         referral_share_url=referral_share_url,
         connect_btn_text=(
-            texts.BTN_MINIAPP_CONNECT if profile_ctx["has_active_sub"] else texts.BTN_OPEN_CABINET
+            texts.BTN_MINIAPP_CONNECT
+            if (profile_ctx["has_active_sub"] and not profile_ctx.get("is_std_grace_only"))
+            else texts.BTN_OPEN_CABINET
         ),
         admin_url=admin_url,
     )
@@ -334,7 +347,12 @@ async def cmd_fallback(message: Message) -> None:
     app_url = f"https://{settings.DOMAIN}/app"
     admin_url = f"https://{settings.DOMAIN}/app?mode=admin" if is_admin(message.from_user.id) else None
     mtproto_url = await _get_mtproto_proxy_url()
-    kb = build_start_inline_keyboard(app_url, admin_url=admin_url, mtproto_url=mtproto_url)
+    kb = build_start_inline_keyboard(
+        app_url,
+        admin_url=admin_url,
+        mtproto_url=mtproto_url,
+        connect_btn_text=texts.BTN_OPEN_CABINET,
+    )
     await safe_send_message(
         message.bot,
         message.chat.id,
@@ -361,7 +379,12 @@ async def cb_legacy_fallback(callback: CallbackQuery) -> None:
         else None
     )
     mtproto_url = await _get_mtproto_proxy_url()
-    kb = build_start_inline_keyboard(app_url, admin_url=admin_url, mtproto_url=mtproto_url)
+    kb = build_start_inline_keyboard(
+        app_url,
+        admin_url=admin_url,
+        mtproto_url=mtproto_url,
+        connect_btn_text=texts.BTN_OPEN_CABINET,
+    )
     try:
         await callback.answer("Меню обновлено. Откройте кабинет.", show_alert=False)
     except Exception as exc:
