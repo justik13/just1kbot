@@ -49,7 +49,7 @@ function _renderVideoCard(video) {
             <summary class="guide-summary guide-video-summary">
                 <span class="guide-video-info">
                     <span class="guide-video-title-row">
-                        <span class="guide-video-title">Открыть видеоинструкцию</span>
+                        <span class="guide-video-title">${escapeHtml(video.title || "Видеоинструкция")}</span>
                         <span class="guide-video-tag">${escapeHtml(video.tag)}</span>
                     </span>
                     <span class="guide-video-meta">${escapeHtml(video.meta)}</span>
@@ -257,19 +257,19 @@ export function renderUserGuidesView(root, state, data, onBack) {
         </section>
 
         <div class="seg-group" role="tablist" aria-label="Платформы">
-            <button id="guideTab_ios" type="button" class="seg-btn seg-btn-with-icon ${state.guideTab === "ios" ? "active" : ""}" role="tab" aria-selected="${state.guideTab === "ios" ? "true" : "false"}" tabindex="${state.guideTab === "ios" ? "0" : "-1"}" data-gtab="ios">
+            <button id="guideTab_ios" type="button" class="seg-btn seg-btn-with-icon ${state.guideTab === "ios" ? "active" : ""}" role="tab" aria-selected="${state.guideTab === "ios" ? "true" : "false"}" aria-controls="guideTabPanel" tabindex="${state.guideTab === "ios" ? "0" : "-1"}" data-gtab="ios">
                 <svg class="seg-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
                 <span>iOS</span>
             </button>
-            <button id="guideTab_android" type="button" class="seg-btn seg-btn-with-icon ${state.guideTab === "android" ? "active" : ""}" role="tab" aria-selected="${state.guideTab === "android" ? "true" : "false"}" tabindex="${state.guideTab === "android" ? "0" : "-1"}" data-gtab="android">
+            <button id="guideTab_android" type="button" class="seg-btn seg-btn-with-icon ${state.guideTab === "android" ? "active" : ""}" role="tab" aria-selected="${state.guideTab === "android" ? "true" : "false"}" aria-controls="guideTabPanel" tabindex="${state.guideTab === "android" ? "0" : "-1"}" data-gtab="android">
                 <svg class="seg-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="7" width="14" height="11" rx="2"/><path d="M8 7V5a4 4 0 0 1 8 0v2"/><line x1="9" y1="3" x2="7.5" y2="1.5"/><line x1="15" y1="3" x2="16.5" y2="1.5"/><line x1="9" y1="11" x2="9.01" y2="11"/><line x1="15" y1="11" x2="15.01" y2="11"/></svg>
                 <span>Android</span>
             </button>
-            <button id="guideTab_desktop" type="button" class="seg-btn seg-btn-with-icon ${state.guideTab === "desktop" ? "active" : ""}" role="tab" aria-selected="${state.guideTab === "desktop" ? "true" : "false"}" tabindex="${state.guideTab === "desktop" ? "0" : "-1"}" data-gtab="desktop">
+            <button id="guideTab_desktop" type="button" class="seg-btn seg-btn-with-icon ${state.guideTab === "desktop" ? "active" : ""}" role="tab" aria-selected="${state.guideTab === "desktop" ? "true" : "false"}" aria-controls="guideTabPanel" tabindex="${state.guideTab === "desktop" ? "0" : "-1"}" data-gtab="desktop">
                 <svg class="seg-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg>
                 <span>ПК / Mac</span>
             </button>
-            <button id="guideTab_faq" type="button" class="seg-btn seg-btn-with-icon ${state.guideTab === "faq" ? "active" : ""}" role="tab" aria-selected="${state.guideTab === "faq" ? "true" : "false"}" tabindex="${state.guideTab === "faq" ? "0" : "-1"}" data-gtab="faq">
+            <button id="guideTab_faq" type="button" class="seg-btn seg-btn-with-icon ${state.guideTab === "faq" ? "active" : ""}" role="tab" aria-selected="${state.guideTab === "faq" ? "true" : "false"}" aria-controls="guideTabPanel" tabindex="${state.guideTab === "faq" ? "0" : "-1"}" data-gtab="faq">
                 <svg class="seg-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
                 <span>Вопросы</span>
             </button>

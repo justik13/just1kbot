@@ -492,6 +492,16 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
         }
     };
 
+    const _calcSavePct = (devCount, days) => {
+        if (days <= 30) return 0;
+        const p30 = calcStdPrice(d, devCount, 30);
+        const pCur = calcStdPrice(d, devCount, days);
+        if (!p30 || !pCur) return 0;
+        const fullRef = p30 * (days / 30);
+        const pct = Math.round(((fullRef - pCur) / fullRef) * 100);
+        return pct >= 5 ? pct : 0;
+    };
+
     const updateControls = () => {
         wrap.querySelectorAll("[data-preset]").forEach((b) => {
             const isActive = devices === Number(b.dataset.preset);
@@ -513,6 +523,12 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
             const priceEl = b.querySelector(".price-tile-price");
             const p = calcStdPrice(d, devices, dDays);
             if (priceEl) priceEl.textContent = p != null ? `${p} ₽` : "—";
+            const saveEl = b.querySelector(".price-tile-save");
+            if (saveEl) {
+                const savePct = _calcSavePct(devices, dDays);
+                saveEl.textContent = savePct ? `−${savePct}%` : "";
+                saveEl.hidden = !savePct;
+            }
         });
         updateSummary();
     };
@@ -578,9 +594,10 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
             <div class="price-tile-grid" role="group" aria-labelledby="stdDurationLabel">
                 ${durations.map((days) => {
                     const p = calcStdPrice(d, devices, days);
+                    const savePct = _calcSavePct(devices, days);
                     return `
                         <button type="button" class="price-tile ${duration === days ? "active" : ""}" aria-pressed="${duration === days ? "true" : "false"}" data-dur="${days}">
-                            <span class="price-tile-top">${days} дн.</span>
+                            <span class="price-tile-top">${days} дн.${savePct ? ` <span class="price-tile-save">−${savePct}%</span>` : `<span class="price-tile-save" hidden></span>`}</span>
                             <span class="price-tile-price">${p != null ? `${p} ₽` : "—"}</span>
                         </button>
                     `;
@@ -598,6 +615,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
         ` : ""}
         <div id="modalStdSummary" class="quote-box"></div>
         <button id="modalStdPayBtn" type="button" class="btn btn-primary btn-lg"></button>
+        <div class="modal-pay-note">Доступ активируется сразу после оплаты</div>
     `;
 
     wrap.querySelectorAll("[data-preset]").forEach((b) => {
