@@ -615,7 +615,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
         ` : ""}
         <div id="modalStdSummary" class="quote-box"></div>
         <button id="modalStdPayBtn" type="button" class="btn btn-primary btn-lg"></button>
-        <div class="modal-pay-note">Доступ активируется сразу после оплаты</div>
+        <div class="modal-pay-note">${isRenew ? "Срок обновится сразу после оплаты" : "Доступ активируется сразу после оплаты"}</div>
     `;
 
     wrap.querySelectorAll("[data-preset]").forEach((b) => {
@@ -1108,6 +1108,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
         ` : ""}
         <div id="modalWiQuote" class="quote-box"></div>
         <button id="modalWiPayBtn" type="button" class="btn btn-primary btn-lg"></button>
+        <div class="modal-pay-note">${isRenew ? "Срок обновится сразу после оплаты" : "Настройка занимает 1–2 минуты после оплаты"}</div>
     `;
 
     const quoteEl = wrap.querySelector("#modalWiQuote");
