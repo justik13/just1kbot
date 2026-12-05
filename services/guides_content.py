@@ -229,14 +229,14 @@ def _render_faq_section(faq_items: list[dict[str, str]]) -> str:
     for idx, item in enumerate(faq_items):
         is_open = idx == 0
         blocks.append(
-            f'<div class="guide-faq-item{" open" if is_open else ""}">'
-            f'<button type="button" class="guide-faq-q" onclick="toggleGuideFaq(this)" aria-expanded="{"true" if is_open else "false"}">'
+            f'<details class="guide-faq-item"{" open" if is_open else ""}>'
+            '<summary class="guide-faq-q">'
             f'<span>{html.escape(item["q"])}</span>'
             '<span class="disclosure-pill"><span>Ответ</span>'
-            '<svg class="guide-faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polyline points="6 9 12 15 18 9"/></svg>'
-            "</span></button>"
+            '<svg class="guide-faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>'
+            "</span></summary>"
             f'<div class="guide-faq-a">{item["a_html"]}</div>'
-            "</div>"
+            "</details>"
         )
     return f'<div id="guideSectionFaq" class="guide-section" role="tabpanel" aria-labelledby="guideNavBtnFaq" style="display: none;">{"".join(blocks)}</div>'
 

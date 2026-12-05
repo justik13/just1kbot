@@ -7,7 +7,7 @@ BTN_RESUME_ACCESS = "Возобновить доступ"
 BTN_TOPUP_BALANCE = "Пополнить баланс"
 BTN_OPEN_CABINET = "Открыть кабинет"
 BTN_OPEN_PROFILE = "Открыть профиль"
-BTN_OPEN_APP = "Открыть приложение"
+BTN_OPEN_APP = "Открыть кабинет"
 
 NOTIFY_AUTORENEW_INSUFFICIENT_FUNDS = """⚠️ <b>Автопродление не удалось: недостаточно средств</b>
 
@@ -89,6 +89,8 @@ LANDING_INACTIVE_DESC_EXHAUSTED = "Включённый пакет трафик�
 LANDING_VLESS_PAGE_TITLE = "Стандартная подписка"
 LANDING_WHITE_INTERNET_PAGE_TITLE = "Белый интернет"
 LANDING_SPECIAL_ACCESS_BADGE = "Специальный доступ"
+LANDING_GRACE_BADGE = "Льготный период"
+LANDING_COMBO_EXHAUSTED_NOTE = "Белый интернет: трафик исчерпан (0 ГБ)"
 LANDING_DEVICE_FORMS_LABELS = ("устройство", "устройства", "устройств")
 
 LANDING_REPORT_TOO_MANY_REQUESTS = "Слишком много запросов. Пожалуйста, подождите."

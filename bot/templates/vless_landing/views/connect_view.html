@@ -1,11 +1,12 @@
         <div id="mainView">
         <div class="header-meta">
-            <div class="status-pill">
+            <div class="{status_pill_cls}">
                 <span class="status-dot" aria-hidden="true"></span>
-                <span>Активный доступ</span>
+                <span>{status_pill_text}</span>
             </div>
             {tariff_badge_html}
         </div>
+        {status_notice_html}
 
         <h1>{page_title}</h1>
         <p class="subtitle">Установите приложение для вашего устройства и подключите профиль по персональной ссылке</p>
@@ -269,26 +270,32 @@
                     </a>
                 </div>
 
-                <div class="sub-bar">
-                    <code class="sub-bar-text" id="subUrlText">...</code>
-                    <button type="button" class="sub-copy-btn" id="copyUrlBtn" onclick="copyLink()">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-                        </svg>
-                        <span id="copyBtnLabel">Скопировать</span>
-                    </button>
+                <div class="sub-links-group">
+                    <div class="sub-bar">
+                        <div class="sub-bar-meta">
+                            <span class="sub-bar-label">Основная ссылка</span>
+                            <code class="sub-bar-text" id="subUrlText">...</code>
+                        </div>
+                        <button type="button" class="sub-copy-btn" id="copyUrlBtn" onclick="copyLink(this)">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                            </svg>
+                            <span class="copy-btn-label" id="copyBtnLabel">Скопировать</span>
+                        </button>
+                    </div>
+                    {backup_sub_block}
                 </div>
 
-                <p class="connect-hint">Затем откройте приложение и включите главный переключатель</p>
+                <p class="connect-hint" id="openManualHint">Не открылось автоматически? Скопируйте ссылку выше и вставьте вручную в INCY или Happ.</p>
             </div>
         </section>
 
         <div class="divider"></div>
 
         <!-- Footer: Support Accordion -->
-        <div id="supportAccordion" class="support-accordion">
-            <button id="supportToggleBtn" type="button" class="support-accordion-header" onclick="toggleSupportForm()" aria-expanded="false" aria-controls="supportFormContainer">
+        <details id="supportAccordion" class="support-accordion">
+            <summary id="supportToggleBtn" class="support-accordion-header">
                 <span class="support-header-left">
                     <svg class="support-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
@@ -298,8 +305,8 @@
                 <svg class="support-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <polyline points="6 9 12 15 18 9"/>
                 </svg>
-            </button>
-            <div id="supportFormContainer" class="support-form-container" role="region" aria-label="Форма связи с поддержкой" aria-hidden="true">
+            </summary>
+            <div id="supportFormContainer" class="support-form-container">
                 <div class="support-form-inner">
                     <p class="support-intro">Укажите контакт и вопрос: оператор поддержки ответит и поможет с настройкой</p>
                     <form id="emergencySupportForm" onsubmit="submitSupportReport(event)">
@@ -318,5 +325,5 @@
                     </form>
                 </div>
             </div>
-        </div>
+        </details>
         </div><!-- end mainView -->

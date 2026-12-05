@@ -371,14 +371,6 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
     const wiActive = _wiHasActivePeriod(d.wi);
     const hasAny = stdActive || wiActive;
 
-    if (wiActive && !(d.wi && String(d.wi.status || "").toUpperCase() === "EXHAUSTED")) {
-        document.body.dataset.tier = "white_internet";
-    } else if (stdActive) {
-        document.body.dataset.tier = "standard";
-    } else {
-        delete document.body.dataset.tier;
-    }
-
     const navTabs = [
         { id: "connect", label: "Доступ", icon: _ICONS.shield },
         { id: "tariffs", label: "Тарифы", icon: _ICONS.card },
@@ -433,7 +425,8 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
             if (isCurrent) b.setAttribute("aria-current", "page");
             else b.removeAttribute("aria-current");
         });
-        setCabinetNavVisible(true);
+        const isMainTab = ["connect", "tariffs", "more"].includes(_state.tab);
+        setCabinetNavVisible(isMainTab);
     }
 
     const reload = (extraOpts = {}) => loadAndRenderUserCabinet(document.getElementById("appRoot") || root, {
@@ -456,7 +449,7 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
         const goBack = () => {
             _pauseAllVideos(body);
             _setCabinetBackButton(null);
-            _state.tab = _state.guidesReturnTab || "connect";
+            _state.tab = _state.guidesReturnTab || (hasAny ? "connect" : "tariffs");
             _render(document.getElementById("appRoot"), { preserveScroll: false, remount: true });
             requestAnimationFrame(() => window.scrollTo(0, _state.guidesReturnScrollY || 0));
         };
@@ -465,7 +458,7 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
     } else {
         const goBackProfile = () => {
             _setCabinetBackButton(null);
-            _state.tab = _state.profileReturnTab || "connect";
+            _state.tab = _state.profileReturnTab || (hasAny ? "connect" : "tariffs");
             _render(document.getElementById("appRoot"), { preserveScroll: false, remount: true });
             requestAnimationFrame(() => window.scrollTo(0, _state.profileReturnScrollY || 0));
         };
@@ -482,24 +475,25 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
     return root;
 }
 
-function _buildGuideHtml() {
+function _buildGuideHtml({ defaultOpen = false, stepNum = null } = {}) {
     const platformLabels = { ios: "iOS", android: "Android", windows: "Windows", macos: "macOS" };
     const platformIcons = {
         ios: `<svg class="pill-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>`,
-        android: `<svg class="pill-btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 18c0 .55.45 1 1 1h1v3.5c0 .83.67 1.5 1.5 1.5s1.5-.67 1.5-1.5V19h2v3.5c0 .83.67 1.5 1.5 1.5s1.5-.67 1.5-1.5V19h1c.55 0 1-.45 1-1V8H6v10zM3.5 8C2.67 8 2 8.67 2 9.5v7c0 .83.67 1.5 1.5 1.5S5 17.33 5 16.5v-7C5 8.67 4.33 8 3.5 8zm17 0c-.83 0-1.5.67-1.5 1.5v7c0 .83.67 1.5 1.5 1.5s1.5-.67 1.5-1.5v-7c0-.83-.67-1.5-1.5-1.5zm-4.97-4.84l1.3-1.3c.2-.2.2-.51 0-.71-.2-.2-.51-.2-.71 0l-1.48 1.48C13.85 2.23 12.95 2 12 2c-.96 0-1.86.23-2.66.63L7.85 1.15c-.2-.2-.51-.2-.71 0-.2.2-.2.51 0 .71l1.31 1.31C6.97 4.26 6 5.92 6 7.8h12c0-1.88-.97-3.54-2.47-4.64zM9 6c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm6 0c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1z"/></svg>`,
-        windows: `<svg class="pill-btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.45L10.5 4.36V11.27H3V5.45ZM10.5 12.73V19.64L3 18.55V12.73H10.5ZM12 4.14L21 2.85V11.27H12V4.14ZM21 12.73V21.15L12 19.86V12.73H21Z"/></svg>`,
+        android: `<svg class="pill-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="7" width="14" height="11" rx="2"/><path d="M8 7V5a4 4 0 0 1 8 0v2"/><line x1="9" y1="3" x2="7.5" y2="1.5"/><line x1="15" y1="3" x2="16.5" y2="1.5"/><line x1="9" y1="11" x2="9.01" y2="11"/><line x1="15" y1="11" x2="15.01" y2="11"/></svg>`,
+        windows: `<svg class="pill-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>`,
         macos: `<svg class="pill-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg>`,
     };
     const clients = getPlatformApps(_state.platform);
+    const titlePrefix = stepNum != null ? `<span class="step-badge-sm" aria-hidden="true">${stepNum}</span>` : "";
 
     return `
-        <details class="guide-details guide-details-prominent" id="connectGuide">
+        <details class="guide-details guide-details-prominent" id="connectGuide"${defaultOpen ? " open" : ""}>
             <summary class="guide-summary">
-                <span>Скачать приложение (${platformLabels[_state.platform] || "iOS"})</span>
-                <span class="disclosure-pill"><span>Открыть</span>${_ICONS.chevronDown}</span>
+                <span class="guide-summary-title">${titlePrefix}<span>${stepNum != null ? "Установите приложение" : `Скачать приложение (${platformLabels[_state.platform] || "iOS"})`}</span></span>
+                <span class="disclosure-pill"><span>${defaultOpen ? "Свернуть" : "Открыть"}</span>${_ICONS.chevronDown}</span>
             </summary>
             <div class="guide-body">
-                <div class="filter-pills" role="group" aria-label="Выбор платформы">
+                <div class="platform-pills-grid" role="group" aria-label="Выбор платформы">
                     ${Object.entries(platformLabels).map(([key, label]) => `
                         <button type="button" class="pill-btn pill-btn-with-icon ${_state.platform === key ? "active" : ""}" aria-pressed="${_state.platform === key ? "true" : "false"}" data-platform="${key}">${platformIcons[key] || ""}<span>${label}</span></button>
                     `).join("")}
@@ -521,6 +515,13 @@ function _buildGuideHtml() {
 }
 
 function _bindGuideEvents(container, root) {
+    const guideEl = container.querySelector("#connectGuide");
+    if (guideEl) {
+        guideEl.addEventListener("toggle", () => {
+            const lbl = guideEl.querySelector(".disclosure-pill > span");
+            if (lbl) lbl.textContent = guideEl.open ? "Свернуть" : "Открыть";
+        });
+    }
     container.querySelectorAll("[data-platform]").forEach((btn) => {
         btn.addEventListener("click", () => {
             _state.platform = btn.dataset.platform;
@@ -576,7 +577,7 @@ function _renderConnectTab(body, d, reload, root) {
         body.innerHTML = `
             <section class="hero-section">
                 <div class="hero-title-group">
-                    <span class="hero-status muted">Не подключено</span>
+                    <span class="hero-status muted"><span class="status-dot-sm" aria-hidden="true"></span>Не подключено</span>
                     <h1 class="hero-headline-lg">Нет активных подписок</h1>
                     <p class="hero-sub">Оформите «Стандарт» или «Белый интернет»: ссылка подключения активируется сразу после оплаты</p>
                 </div>
@@ -629,37 +630,44 @@ function _renderConnectTab(body, d, reload, root) {
     };
     const stdShortDate = _shortDate(std.expires_at);
     const wiShortDate = _shortDate(wi.expires_at);
+    const wiTotalGb = formatBytesGb(wiMetrics.limitBytes);
 
     const stdTileHtml = std.active
         ? `
-            <button type="button" class="channel-tile ${isStdGrace ? "is-warn" : "is-active"}" data-jump-tariffs="1">
-                <div class="channel-tile-head">
-                    <span class="channel-name">Стандарт</span>
-                    <span class="channel-indicator"></span>
+            <button type="button" class="channel-col ${isStdGrace ? "is-warn" : "is-active"}" data-jump-tariffs="1">
+                <div>
+                    <div class="channel-tile-head">
+                        <span class="channel-name">Стандарт</span>
+                        <span class="channel-indicator"></span>
+                    </div>
+                    <div class="channel-purpose">Для Wi-Fi и дома</div>
                 </div>
-                <div class="channel-metric">∞ <span class="channel-metric-unit">ГБ</span></div>
+                <div class="channel-metric">∞ <span class="channel-metric-unit">безлимит</span></div>
                 <div class="channel-foot">
                     <div class="progress-track" aria-hidden="true">
                         <div class="progress-fill" style="background:${isStdGrace ? "var(--accent-amber)" : "var(--accent-emerald)"}; transform:scaleX(1);"></div>
                     </div>
                     <div class="channel-meta">
-                        <span style="white-space:nowrap;">${Number(std.device_limit || 2)} устр.</span>
-                        <span style="white-space:nowrap;">${isStdGrace ? `~${graceHoursLeft} ч.` : (stdIsPermanent ? "Бессрочно" : (stdShortDate ? `до ${stdShortDate}` : ""))}</span>
+                        <span>${Number(std.device_limit || 2)} устр. · ${isStdGrace ? `~${graceHoursLeft} ч.` : (stdIsPermanent ? "Бессрочно" : (stdShortDate ? `до ${stdShortDate}` : ""))}</span>
+                        <span class="channel-affordance">Тариф ›</span>
                     </div>
                 </div>
             </button>
         `
         : `
-            <button type="button" class="channel-tile is-inactive" data-quick-buy="standard">
-                <div class="channel-tile-head">
-                    <span class="channel-name">Стандарт</span>
-                    <span class="channel-indicator"></span>
+            <button type="button" class="channel-col is-inactive" data-quick-buy="standard">
+                <div>
+                    <div class="channel-tile-head">
+                        <span class="channel-name">Стандарт</span>
+                        <span class="channel-indicator"></span>
+                    </div>
+                    <div class="channel-purpose">Для Wi-Fi и дома</div>
                 </div>
                 <div class="channel-metric">—</div>
                 <div class="channel-foot">
                     <div class="channel-meta">
                         <span>Не подключён</span>
-                        <span class="channel-action">Подключить</span>
+                        <span class="channel-affordance">Подключить +</span>
                     </div>
                 </div>
             </button>
@@ -667,34 +675,40 @@ function _renderConnectTab(body, d, reload, root) {
 
     const wiTileHtml = wiHasPeriod
         ? `
-            <button type="button" class="channel-tile is-wi ${wiExhausted ? "is-warn" : (wiPending ? "" : "is-active")}" data-jump-tariffs="1">
-                <div class="channel-tile-head">
-                    <span class="channel-name">Белый интернет</span>
-                    <span class="channel-indicator"></span>
+            <button type="button" class="channel-col is-wi ${wiExhausted ? "is-warn" : (wiPending ? "" : "is-active")}" data-jump-tariffs="1">
+                <div>
+                    <div class="channel-tile-head">
+                        <span class="channel-name">Белый интернет</span>
+                        <span class="channel-indicator"></span>
+                    </div>
+                    <div class="channel-purpose">Для мобильной сети</div>
                 </div>
-                <div class="channel-metric">${wiPending ? `<span style="font-size:16px;">Настраивается</span>` : `${wiExhausted ? "0" : wiRemainingGb} <span class="channel-metric-unit">ГБ осталось</span>`}</div>
+                <div class="channel-metric">${wiPending ? `<span style="font-size:15px;">Настройка</span>` : `${wiExhausted ? "0" : wiRemainingGb} <span class="channel-metric-unit">из ${wiTotalGb} ГБ</span>`}</div>
                 <div class="channel-foot">
-                    <div class="progress-track">
-                        <div class="progress-fill" style="background:var(--accent-white); transform:scaleX(${wiExhausted || wiPending ? 0 : (Number(wiRemainingPct || 0) / 100).toFixed(3)});"></div>
+                    <div class="progress-track" aria-hidden="true">
+                        <div class="progress-fill" style="background:${wiExhausted ? "var(--accent-amber)" : "var(--accent-white)"}; transform:scaleX(${wiExhausted ? 0.03 : (wiPending ? 0 : (Number(wiRemainingPct || 0) / 100).toFixed(3))});"></div>
                     </div>
                     <div class="channel-meta">
-                        <span style="white-space:nowrap;">${Number(wi.device_limit || 1)} устр.</span>
-                        <span style="white-space:nowrap;">${wiPending ? "Настраивается" : (wiShortDate ? `до ${wiShortDate}` : "")}</span>
+                        <span>${Number(wi.device_limit || 1)} устр. · ${wiPending ? "Настройка" : (wiShortDate ? `до ${wiShortDate}` : "")}</span>
+                        <span class="channel-affordance">Тариф ›</span>
                     </div>
                 </div>
             </button>
         `
         : `
-            <button type="button" class="channel-tile is-wi is-inactive" data-quick-buy="wi">
-                <div class="channel-tile-head">
-                    <span class="channel-name">Белый интернет</span>
-                    <span class="channel-indicator"></span>
+            <button type="button" class="channel-col is-wi is-inactive" data-quick-buy="wi">
+                <div>
+                    <div class="channel-tile-head">
+                        <span class="channel-name">Белый интернет</span>
+                        <span class="channel-indicator"></span>
+                    </div>
+                    <div class="channel-purpose">Для мобильной сети</div>
                 </div>
                 <div class="channel-metric">—</div>
                 <div class="channel-foot">
                     <div class="channel-meta">
                         <span>Не подключён</span>
-                        <span class="channel-action">Подключить</span>
+                        <span class="channel-affordance">Подключить +</span>
                     </div>
                 </div>
             </button>
@@ -702,72 +716,106 @@ function _renderConnectTab(body, d, reload, root) {
 
     const isWiOnlyExhausted = Boolean(!std.active && wiExhausted);
     const isWiOnlyPending = Boolean(!std.active && wiPending);
-    const hasBothActive = Boolean(std.active && wiHasPeriod && !wiExhausted && !wiPending);
-    const hasDevices = Boolean((d.devices || []).length > 0);
+    const isFirstSetup = Boolean((d.devices || []).length === 0 && !isWiOnlyExhausted && !isWiOnlyPending);
     const payDisabled = Boolean(d.financial_hold || d.payments_maintenance);
+    const pricing = d.pricing || {};
+    const wiPacks = pricing.wi_topup_packs || [
+        { gb: 10, price_rub: 40 },
+        { gb: 25, price_rub: 100 },
+        { gb: 50, price_rub: 200 },
+    ];
+    const balTotal = Math.max(0, Number((d.balance && d.balance.total) || 0));
 
-    const installStepsHtml = `
-        <div class="connect-flow-step">
-            <div class="connect-flow-head">
-                <span class="connect-step-badge" aria-hidden="true">1</span>
-                <h2 class="connect-step-title">Установите приложение</h2>
+    const connectDockHtml = `
+        <div class="connect-dock">
+            <div class="connect-dock-head">
+                <span class="connect-dock-title">${isFirstSetup ? `<span class="step-badge-sm" aria-hidden="true">2</span>` : ""}<span>${isFirstSetup ? "Подключите профиль" : "Подключение профиля"}</span></span>
+                ${isFirstSetup ? "" : `<span class="muted" style="font-size:12px;">${desktopFirst ? "Для ПК рекомендуем Happ" : "Для смартфона рекомендуем INCY"}</span>`}
             </div>
-            <p class="connect-step-sub">Скачайте клиент для вашего устройства или откройте пошаговую видеоинструкцию</p>
-
-            ${_buildGuideHtml()}
-
-            <button id="openGuidesFromConnectBtn" type="button" class="guides-trigger-card">
-                <span class="settings-left">
-                    <span class="guides-trigger-icon" aria-hidden="true">${_ICONS.book}</span>
-                    <span>
-                        <span style="display:block; font-weight:600; font-size:14px; color:var(--text-primary);">Пошаговая инструкция</span>
-                        <span style="display:block; font-size:12px; color:var(--text-secondary);">iOS, Android, ПК / Mac, видео и частые вопросы</span>
-                    </span>
-                </span>
-                <span class="node-chevron" style="display:inline-flex; flex-shrink:0;">${_ICONS.chevronRight}</span>
-            </button>
+            ${isFirstSetup ? `<p class="connect-dock-note">Нажмите после установки — ${desktopFirst ? "для ПК рекомендуем Happ" : "для смартфона рекомендуем INCY"}</p>` : ""}
+            ${desktopFirst ? `
+                <button type="button" data-open-client="happ" class="btn btn-primary btn-lg">${_ICONS.bolt} Подключить в Happ</button>
+                <button type="button" data-open-client="incy" class="btn btn-secondary btn-lg">${_ICONS.globe} Подключить в INCY</button>
+            ` : `
+                <button type="button" data-open-client="incy" class="btn btn-primary btn-lg">${_ICONS.globe} Подключить в INCY</button>
+                <button type="button" data-open-client="happ" class="btn btn-secondary btn-lg">${_ICONS.bolt} Подключить в Happ</button>
+            `}
+            ${(subUrl || backupSubUrl) ? `
+                <div class="sub-links-group">
+                    ${subUrl ? `
+                        <button type="button" class="sub-link-row" data-copy-link="${escapeHtml(subUrl)}" data-copy-toast="Основная ссылка скопирована" title="Нажмите, чтобы скопировать основную ссылку">
+                            <span class="sub-link-info">
+                                <span class="sub-link-label">Основная ссылка</span>
+                                <span class="sub-link-text">${escapeHtml(subUrl)}</span>
+                            </span>
+                            <span class="sub-link-action">${_ICONS.copy}<span data-copy-label>Копировать</span></span>
+                        </button>
+                    ` : ""}
+                    ${backupSubUrl ? `
+                        <button type="button" class="sub-link-row" data-copy-link="${escapeHtml(backupSubUrl)}" data-copy-toast="Резервная ссылка скопирована" title="Нажмите, чтобы скопировать резервную ссылку">
+                            <span class="sub-link-info">
+                                <span class="sub-link-label">Резервная (прямая)</span>
+                                <span class="sub-link-text">${escapeHtml(backupSubUrl)}</span>
+                            </span>
+                            <span class="sub-link-action">${_ICONS.copy}<span data-copy-label>Копировать</span></span>
+                        </button>
+                    ` : ""}
+                </div>
+                <div class="sub-links-hint">Если не открылось автоматически — скопируйте ссылку и вставьте вручную в приложение${backupSubUrl ? " · резервная, если основная не грузится" : ""}</div>
+            ` : ""}
         </div>
+    `;
 
-        <div class="connect-flow-step">
-            <div class="connect-flow-head">
-                <span class="connect-step-badge" aria-hidden="true">2</span>
-                <h2 class="connect-step-title">Подключите профиль</h2>
+    const exhaustedDockHtml = `
+        <div class="connect-dock">
+            <div class="connect-dock-head">
+                <span class="connect-dock-title">Докупить трафик</span>
+                <span class="muted tabular" style="font-size:12px;">Баланс: ${balTotal} ₽</span>
             </div>
-            <p class="connect-step-sub">После установки нажмите кнопку ниже, и профиль добавится автоматически</p>
+            <div class="price-tile-grid">
+                ${wiPacks.map((p) => `
+                    <button type="button" class="price-tile" data-exhausted-pack="${p.gb}" ${payDisabled || wiPending ? "disabled" : ""}>
+                        <span class="price-tile-top">+${p.gb} ГБ</span>
+                        <span class="price-tile-price">${p.price_rub} ₽</span>
+                    </button>
+                `).join("")}
+            </div>
+            <button id="wiExhaustedTopupBtn" type="button" class="btn btn-primary btn-lg" ${payDisabled || wiPending ? "disabled" : ""}>Докупить трафик</button>
+            <div class="connect-pair">
+                <button type="button" class="btn btn-sm" id="wiExhaustedRenewBtn" ${payDisabled || wiPending ? "disabled" : ""}>Продлить +30 дн.</button>
+                <button type="button" class="btn btn-sm" data-quick-buy="standard" ${payDisabled ? "disabled" : ""}>Подключить Стандарт</button>
+            </div>
+        </div>
+    `;
 
-            <div class="connect-dock">
-                ${desktopFirst ? `
-                    <button type="button" data-open-client="happ" class="btn btn-primary btn-lg">${_ICONS.bolt} Подключить в Happ</button>
-                    <button type="button" data-open-client="incy" class="btn btn-secondary" style="width:100%;">${_ICONS.globe} Подключить в INCY</button>
-                ` : `
-                    <button type="button" data-open-client="incy" class="btn btn-primary btn-lg">${_ICONS.globe} Подключить в INCY</button>
-                    <button type="button" data-open-client="happ" class="btn btn-secondary" style="width:100%;">${_ICONS.bolt} Подключить в Happ</button>
-                `}
-                ${(subUrl || backupSubUrl) ? `
-                    <div class="connect-dock-divider" aria-hidden="true"></div>
-                    <div class="sub-links-group">
-                        ${subUrl ? `
-                            <button type="button" class="sub-link-row" data-copy-link="${escapeHtml(subUrl)}" data-copy-toast="Основная ссылка скопирована" title="Нажмите, чтобы скопировать основную ссылку">
-                                <span class="sub-link-info">
-                                    <span class="sub-link-label">Основная ссылка</span>
-                                    <span class="sub-link-text">${escapeHtml(subUrl)}</span>
-                                </span>
-                                <span class="sub-link-action">${_ICONS.copy}<span data-copy-label>Копировать</span></span>
-                            </button>
-                        ` : ""}
-                        ${backupSubUrl ? `
-                            <button type="button" class="sub-link-row" data-copy-link="${escapeHtml(backupSubUrl)}" data-copy-toast="Резервная ссылка скопирована" title="Нажмите, чтобы скопировать резервную ссылку">
-                                <span class="sub-link-info">
-                                    <span class="sub-link-label">Резервная (прямая)</span>
-                                    <span class="sub-link-text">${escapeHtml(backupSubUrl)}</span>
-                                </span>
-                                <span class="sub-link-action">${_ICONS.copy}<span data-copy-label>Копировать</span></span>
-                            </button>
-                        ` : ""}
-                    </div>
-                    ${backupSubUrl ? `<div class="sub-links-hint">Если основная ссылка открывается медленно, используйте резервную</div>` : ""}
-                ` : ""}
+    const pendingDockHtml = `
+        <div class="connect-dock">
+            <div class="connect-dock-head">
+                <span class="connect-dock-title">Настраиваем шлюз</span>
+                <span class="muted" style="font-size:12px;">1–2 минуты</span>
             </div>
+            <p class="muted" style="font-size:12px;">Подключение заработает автоматически сразу после завершения настройки</p>
+            <button type="button" class="btn btn-secondary btn-lg" id="pendingRefreshBtn">${_ICONS.refresh} Обновить статус</button>
+        </div>
+    `;
+
+    const guidesTriggerHtml = `
+        <button id="openGuidesFromConnectBtn" type="button" class="guides-trigger-card">
+            <span class="settings-left">
+                <span class="guides-trigger-icon" aria-hidden="true">${_ICONS.book}</span>
+                <span>
+                    <span style="display:block; font-weight:600; font-size:14px; color:var(--text-primary);">Пошаговая инструкция</span>
+                    <span style="display:block; font-size:12px; color:var(--text-secondary);">iOS, Android, ПК / Mac, видео и частые вопросы</span>
+                </span>
+            </span>
+            <span class="node-chevron" style="display:inline-flex; flex-shrink:0;">${_ICONS.chevronRight}</span>
+        </button>
+    `;
+
+    const appInstallHtml = `
+        <div class="connect-install-stack">
+            ${_buildGuideHtml({ defaultOpen: isFirstSetup, stepNum: isFirstSetup ? 1 : null })}
+            ${isFirstSetup ? "" : guidesTriggerHtml}
         </div>
     `;
 
@@ -775,28 +823,39 @@ function _renderConnectTab(body, d, reload, root) {
         <div class="troubleshoot-box" style="margin-top:0;">
             <div class="troubleshoot-title">
                 <span class="status-dot warn" style="width:6px; height:6px;"></span>
-                <span>Если нет подключения:</span>
+                <span>Если нет подключения</span>
             </div>
-            <span>• Выберите другую локацию в списке приложения</span>
-            <span>• Обновите подписку (потяните список серверов вниз)</span>
+            <ul class="troubleshoot-list">
+                <li>Выберите другую локацию в списке приложения</li>
+                <li>Обновите подписку (потяните список серверов вниз)</li>
+            </ul>
             ${d.support && d.support.support_url ? `
-                <button id="connectSupportBtn" type="button" class="btn btn-sm" style="margin-top:8px; width:100%;">${_ICONS.message} Написать в поддержку</button>
-            ` : `<span>• Напишите в поддержку (раздел «Ещё»), если ничего не изменилось</span>`}
+                <button id="connectSupportBtn" type="button" class="btn btn-sm" style="margin-top:4px; width:100%;">${_ICONS.message} Написать в поддержку</button>
+            ` : `<div class="muted" style="font-size:12px;">Напишите в поддержку (раздел «Ещё»), если ничего не изменилось</div>`}
         </div>
     `;
+
+    const statusBadgeText = isStdGrace
+        ? `Льготный период · ~${graceHoursLeft} ч.`
+        : (isWiOnlyExhausted
+            ? "Белый интернет · 0 ГБ"
+            : (isWiOnlyPending
+                ? "Настройка"
+                : "Активен"));
+    const headlineText = isStdGrace
+        ? "Подписка закончилась"
+        : (isWiOnlyExhausted
+            ? "Трафик закончился"
+            : (isWiOnlyPending
+                ? "Подготовка доступа"
+                : "Доступ"));
 
     body.innerHTML = `
         <section class="hero-section">
             <div class="hero-title-group">
-                <span class="hero-status ${isStdGrace || isWiOnlyExhausted ? "warn" : (isWiOnlyPending ? "muted" : "")}">${isStdGrace ? `Льготный период · ~${graceHoursLeft} ч.` : (isWiOnlyExhausted ? "Белый интернет" : (isWiOnlyPending ? "Белый интернет" : "Подписка активна"))}</span>
-                <h1 class="hero-headline-lg">${isStdGrace ? "Подписка закончилась" : (isWiOnlyExhausted ? "Трафик закончился" : (isWiOnlyPending ? "Настраивается" : "Подключение готово"))}</h1>
-                <p class="hero-sub">${isStdGrace
-                    ? `Срок подписки истёк, но доступ работает ещё ~${graceHoursLeft} ч. Продлите сейчас, чтобы связь не прервалась.`
-                    : (isWiOnlyExhausted
-                        ? "Пополните пакет трафика или выберите тариф на вкладке «Тарифы»"
-                        : (isWiOnlyPending
-                            ? "Настраиваем подключение. Доступ заработает через пару минут."
-                            : (hasBothActive ? "Стандарт и Белый интернет работают по одной ссылке" : "Выберите приложение ниже или скопируйте ссылку")))}</p>
+                <span class="hero-status ${isStdGrace || isWiOnlyExhausted ? "warn" : (isWiOnlyPending ? "muted" : "")}"><span class="status-dot-sm" aria-hidden="true"></span>${statusBadgeText}</span>
+                <h1 class="hero-headline-lg">${headlineText}</h1>
+                ${isStdGrace ? `<p class="hero-sub">Продлите подписку сейчас, чтобы доступ не отключился.</p>` : ""}
             </div>
 
             ${d.payments_maintenance && (isStdGrace || wiExhausted) ? `
@@ -809,35 +868,26 @@ function _renderConnectTab(body, d, reload, root) {
                 <button id="graceRenewBtn" type="button" class="btn btn-primary btn-lg" ${payDisabled ? "disabled" : ""}>Продлить подписку</button>
             ` : ""}
 
-            ${wiExhausted ? `
-                <button id="wiExhaustedTopupBtn" type="button" class="btn btn-primary btn-lg" ${payDisabled || wiPending ? "disabled" : ""}>Докупить трафик</button>
-            ` : ""}
-
-            <div class="channels-grid">
+            <div class="channels-split-strip">
                 ${stdTileHtml}
                 ${wiTileHtml}
             </div>
 
-            ${hasDevices ? "" : `
-                ${installStepsHtml}
-                ${troubleshootHtml}
+            ${isFirstSetup ? `
+                ${appInstallHtml}
+                ${connectDockHtml}
+                ${guidesTriggerHtml}
+            ` : `
+                ${isWiOnlyExhausted
+                    ? exhaustedDockHtml
+                    : (isWiOnlyPending ? pendingDockHtml : connectDockHtml)}
             `}
         </section>
 
         ${_buildDevicesSectionHtml(d)}
 
-        ${hasDevices ? `
-            <details class="guide-details" id="connectAddDeviceDetails">
-                <summary class="guide-summary">
-                    <span>Установить приложение / Подключить ещё устройство</span>
-                    <span class="disclosure-pill"><span>Открыть</span>${_ICONS.chevronDown}</span>
-                </summary>
-                <div class="guide-body" style="display:flex; flex-direction:column; gap:12px;">
-                    ${installStepsHtml}
-                </div>
-            </details>
-            ${troubleshootHtml}
-        ` : ""}
+        ${isFirstSetup ? "" : appInstallHtml}
+        ${troubleshootHtml}
     `;
 
     const connectModalHelpers = {
@@ -910,6 +960,24 @@ function _renderConnectTab(body, d, reload, root) {
             _openWiManageModal(d, reload, connectModalHelpers);
         });
     }
+    body.querySelectorAll("[data-exhausted-pack]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            if (payDisabled || wiPending) return;
+            const packGb = Number(btn.dataset.exhaustedPack);
+            _openWiManageModal(d, reload, connectModalHelpers, Number.isFinite(packGb) ? packGb : null);
+        });
+    });
+    const wiExhaustedRenewBtn = body.querySelector("#wiExhaustedRenewBtn");
+    if (wiExhaustedRenewBtn) {
+        wiExhaustedRenewBtn.addEventListener("click", () => {
+            if (payDisabled || wiPending) return;
+            _openWiPurchaseModal(d, "renew", reload, connectModalHelpers);
+        });
+    }
+    const pendingRefreshBtn = body.querySelector("#pendingRefreshBtn");
+    if (pendingRefreshBtn) {
+        pendingRefreshBtn.addEventListener("click", () => reload());
+    }
     _bindGuideEvents(body, root);
     _bindDevicesEvents(body, d, reload);
     body.querySelector("#openGuidesFromConnectBtn")?.addEventListener("click", () => {
@@ -978,11 +1046,32 @@ function _renderTariffsTab(body, d, reload) {
     const wiPending = wiStatus === "PENDING";
     const wiExhausted = Boolean(wiHasPeriod && wiMetrics.exhausted);
 
+    const hasExistingDevices = Boolean((d.devices || []).length > 0);
+    const neitherActive = Boolean(!std.active && !wiHasPeriod);
+    const showBalanceBelowPlans = Boolean(neitherActive && balTotal === 0 && balDebt === 0);
+
+    const balanceCardHtml = `
+        <section class="balance-card">
+            <div>
+                <div class="muted" style="font-size:12px;">Баланс аккаунта</div>
+                <div class="balance-value" style="white-space:nowrap;">${balTotal}&nbsp;₽</div>
+                <div class="balance-sub">Основной: <span style="white-space:nowrap;">${bal.real}&nbsp;₽</span> · Бонусы: <span style="white-space:nowrap;">${bal.bonus}&nbsp;₽</span></div>
+                ${balDebt > 0 ? `<div class="balance-sub" style="color:var(--accent-red); margin-top:2px;">Задолженность: <span style="white-space:nowrap;">${balDebt}&nbsp;₽</span></div>` : ""}
+            </div>
+            <button id="topupBtn" type="button" class="btn btn-secondary btn-sm" ${topupDisabled ? "disabled" : ""}>${_ICONS.plus} Пополнить</button>
+        </section>
+    `;
+
     body.innerHTML = `
         <section class="hero-title-group">
             <h1 class="hero-headline-lg">Тарифы</h1>
-            <p class="hero-sub">Две независимые подписки на одну ссылку: выберите нужную или подключите обе</p>
         </section>
+
+        ${neitherActive && hasExistingDevices ? `
+            <div class="notice-box notice-warn" style="margin-bottom:4px;">
+                <span>Подписка закончилась — продлите доступ или выберите тариф</span>
+            </div>
+        ` : ""}
 
         ${d.financial_hold ? `
             <div class="notice-box notice-warn" style="margin-bottom:8px;">
@@ -1007,30 +1096,24 @@ function _renderTariffsTab(body, d, reload) {
             </div>
         ` : ""}
 
-        <section class="balance-card">
-            <div>
-                <div class="muted" style="font-size:12px;">Баланс аккаунта</div>
-                <div class="balance-value" style="white-space:nowrap;">${balTotal}&nbsp;₽</div>
-                <div class="balance-sub">Основной: <span style="white-space:nowrap;">${bal.real}&nbsp;₽</span> · Бонусы: <span style="white-space:nowrap;">${bal.bonus}&nbsp;₽</span></div>
-                ${balDebt > 0 ? `<div class="balance-sub" style="color:var(--accent-red); margin-top:2px;">Задолженность: <span style="white-space:nowrap;">${balDebt}&nbsp;₽</span></div>` : ""}
-            </div>
-            <button id="topupBtn" type="button" class="btn btn-secondary btn-sm" ${topupDisabled ? "disabled" : ""}>${_ICONS.plus} Пополнить</button>
-        </section>
+        ${showBalanceBelowPlans ? "" : balanceCardHtml}
 
         <section class="plan-card ${std.active && !isStdGrace ? "plan-active" : ""} ${isStdGrace ? "plan-warn" : ""}">
-            <div class="row">
-                <div>
+            <div class="plan-card-head">
+                <div class="row">
                     <h2 class="card-title">Стандарт</h2>
-                    <div class="muted" style="font-size:12px;">Для дома, Wi-Fi и повседневного использования</div>
+                    ${std.active ? `
+                        <span class="chip ${isStdGrace ? "chip-warn" : "chip-ok"}">
+                            ${isStdGrace ? `Продлить · ~${graceHoursLeft} ч.` : (stdIsPermanent ? "Бессрочно" : (stdExpStr ? `до ${stdExpStr}` : "Активен"))}
+                        </span>
+                    ` : (welcomeDiscountEligible ? `<span class="promo-inline-text">−${welcomeDiscountPct}% на первый заказ</span>` : "")}
                 </div>
-                <span class="chip ${isStdGrace ? "chip-warn" : (std.active ? "chip-ok" : "chip-muted")}">
-                    ${isStdGrace ? `Продлить · ~${graceHoursLeft} ч.` : (std.active ? (stdIsPermanent ? "Бессрочно" : (stdExpStr ? `до ${stdExpStr}` : "Активен")) : "Не подключён")}
-                </span>
+                <div class="plan-card-sub">${neitherActive ? "Для дома, Wi-Fi и повседневных задач · базовый выбор" : "Для дома, Wi-Fi и повседневных задач"}</div>
             </div>
-            <div class="plan-features">
-                <span>• Без ограничений по трафику, от 2 до 10 устройств</span>
-                <span>• Работает через приложение по единой ссылке подключения</span>
-            </div>
+            <ul class="plan-features-list">
+                <li>Без ограничений по трафику, от 2 до 10 устройств</li>
+                <li>Скидка при оплате на 90 дней</li>
+            </ul>
             ${std.active ? `
                 ${stdPendingLimit ? `
                     <div class="notice-box notice-info notice-compact">
@@ -1063,55 +1146,57 @@ function _renderTariffsTab(body, d, reload) {
                     </div>
                 `)}
             ` : `
-                ${welcomeDiscountEligible ? `
-                    <div><span class="chip chip-ok">Скидка ${welcomeDiscountPct}% на первый заказ</span></div>
-                ` : ""}
                 <div class="plan-meta-row">
-                    <span class="plan-price-tag">${stdMin7 != null ? `от ${stdMin7} ₽ / 7 дн.` : "7 дн."} · ${stdMin30 != null ? `от ${stdMin30} ₽ / 30 дн.` : "30 дн."}</span>
+                    <div class="plan-price-col">
+                        <span class="plan-price-tag">${stdMin7 != null ? `от ${stdMin7} ₽ / 7 дн.` : "7 дн."}</span>
+                        ${stdMin30 != null ? `<span class="plan-price-sub">от ${stdMin30} ₽ / 30 дн.</span>` : ""}
+                    </div>
                     <button id="stdBuyBtn" type="button" class="btn btn-primary" ${payDisabled ? "disabled" : ""}>Подключить</button>
                 </div>
             `}
         </section>
 
         <section class="plan-card plan-wi ${wi.active && !wiPending && !wiExhausted ? "plan-active" : ""}">
-            <div class="row">
-                <div>
+            <div class="plan-card-head">
+                <div class="row">
                     <h2 class="card-title">Белый интернет</h2>
-                    <div class="muted" style="font-size:12px;">Для мобильной сети при жёстких ограничениях доступа</div>
+                    ${wiHasPeriod ? `
+                        <span class="chip ${
+                            wiExhausted
+                                ? "chip-warn"
+                                : wiPending
+                                    ? "chip-muted"
+                                    : wi.active
+                                        ? "chip-wi"
+                                        : "chip-muted"
+                        }">
+                            ${
+                                wiExhausted
+                                    ? "Трафик исчерпан"
+                                    : wiPending
+                                        ? "Активация..."
+                                        : wi.active
+                                            ? (wiExpStr ? `до ${wiExpStr}` : "Активен")
+                                            : wiStatus === "EXPIRED"
+                                                ? "Истёк"
+                                                : "Не подключён"
+                            }
+                        </span>
+                    ` : (welcomeDiscountEligible ? `<span class="promo-inline-text">−${welcomeDiscountPct}% на первый заказ</span>` : "")}
                 </div>
-                <span class="chip ${
-                    wiExhausted
-                        ? "chip-warn"
-                        : wiPending
-                            ? "chip-muted"
-                            : wi.active
-                                ? "chip-wi"
-                                : "chip-muted"
-                }">
-                    ${
-                        wiExhausted
-                            ? "Трафик исчерпан"
-                            : wiPending
-                                ? "Активация..."
-                                : wi.active
-                                    ? (wiExpStr ? `до ${wiExpStr}` : "Активен")
-                                    : wiStatus === "EXPIRED"
-                                        ? "Истёк"
-                                        : "Не подключён"
-                    }
-                </span>
+                <div class="plan-card-sub">Для мобильной сети при жёстких ограничениях</div>
             </div>
-            <div class="plan-features">
-                <span>• Работает отдельно от «Стандарта» или вместе с ним</span>
-                <span>• 50 ГБ трафика на каждое устройство, срок 30 дней</span>
-            </div>
+            <ul class="plan-features-list">
+                <li>Работает отдельно от «Стандарта» или вместе с ним</li>
+                <li>50 ГБ на устройство · 30 дней · доп. устройство +${wiExtra} ₽</li>
+            </ul>
             ${wiHasPeriod ? `
                 <div class="field">
                     <div class="row muted" style="font-size:12px;">
                         <span class="tabular">Трафик: <strong style="color:var(--text-primary);">${wiUsedGb} / ${wiTotalGb} ГБ</strong></span>
                         <span class="tabular">Устройств: <strong style="color:var(--text-primary);">${wiCurLimit}</strong></span>
                     </div>
-                    <div class="progress-track"><div class="progress-fill" style="transform:scaleX(${(wiPct / 100).toFixed(3)});"></div></div>
+                    <div class="progress-track" aria-hidden="true"><div class="progress-fill" style="transform:scaleX(${(wiPct / 100).toFixed(3)});"></div></div>
                 </div>
                 ${wiPendingLimit ? `
                     <div class="notice-box notice-info notice-compact">
@@ -1137,15 +1222,16 @@ function _renderTariffsTab(body, d, reload) {
                 </div>
                 ${wiPending ? `<div class="muted" style="font-size:12px;">Доступно после завершения активации</div>` : ""}
             ` : `
-                ${welcomeDiscountEligible ? `
-                    <div><span class="chip chip-ok">Скидка ${welcomeDiscountPct}% на первый заказ</span></div>
-                ` : ""}
                 <div class="plan-meta-row">
-                    <span class="plan-price-tag">от ${wiBase} ₽ / 30 дн.</span>
-                    <button id="wiBuyBtn" type="button" class="btn btn-primary" ${payDisabled ? "disabled" : ""}>Подключить</button>
+                    <div class="plan-price-col">
+                        <span class="plan-price-tag">от ${wiBase} ₽ / 30 дн.</span>
+                    </div>
+                    <button id="wiBuyBtn" type="button" class="btn ${std.active ? "btn-primary" : "btn-secondary"}" ${payDisabled ? "disabled" : ""}>Подключить</button>
                 </div>
             `}
         </section>
+
+        ${showBalanceBelowPlans ? balanceCardHtml : ""}
     `;
 
     const checkCanPay = () => {
@@ -1176,9 +1262,12 @@ function _renderTariffsTab(body, d, reload) {
         onTabSwitch: (tab) => { _state.tab = tab; },
     };
 
-    body.querySelector("#topupBtn").addEventListener("click", () => {
-        if (checkCanTopup()) _openTopupModal(minTopup, reload, modalHelpers.onTabSwitch);
-    });
+    const topupBtn = body.querySelector("#topupBtn");
+    if (topupBtn) {
+        topupBtn.addEventListener("click", () => {
+            if (checkCanTopup()) _openTopupModal(minTopup, reload, modalHelpers.onTabSwitch);
+        });
+    }
 
     body.querySelectorAll("[data-quick-topup]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -1317,11 +1406,14 @@ function _buildDevicesSectionHtml(d) {
                 stdRowHtml = `
                     <label class="device-bi-bar" for="${stdInputId}">
                         <span style="color:${isStd ? "var(--text-primary)" : "var(--text-secondary)"};">
-                            Слот «Стандарт»
+                            Стандарт
                         </span>
-                        <span class="switch">
-                            <input id="${stdInputId}" type="checkbox" data-std-toggle="${escapeHtml(dev.hwid)}" data-name="${escapeHtml(label)}" aria-label="Слот «Стандарт» для ${escapeHtml(label)}" ${isStd ? "checked" : ""}>
-                            <span class="switch-track"></span>
+                        <span class="slot-switch-wrap">
+                            <span class="slot-state-text ${isStd ? "is-on-std" : ""}">${isStd ? "Вкл" : "Выкл"}</span>
+                            <span class="switch">
+                                <input id="${stdInputId}" type="checkbox" data-std-toggle="${escapeHtml(dev.hwid)}" data-name="${escapeHtml(label)}" aria-label="Слот «Стандарт» для ${escapeHtml(label)}" ${isStd ? "checked" : ""}>
+                                <span class="switch-track"></span>
+                            </span>
                         </span>
                     </label>
                 `;
@@ -1333,11 +1425,14 @@ function _buildDevicesSectionHtml(d) {
                 biRowHtml = `
                     <label class="device-bi-bar" for="${biInputId}">
                         <span style="color:${isBi ? "var(--text-primary)" : "var(--text-secondary)"};">
-                            Слот «Белый интернет»
+                            Белый интернет
                         </span>
-                        <span class="switch switch-wi">
-                            <input id="${biInputId}" type="checkbox" data-bi-toggle="${escapeHtml(dev.hwid)}" data-name="${escapeHtml(label)}" aria-label="Слот «Белый интернет» для ${escapeHtml(label)}" ${isBi ? "checked" : ""}>
-                            <span class="switch-track"></span>
+                        <span class="slot-switch-wrap">
+                            <span class="slot-state-text ${isBi ? "is-on-wi" : ""}">${isBi ? "Вкл" : "Выкл"}</span>
+                            <span class="switch switch-wi">
+                                <input id="${biInputId}" type="checkbox" data-bi-toggle="${escapeHtml(dev.hwid)}" data-name="${escapeHtml(label)}" aria-label="Слот «Белый интернет» для ${escapeHtml(label)}" ${isBi ? "checked" : ""}>
+                                <span class="switch-track"></span>
+                            </span>
                         </span>
                     </label>
                 `;
@@ -1361,40 +1456,33 @@ function _buildDevicesSectionHtml(d) {
             `;
         }).join("")}</div>`;
 
-    const headerChips = [];
     const bothActive = Boolean(stdActive && wiActive);
-    if (bothActive) {
-        headerChips.push(`<span class="chip chip-muted">Стандарт: ${stdAssignedCount} из ${stdLimit}</span>`);
-    }
-    if (wiActive) {
-        if (isWiExhausted) {
-            headerChips.push(`<span class="chip chip-warn">Белый интернет: 0 ГБ</span>`);
-        } else if (bothActive) {
-            headerChips.push(`<span class="chip chip-wi">Белый интернет: ${biAssignedCount} из ${wiLimit}</span>`);
-        }
-    }
-    const headerChipsHtml = headerChips.join("");
     const singleTariffLimit = stdActive ? stdLimit : (wiActive ? wiLimit : 0);
+    const singleAssignedCount = stdActive ? stdAssignedCount : (wiActive ? biAssignedCount : 0);
+    let slotMetaText = "";
+    if (!hasActiveSubs) {
+        slotMetaText = `Привязано: ${devices.length}`;
+    } else if (bothActive) {
+        slotMetaText = `Слоты: Стандарт ${stdAssignedCount}/${stdLimit} · Белый интернет ${biAssignedCount}/${wiLimit}`;
+    } else if (devices.length > singleTariffLimit || singleAssignedCount < devices.length) {
+        slotMetaText = `Активно ${singleAssignedCount} из ${singleTariffLimit} · привязано ${devices.length}`;
+    } else {
+        slotMetaText = `Слоты: ${devices.length} из ${singleTariffLimit}`;
+    }
 
     return `
         <section class="section-block">
             <div class="section-head">
-                <div class="section-title-wrap">
+                <div class="section-title-col">
                     <h2 class="section-title">Устройства</h2>
-                    ${!hasActiveSubs
-                        ? `<span class="mono-badge" style="white-space:nowrap;">${devices.length}</span>`
-                        : (!bothActive ? `<span class="mono-badge" style="white-space:nowrap;">${devices.length}&nbsp;/&nbsp;${singleTariffLimit}</span>` : "")}
+                    <span class="devices-sub-meta tabular">${slotMetaText}</span>
                 </div>
-                <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
-                    <button type="button" class="btn btn-sm" id="refreshDevicesBtn" aria-label="Обновить список устройств">${_ICONS.refresh} Обновить</button>
-                    ${devices.length > 1 ? `<button type="button" class="btn btn-sm btn-danger" id="resetAllDevicesBtn">Отвязать все</button>` : ""}
+                <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
+                    <button type="button" class="btn-ghost-action" id="refreshDevicesBtn" aria-label="Обновить список устройств">${_ICONS.refresh} Обновить</button>
+                    ${devices.length > 1 ? `<button type="button" class="btn-ghost-action is-danger" id="resetAllDevicesBtn">Отвязать все</button>` : ""}
                 </div>
             </div>
-            ${headerChipsHtml ? `<div class="devices-chips-row">${headerChipsHtml}</div>` : ""}
-            ${(needStdToggles || needBiToggles) ? `
-                <div class="notice-box" style="margin:0; font-size:12px;"><span>Выберите, какие тарифы активны на каждом устройстве, затем обновите список в приложении</span></div>
-            ` : ""}
-            ${isLimitReached ? `
+            ${isLimitReached && !(needStdToggles || needBiToggles) ? `
                 <div class="notice-box notice-warn" style="margin:0;">
                     <span>${bothActive
                         ? "Все слоты по обоим тарифам заняты: удалите устройство, чтобы подключить новое."
@@ -1402,6 +1490,9 @@ function _buildDevicesSectionHtml(d) {
                 </div>
             ` : ""}
             ${rowsHtml}
+            ${(needStdToggles || needBiToggles) ? `
+                <p class="devices-refresh-note">После смены слота потяните список вниз в INCY или Happ</p>
+            ` : ""}
         </section>
     `;
 }
