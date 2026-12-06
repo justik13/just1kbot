@@ -124,7 +124,7 @@
 
 1. **Список URI (Base64 `text/plain; charset=utf-8`):** каждая строка — стандартная ссылка (`vless://...`). Используется, когда в выдаче нет полноконфигурационных Auto-карточек.
 2. **Массив полных Xray JSON-конфигов (`application/json; charset=utf-8`):** если в подписке присутствует хотя бы одна Auto-карточка (балансировщик с несколькими узлами), весь ответ сериализуется как JSON-массив `[ {...}, {...} ]`:
-   - **Auto-карточка** содержит `inbounds` (`socks` на `127.0.0.1:10808` и `http` на `127.0.0.1:10809` со sniffing `["http", "tls", "quic"]`, `routeOnly: true`), `dns`, список `outbounds` (узлы с разными `cost` в `leastLoad`), `routing` с `balancers` (`type: "leastLoad"`, `expected: 1`, `maxRTT: "3s"`, `tolerance: 0.2`, `fallbackTag`) и `burstObservatory` (`interval: "45s"`, `timeout: "5s"`).
+   - **Auto-карточка** содержит `inbounds` (`socks` на `127.0.0.1:10808` и `http` на `127.0.0.1:10809` без принудительного `sniffing`, чтобы не задерживать UDP до `Per-App Proxy` и не блокировать настройки клиента), `dns`, список `outbounds` (узлы с разными `cost` в `leastLoad`), `routing` с `balancers` (`type: "leastLoad"`, `expected: 1`, `maxRTT: "3s"`, `tolerance: 0.2`, `fallbackTag`) и `burstObservatory` (`interval: "45s"`, `timeout: "5s"`).
    - **Ручные (manual) узлы** в том же ответе конвертируются из `vless://` в полноценные JSON-объекты с тем же набором `inbounds`, `dns`, `outbounds` и `routing`, чтобы формат массива оставался однородным.
 
 ---

@@ -48,12 +48,6 @@ AUTO_MAX_EXITS = 3
 _EXIT_ALT_COSTS: tuple[int, ...] = (0, 250_000, 4_000_000)
 _EXIT_PRIMARY_COSTS: tuple[int, ...] = (10_000, 1_000_000, 16_000_000)
 
-_AUTO_SNIFFING: dict[str, Any] = {
-    "enabled": True,
-    "destOverride": ["http", "tls", "quic"],
-    "routeOnly": True,
-}
-
 _AUTO_INBOUNDS: tuple[dict[str, Any], ...] = (
     {
         "tag": "socks-in",
@@ -61,14 +55,12 @@ _AUTO_INBOUNDS: tuple[dict[str, Any], ...] = (
         "port": 10808,
         "protocol": "socks",
         "settings": {"udp": True},
-        "sniffing": copy.deepcopy(_AUTO_SNIFFING),
     },
     {
         "tag": "http-in",
         "listen": "127.0.0.1",
         "port": 10809,
         "protocol": "http",
-        "sniffing": copy.deepcopy(_AUTO_SNIFFING),
     },
 )
 
