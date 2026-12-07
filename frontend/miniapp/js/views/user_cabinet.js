@@ -2011,7 +2011,7 @@ function _renderProfileTab(body, d, reload, onBack, root) {
         (isNyEventActive && nyEv.qualified && (nyEv.box_opened || nyEv.gift_link))
         || hasPostEventGiftLink
     );
-    const nyEndLabel = escapeHtml((nyEv && nyEv.end_label) || "До 1 января");
+    const nyEndLabel = escapeHtml((nyEv && nyEv.end_label) || "По 1 января");
     const nyOpenLabel = nyEv && nyEv.has_year_recap
         ? `Итоги ${Number(nyEv.event_year || 2026)}`
         : `Подарок ${Number((nyEv && nyEv.event_year) || 2026)}`;

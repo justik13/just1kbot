@@ -139,7 +139,12 @@ async function _openNyEventDetailsModal(state) {
                 </div>
             ` : `<div class="meta-text" style="padding:12px 0; text-align:center;">Гостевые пропуска ещё не создавались</div>`;
         } else if (activeTab === "clicks") {
+            const clicksTotal = Number(s.gift_clicks_total ?? giftClicks.length);
+            const clicksTruncated = clicksTotal > giftClicks.length
+                ? `<div class="meta-text" style="margin-bottom:6px;">Показаны последние ${giftClicks.length} из ${clicksTotal}</div>`
+                : "";
             listEl.innerHTML = giftClicks.length ? `
+                ${clicksTruncated}
                 <div class="history-list">
                     ${giftClicks.map((c) => {
                         const meta = _GIFT_CLICK_STATUS_LABELS[c.status] || { text: c.status, cls: "chip-muted" };
@@ -161,7 +166,12 @@ async function _openNyEventDetailsModal(state) {
                 referral: { text: "Рефералка", cls: "chip-standard" },
                 direct: { text: "Напрямую", cls: "chip-muted" },
             };
+            const newTotal = Number(s.new_users_total ?? newUsers.length);
+            const newTruncated = newTotal > newUsers.length
+                ? `<div class="meta-text" style="margin-bottom:6px;">Показаны последние ${newUsers.length} из ${newTotal}</div>`
+                : "";
             listEl.innerHTML = newUsers.length ? `
+                ${newTruncated}
                 <div class="history-list">
                     ${newUsers.map((n) => {
                         const sl = srcLabels[n.source] || srcLabels.direct;
@@ -223,8 +233,8 @@ async function _openNyEventDetailsModal(state) {
         <div class="seg-group" id="nyStatsTabs">
             <button type="button" class="seg-btn active" data-ny-tab="participants">Участники</button>
             <button type="button" class="seg-btn" data-ny-tab="passes">Пропуска (${giftPasses.length})</button>
-            <button type="button" class="seg-btn" data-ny-tab="clicks">Переходы (${giftClicks.length})</button>
-            <button type="button" class="seg-btn" data-ny-tab="new_users">Новые (${newUsers.length})</button>
+            <button type="button" class="seg-btn" data-ny-tab="clicks">Переходы (${Number(s.gift_clicks_total ?? giftClicks.length)})</button>
+            <button type="button" class="seg-btn" data-ny-tab="new_users">Новые (${Number(s.new_users_total ?? newUsers.length)})</button>
         </div>
         <div id="nyStatsTabBody" style="max-height:46vh; overflow-y:auto;"></div>
     `;

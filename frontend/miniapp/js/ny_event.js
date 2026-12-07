@@ -447,7 +447,7 @@ export function syncWinterTheme({ enabled = false, isAdmin = false } = {}) {
    ENTRY BANNER
    ========================================================= */
 function _endLabel(nyEvent) {
-    return escapeHtml((nyEvent && nyEvent.end_label) || "До 1 января");
+    return escapeHtml((nyEvent && nyEvent.end_label) || "По 1 января");
 }
 
 export function renderNyEventBannerHtml(nyEvent) {
@@ -1366,6 +1366,7 @@ function _renderNyModal(animateOpen = false) {
                 if (res.already_opened || !_modal.open) {
                     ev.box_opened = true;
                     ev.box_prize = res.prize;
+                    _modal.openBoxInFlight = false;
                     if (!res.already_opened) {
                         showToast(`Зачислено +${res.prize.rub} ₽ бонусами`);
                     }
@@ -1380,6 +1381,7 @@ function _renderNyModal(animateOpen = false) {
                 _modal.pendingPrize = res.prize;
                 _modal.pendingBalance = res.balance || null;
                 _modal.isRolling = true;
+                _modal.openBoxInFlight = false;
                 _modal.slide = 3;
                 _modal.slideDir = 0;
                 _renderNyModal(false);
@@ -1406,6 +1408,7 @@ function _renderNyModal(animateOpen = false) {
                 ev.gift_token = res.gift_token;
                 ev.gift_link = res.gift_link;
                 ev.gift_claimed = Boolean(res.gift_claimed);
+                _modal.createGiftInFlight = false;
                 showToast("Пропуск для друга готов");
                 _modal.onUpdated?.({
                     refreshBalance: false,
