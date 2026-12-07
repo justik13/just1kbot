@@ -26,7 +26,7 @@ from bot.miniapp.schemas import (
     NyEventTogglePayload,
     PaymentsMaintenancePayload,
 )
-from config.constants import NY_EVENT_SETTING_KEY
+from config.constants import NY_EVENT_SETTING_KEY, NY_WINTER_THEME_SETTING_KEY
 from config.enums import AdminAuditAction, ServerHealthState
 from database.connection import session_scope
 from database.models import BroadcastProgress, Order
@@ -301,7 +301,7 @@ async def api_admin_payments_maintenance_post_handler(request: web.Request) -> w
 
 
 async def api_admin_ny_event_post_handler(request: web.Request) -> web.Response:
-    """Enable or disable the scheduled New Year 2026 event (Dec 10 — Jan 1 MSK)."""
+    """Enable or disable the scheduled NY2026 event (Dec 10 — Jan 1 MSK) and/or winter theme."""
     ctx, err_resp = await require_admin_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
@@ -310,25 +310,35 @@ async def api_admin_ny_event_post_handler(request: web.Request) -> web.Response:
     if parse_err is not None or payload is None:
         return parse_err  # type: ignore[return-value]
 
-    new_val = "true" if payload.enabled else "false"
+    changes: dict[str, bool] = {}
     async with session_scope() as session:
-        await set_system_setting(
-            session,
-            key=NY_EVENT_SETTING_KEY,
-            value=new_val,
-            updated_by=ctx.telegram_id,
-        )
+        if payload.enabled is not None:
+            await set_system_setting(
+                session,
+                key=NY_EVENT_SETTING_KEY,
+                value="true" if payload.enabled else "false",
+                updated_by=ctx.telegram_id,
+            )
+            changes["event_enabled"] = payload.enabled
+        if payload.theme_enabled is not None:
+            await set_system_setting(
+                session,
+                key=NY_WINTER_THEME_SETTING_KEY,
+                value="true" if payload.theme_enabled else "false",
+                updated_by=ctx.telegram_id,
+            )
+            changes["theme_enabled"] = payload.theme_enabled
         await AuditService.log_action(
             session,
             admin_id=ctx.telegram_id,
             action=AdminAuditAction.TOGGLE_NY_EVENT,
             target_type="system_setting",
             target_id=None,
-            details={"key": NY_EVENT_SETTING_KEY, "enabled": payload.enabled},
+            details=changes,
         )
         stats = await ny_event_service.get_admin_ny_event_stats(session)
 
-    logger.info("NY2026 event allowed set to %s by admin %s", payload.enabled, ctx.telegram_id)
+    logger.info("NY2026 settings updated (%s) by admin %s", changes, ctx.telegram_id)
     return web.json_response({"ok": True, "ny_event": stats})
 
 

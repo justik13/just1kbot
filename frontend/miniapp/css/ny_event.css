@@ -22,6 +22,7 @@
     --ny-frost-edge: rgba(236, 242, 250, 0.16);
     --ny-frost-rime: rgba(236, 242, 250, 0.06);
     --ny-glass: rgba(16, 17, 22, 0.76);
+    --ny-card-surface: rgba(16, 17, 22, 0.88);
     --ny-glass-hover: rgba(24, 26, 33, 0.88);
     --ny-nav-glass: rgba(8, 9, 12, 0.90);
     --ny-backdrop-scrim: rgba(4, 5, 8, 0.84);
@@ -178,9 +179,7 @@ body.ny-theme .guides-trigger-card,
 body.ny-theme .troubleshoot-box,
 body.ny-theme .plan-card,
 body.ny-theme .stat-box {
-    background-color: var(--ny-glass);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    background-color: var(--ny-card-surface);
 }
 
 body.ny-theme .bottom-nav {
@@ -225,11 +224,9 @@ body.ny-theme .btn-primary::before {
     mask-image: radial-gradient(110% 130% at 50% 50%, var(--ny-mask-frost-mid) 38%, var(--ny-mask-frost-edge) 100%);
 }
 
-/* Secondary CTA: cool-ice glass, strictly neutral hover (never red) */
+/* Secondary CTA: cool-ice surface, strictly neutral hover (never red) */
 body.ny-theme .btn-secondary {
     background: var(--ny-btn-sec-bg);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
     color: var(--ny-text-frost-bright);
     border: 1px solid var(--ny-border-frost);
     box-shadow: inset 0 1px 0 var(--ny-snow-cap-rim);

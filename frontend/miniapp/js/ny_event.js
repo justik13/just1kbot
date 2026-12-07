@@ -100,6 +100,7 @@ const _snow = {
     enabled: !_prefersReducedMotion(),
     rafId: null,
     lastTime: 0,
+    lastDraw: 0,
     flakes: [],
     bokeh: [],
     initialized: false,
@@ -114,7 +115,7 @@ try {
 }
 
 function _snowIsRunning() {
-    return _snow.festiveActive && _snow.enabled && !document.hidden && !_prefersReducedMotion();
+    return _snow.festiveActive && _snow.enabled && !_modal.open && !document.hidden && !_prefersReducedMotion();
 }
 
 function _spawnBokeh(w, h) {
@@ -202,9 +203,42 @@ function _initSnowCanvas() {
         octx.fill();
         return off;
     };
+    const buildCrystalSprite = (rgb, size = 40) => {
+        const off = document.createElement("canvas");
+        off.width = size;
+        off.height = size;
+        const octx = off.getContext("2d");
+        if (!octx) return null;
+        const half = size / 2;
+        const radius = size * 0.44;
+        octx.translate(half, half);
+        octx.strokeStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 1)`;
+        octx.lineWidth = 2.1;
+        octx.lineCap = "round";
+        for (let i = 0; i < 6; i++) {
+            const a = (i * Math.PI) / 3;
+            const cx = Math.cos(a);
+            const sy = Math.sin(a);
+            octx.beginPath();
+            octx.moveTo(0, 0);
+            octx.lineTo(cx * radius, sy * radius);
+            octx.stroke();
+            const bx = cx * radius * 0.62;
+            const by = sy * radius * 0.62;
+            const wing = radius * 0.28;
+            octx.beginPath();
+            octx.moveTo(bx, by);
+            octx.lineTo(bx + Math.cos(a + 0.62) * wing, by + Math.sin(a + 0.62) * wing);
+            octx.moveTo(bx, by);
+            octx.lineTo(bx + Math.cos(a - 0.62) * wing, by + Math.sin(a - 0.62) * wing);
+            octx.stroke();
+        }
+        return off;
+    };
     const flakeBokehSprite = buildRadialSprite(palette.flake, 32);
     const ambientBokehASprite = buildRadialSprite(palette.bokehA, 64);
     const ambientBokehBSprite = buildRadialSprite(palette.bokehB, 64);
+    const crystalSprite = buildCrystalSprite(palette.flake, 40);
 
     const resize = (forceRespawn = false) => {
         const w = window.innerWidth || 390;
@@ -253,8 +287,8 @@ function _initSnowCanvas() {
     };
 
     const drawScene = () => {
-        const w = window.innerWidth || 390;
-        const h = window.innerHeight || 760;
+        const w = lastW || 390;
+        const h = lastH || 760;
         ctx.clearRect(0, 0, w, h);
         const rgbF = palette.flake;
         for (const b of _snow.bokeh) {
@@ -278,8 +312,17 @@ function _initSnowCanvas() {
         ctx.globalAlpha = 1;
         for (const f of _snow.flakes) {
             if (f.kind === "crystal") {
-                ctx.globalAlpha = 1;
-                drawCrystal(f.x, f.y, f.r, f.angle, f.alpha);
+                if (crystalSprite) {
+                    ctx.save();
+                    ctx.translate(f.x, f.y);
+                    ctx.rotate(f.angle);
+                    ctx.globalAlpha = f.alpha;
+                    ctx.drawImage(crystalSprite, -f.r, -f.r, f.r * 2, f.r * 2);
+                    ctx.restore();
+                } else {
+                    ctx.globalAlpha = 1;
+                    drawCrystal(f.x, f.y, f.r, f.angle, f.alpha);
+                }
             } else if (f.kind === "bokeh") {
                 if (flakeBokehSprite) {
                     ctx.globalAlpha = f.alpha;
@@ -307,14 +350,19 @@ function _initSnowCanvas() {
 
     const tick = (now) => {
         _snow.rafId = null;
+        const w = lastW || 390;
+        const h = lastH || 760;
         if (!_snowIsRunning()) {
-            ctx.clearRect(0, 0, window.innerWidth || 390, window.innerHeight || 760);
+            ctx.clearRect(0, 0, w, h);
             return;
         }
-        const dt = _snow.lastTime ? Math.min(0.05, (now - _snow.lastTime) / 1000) : 0.016;
+        if (_snow.lastDraw && (now - _snow.lastDraw) < 32) {
+            _snow.rafId = requestAnimationFrame(tick);
+            return;
+        }
+        _snow.lastDraw = now;
+        const dt = _snow.lastTime ? Math.min(0.06, (now - _snow.lastTime) / 1000) : 0.033;
         _snow.lastTime = now;
-        const w = window.innerWidth || 390;
-        const h = window.innerHeight || 760;
         for (const b of _snow.bokeh) b.phase += 0.45 * dt;
         for (const f of _snow.flakes) {
             f.phase += 0.65 * dt;
@@ -333,6 +381,7 @@ function _initSnowCanvas() {
         if (_snowIsRunning()) {
             if (_snow.rafId === null) {
                 _snow.lastTime = 0;
+                _snow.lastDraw = 0;
                 drawScene();
                 _snow.rafId = requestAnimationFrame(tick);
             }
@@ -341,7 +390,7 @@ function _initSnowCanvas() {
                 cancelAnimationFrame(_snow.rafId);
                 _snow.rafId = null;
             }
-            ctx.clearRect(0, 0, window.innerWidth || 390, window.innerHeight || 760);
+            ctx.clearRect(0, 0, lastW || 390, lastH || 760);
         }
     };
 
@@ -597,21 +646,24 @@ function _fireModalConfetti({ count = 90, originYRatio = 0.34 } = {}) {
         ctx.restore();
     };
 
-    const loop = () => {
+    let prevTs = 0;
+    const loop = (now) => {
         _modal.confettiRaf = null;
+        const step = prevTs ? Math.min(2.2, Math.max(0.4, (now - prevTs) / 16.667)) : 1;
+        prevTs = now;
         ctx.clearRect(0, 0, w, h);
         let alive = false;
         for (const p of particles) {
             if (p.life <= 0 || p.y > h + 24) continue;
             alive = true;
-            p.swayPhase += 0.08;
-            p.x += p.vx + Math.sin(p.swayPhase) * 0.35;
-            p.y += p.vy;
-            p.vy += 0.095;
-            p.vx *= 0.985;
-            p.rot += p.vrot;
-            p.tilt += p.vtilt;
-            p.life -= p.decay;
+            p.swayPhase += 0.08 * step;
+            p.x += (p.vx + Math.sin(p.swayPhase) * 0.35) * step;
+            p.y += p.vy * step;
+            p.vy += 0.095 * step;
+            p.vx *= Math.pow(0.985, step);
+            p.rot += p.vrot * step;
+            p.tilt += p.vtilt * step;
+            p.life -= p.decay * step;
             const alpha = Math.min(1, Math.max(0, p.life * 1.25));
             const col = `rgba(${p.rgb[0]}, ${p.rgb[1]}, ${p.rgb[2]}, ${alpha.toFixed(3)})`;
             if (p.kind === "ribbon") {
@@ -679,10 +731,11 @@ function _buildPrizeScaleHtml(prizeTable) {
 
 function _pickVisualFiller(table, fallback) {
     if (!Array.isArray(table) || !table.length) return fallback;
-    const sum = table.reduce((acc, item) => acc + Number(item.weight || 1), 0);
+    const tierWeight = (item) => (item.tier === "rare" ? 1 : (item.tier === "mid" ? 3 : 6));
+    const sum = table.reduce((acc, item) => acc + tierWeight(item), 0);
     let r = Math.random() * sum;
     for (const item of table) {
-        r -= Number(item.weight || 1);
+        r -= tierWeight(item);
         if (r <= 0) return item;
     }
     return table[0] || fallback;
@@ -820,6 +873,7 @@ export function closeNyEventModal() {
     _finalizePendingPrize({ notify: true });
     _cancelModalAnimations();
     _modal.open = false;
+    _snow.syncLoop?.();
     setOverlayBackButton(null);
     layer.classList.remove("is-open");
     if (_prefersReducedMotion()) {
@@ -843,6 +897,7 @@ export function openNyEventModal({ nyEvent, devices = [], onUpdated = null, onGo
     }
     _cancelModalAnimations();
     _modal.open = true;
+    _snow.syncLoop?.();
     _modal.nyEvent = nyEvent;
     _modal.devices = Array.isArray(devices) ? devices : [];
     _modal.onUpdated = onUpdated;
@@ -1050,6 +1105,7 @@ function _renderNyModal(animateOpen = false) {
             </div>
         `;
     } else if (_modal.slide === 1) {
+        const trafficBytes = Math.max(0, Number(st.traffic_bytes || 0));
         const trafficGb = Number(st.traffic_gb || 0);
         const stdGb = Number(st.std_traffic_gb ?? trafficGb);
         const wiGb = Number(st.wi_traffic_gb || 0);
@@ -1058,39 +1114,49 @@ function _renderNyModal(animateOpen = false) {
         const devicesRowsHtml = visibleDevices.map((dev) => {
             const label = dev.device_name || dev.platform || "Устройство";
             const isDesk = /win|mac|linux|desktop|amd64|x86_64/i.test(`${label} ${dev.platform || ""}`);
+            const isStd = Boolean(dev.is_std_assigned);
             const isBi = Boolean(dev.is_bi_assigned);
+            const devChipCls = isBi ? "chip-wi" : (isStd ? "chip-ok" : "chip-muted");
+            const devChipText = isStd && isBi
+                ? "Стандарт и БИ"
+                : (isBi ? "Белый интернет" : (isStd ? "Стандарт" : "В профиле"));
             return `
                 <div class="ny-device-visual-row">
                     <div class="ny-device-visual-left">
                         <span class="device-icon-box">${isDesk ? _ICONS.desktop : _ICONS.phone}</span>
                         <span style="font-weight:500;">${escapeHtml(label)}</span>
                     </div>
-                    <span class="chip ${isBi ? "chip-wi" : "chip-ok"}">${isBi ? "Стандарт и БИ" : "Стандарт"}</span>
+                    <span class="chip ${devChipCls}">${devChipText}</span>
                 </div>
             `;
         }).join("");
 
-        if (trafficGb > 0) {
+        if (trafficBytes > 0 || trafficGb > 0) {
             const hasBothChannels = stdGb > 0 && wiGb > 0;
             const stdShare = Math.max(0, Math.min(100, Number(st.std_share_pct ?? 100)));
+            const trafficDisplay = (trafficBytes > 0 && trafficGb < 0.1)
+                ? formatTrafficGb(trafficBytes)
+                : `${trafficGb.toFixed(1)} ГБ`;
             const trafficSub = hasBothChannels
                 ? `Стандарт: ${stdGb.toFixed(1)} ГБ · Белый интернет: ${wiGb.toFixed(1)} ГБ`
-                : (wiGb > 0
+                : (stdShare === 0
                     ? `По тарифу «Белый интернет» за ${year} год`
-                    : `По тарифу «Стандарт» за ${year} год`);
+                    : (stdShare === 100
+                        ? `По тарифу «Стандарт» за ${year} год`
+                        : `Трафик по тарифам за ${year} год`));
             const heroSection = hasBothChannels
                 ? `
                     <div class="ny-data-hero-row">
                         ${_buildDonutSvg(stdShare, trafficGb.toFixed(0), "ГБ", "Диаграмма распределения трафика по тарифам")}
                         <div class="ny-story-hero-block">
-                            <div class="ny-story-hero-num" id="nyCountTraffic">${trafficGb.toFixed(1)} ГБ</div>
+                            <div class="ny-story-hero-num" id="nyCountTraffic">${trafficDisplay}</div>
                             <p class="meta-text">${trafficSub}</p>
                         </div>
                     </div>
                 `
                 : `
                     <div class="ny-story-hero-block">
-                        <div class="ny-story-hero-num" id="nyCountTraffic">${trafficGb.toFixed(1)} ГБ</div>
+                        <div class="ny-story-hero-num" id="nyCountTraffic">${trafficDisplay}</div>
                         <p class="meta-text">${trafficSub}</p>
                     </div>
                 `;
@@ -1241,7 +1307,7 @@ function _renderNyModal(animateOpen = false) {
             (v) => pluralRu(v, ["день", "дня", "дней"]),
             0
         );
-    } else if (hasRecap && _modal.slide === 1 && Number(st.traffic_gb || 0) > 0) {
+    } else if (hasRecap && _modal.slide === 1 && Number(st.traffic_gb || 0) >= 0.1) {
         _animateCounter(document.getElementById("nyCountTraffic"), Number(st.traffic_gb), "ГБ", 1);
     }
 

@@ -417,7 +417,7 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
 
     _syncTopbarProfile(d);
     syncWinterTheme({
-        enabled: Boolean(d.ny_event && d.ny_event.enabled),
+        enabled: Boolean(d.ny_event && (d.ny_event.theme_enabled ?? d.ny_event.enabled)),
         isAdmin: false,
     });
 
@@ -1984,39 +1984,53 @@ function _renderProfileTab(body, d, reload, onBack, root) {
         }
     }
 
+    const isNyEventActive = Boolean(nyEv && nyEv.enabled);
+    const hasPostEventGiftLink = Boolean(nyEv && !nyEv.enabled && nyEv.gift_link && !nyEv.gift_claimed);
     const showNyProfileCard = Boolean(
-        nyEv && nyEv.enabled && nyEv.qualified && (nyEv.box_opened || nyEv.gift_link)
+        (isNyEventActive && nyEv.qualified && (nyEv.box_opened || nyEv.gift_link))
+        || hasPostEventGiftLink
     );
     const nyEndLabel = escapeHtml((nyEv && nyEv.end_label) || "До 1 января");
     const nyOpenLabel = nyEv && nyEv.has_year_recap
         ? `Итоги ${Number(nyEv.event_year || 2026)}`
         : `Подарок ${Number((nyEv && nyEv.event_year) || 2026)}`;
-    const nyProfileCardHtml = showNyProfileCard ? `
-        <section class="profile-event-card">
-            <div class="row">
-                <span style="font-weight:600;">Новогодний подарок ${Number(nyEv.event_year || 2026)}</span>
-                ${nyEv.box_opened && nyEv.box_prize
-                    ? `<span class="chip chip-ok">+${Number(nyEv.box_prize.rub)}&nbsp;₽</span>`
-                    : `<span class="chip ny-chip-ruby">${nyEndLabel}</span>`}
-            </div>
-            ${nyEv.gift_claimed ? `
-                <p class="meta-text">Гостевой пропуск на ${Number(nyEv.friend_pass_days || 7)} дней активирован другом</p>
-                <button type="button" id="profileOpenWrappedBtn" class="btn btn-secondary btn-sm" style="width:100%;">${nyOpenLabel}</button>
-            ` : nyEv.gift_link ? `
-                <p class="meta-text">Гостевой пропуск для друга на ${Number(nyEv.friend_pass_days || 7)} дней готов к отправке</p>
-                <div class="connect-pair">
-                    <button type="button" id="profileCopyGiftBtn" class="btn btn-secondary btn-sm">${_ICONS.copy} Ссылка другу</button>
-                    <button type="button" id="profileOpenWrappedBtn" class="btn btn-ghost btn-sm">${nyOpenLabel}</button>
+    const nyProfileCardHtml = showNyProfileCard ? (
+        hasPostEventGiftLink ? `
+            <section class="profile-event-card">
+                <div class="row">
+                    <span style="font-weight:600;">Гостевой пропуск для друга</span>
+                    <span class="chip chip-ok">Активен</span>
                 </div>
-            ` : `
-                <p class="meta-text">Доступен 1 бесплатный пропуск на ${Number(nyEv.friend_pass_days || 7)} дней для друга</p>
-                <div class="connect-pair">
-                    <button type="button" id="profileCreateGiftBtn" class="btn btn-secondary btn-sm">Создать пропуск</button>
-                    <button type="button" id="profileOpenWrappedBtn" class="btn btn-ghost btn-sm">${nyOpenLabel}</button>
+                <p class="meta-text">Пропуск на ${Number(nyEv.friend_pass_days || 7)} дней для нового участника${nyEv.gift_expires_at ? ` · до ${escapeHtml(_safeFormatDate(nyEv.gift_expires_at))}` : ""}</p>
+                <button type="button" id="profileCopyGiftBtn" class="btn btn-secondary btn-sm" style="width:100%;">${_ICONS.copy} Скопировать ссылку другу</button>
+            </section>
+        ` : `
+            <section class="profile-event-card">
+                <div class="row">
+                    <span style="font-weight:600;">Новогодний подарок ${Number(nyEv.event_year || 2026)}</span>
+                    ${nyEv.box_opened && nyEv.box_prize
+                        ? `<span class="chip chip-ok">+${Number(nyEv.box_prize.rub)}&nbsp;₽</span>`
+                        : `<span class="chip ny-chip-ruby">${nyEndLabel}</span>`}
                 </div>
-            `}
-        </section>
-    ` : "";
+                ${nyEv.gift_claimed ? `
+                    <p class="meta-text">Гостевой пропуск на ${Number(nyEv.friend_pass_days || 7)} дней активирован другом</p>
+                    <button type="button" id="profileOpenWrappedBtn" class="btn btn-secondary btn-sm" style="width:100%;">${nyOpenLabel}</button>
+                ` : nyEv.gift_link ? `
+                    <p class="meta-text">Гостевой пропуск для друга на ${Number(nyEv.friend_pass_days || 7)} дней готов к отправке</p>
+                    <div class="connect-pair">
+                        <button type="button" id="profileCopyGiftBtn" class="btn btn-secondary btn-sm">${_ICONS.copy} Ссылка другу</button>
+                        <button type="button" id="profileOpenWrappedBtn" class="btn btn-ghost btn-sm">${nyOpenLabel}</button>
+                    </div>
+                ` : `
+                    <p class="meta-text">Доступен 1 бесплатный пропуск на ${Number(nyEv.friend_pass_days || 7)} дней для друга</p>
+                    <div class="connect-pair">
+                        <button type="button" id="profileCreateGiftBtn" class="btn btn-secondary btn-sm">Создать пропуск</button>
+                        <button type="button" id="profileOpenWrappedBtn" class="btn btn-ghost btn-sm">${nyOpenLabel}</button>
+                    </div>
+                `}
+            </section>
+        `
+    ) : "";
 
     const filterDefs = [
         { id: "all", label: "Все" },

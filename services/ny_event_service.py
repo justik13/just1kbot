@@ -31,6 +31,7 @@ from config.constants import (
     NY_EVENT_SETTING_KEY,
     NY_EVENT_START_AT,
     NY_EVENT_YEAR,
+    NY_WINTER_THEME_SETTING_KEY,
     REFERRAL_ACTIVE_MIN_TOPUP_RUB,
     STANDARD_PLANS,
     WHITE_INTERNET_BASE_PRICE_RUB,
@@ -69,6 +70,7 @@ _GIFT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,24}$")
 _CLUB_STATS_CACHE: TTLCache[str, tuple[float, float, float, int]] = TTLCache(
     maxsize=4, ttl=300
 )
+_QUALIFIED_TOTAL_CACHE: TTLCache[str, int] = TTLCache(maxsize=4, ttl=60)
 
 
 def _format_msk_date(dt: datetime) -> str:
@@ -120,28 +122,25 @@ def serialize_prize_table() -> list[dict[str, Any]]:
     return [
         {
             "rub": rub,
-            "weight": weight,
             "tier": tier,
             "label": label,
             "note": _prize_note_for_amount(rub),
         }
-        for rub, weight, tier, label in NY_EVENT_PRIZE_TABLE
+        for rub, _weight, tier, label in NY_EVENT_PRIZE_TABLE
     ]
 
 
 def _prize_meta(rub: int) -> dict[str, Any]:
-    for amount, weight, tier, label in NY_EVENT_PRIZE_TABLE:
+    for amount, _weight, tier, label in NY_EVENT_PRIZE_TABLE:
         if amount == rub:
             return {
                 "rub": amount,
-                "weight": weight,
                 "tier": tier,
                 "label": label,
                 "note": _prize_note_for_amount(amount),
             }
     return {
         "rub": rub,
-        "weight": 0,
         "tier": "ice",
         "label": "Бонус",
         "note": _prize_note_for_amount(rub),
@@ -172,6 +171,23 @@ def is_within_ny_event_schedule(now: datetime | None = None) -> bool:
 async def is_ny_event_allowed(session: AsyncSession) -> bool:
     raw = await get_system_setting(session, NY_EVENT_SETTING_KEY, "true")
     return _is_setting_allowed(raw)
+
+
+async def is_ny_winter_theme_allowed(session: AsyncSession) -> bool:
+    raw = await get_system_setting(session, NY_WINTER_THEME_SETTING_KEY, "true")
+    return _is_setting_allowed(raw)
+
+
+async def is_ny_winter_theme_enabled(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Winter visual theme starts on Dec 10 MSK and stays on until manually disabled."""
+    ref_now = now or now_utc()
+    if ref_now < NY_EVENT_START_AT:
+        return False
+    return await is_ny_winter_theme_allowed(session)
 
 
 async def is_ny_event_enabled(
@@ -269,16 +285,71 @@ async def get_user_ny_event_state(
     active_friends: int | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Build complete NY2026 event state for the user dashboard."""
+    """Build complete NY2026 event & winter theme state for the user dashboard."""
     ref_now = now or now_utc()
-    if user.is_deleted or user.financial_hold:
-        return {"enabled": False}
-    enabled = await is_ny_event_enabled(session, now=ref_now)
-    if not enabled:
-        return {"enabled": False}
+    if ref_now < NY_EVENT_START_AT or user.is_deleted or user.financial_hold:
+        return {"enabled": False, "theme_enabled": False}
+
+    theme_enabled = await is_ny_winter_theme_enabled(session, now=ref_now)
+    event_enabled = await is_ny_event_enabled(session, now=ref_now)
+    if not event_enabled:
+        post_event_payload: dict[str, Any] = {
+            "enabled": False,
+            "theme_enabled": theme_enabled,
+        }
+        ttl_horizon = NY_EVENT_END_AT + timedelta(days=NY_EVENT_FRIEND_PASS_CLAIM_TTL_DAYS)
+        if ref_now <= ttl_horizon and await is_ny_event_allowed(session):
+            claim = await session.scalar(
+                select(NyEventClaim).where(
+                    NyEventClaim.user_id == user.id,
+                    NyEventClaim.event_key == NY_EVENT_KEY,
+                )
+            )
+            if (
+                claim is not None
+                and claim.gift_token
+                and claim.gift_claimed_by_user_id is None
+                and claim.gift_created_at is not None
+            ):
+                expires_at = claim.gift_created_at + timedelta(
+                    days=NY_EVENT_FRIEND_PASS_CLAIM_TTL_DAYS
+                )
+                if ref_now <= expires_at:
+                    gift_link = _build_gift_link(bot_username, claim.gift_token)
+                    if gift_link:
+                        post_event_payload.update({
+                            "event_year": NY_EVENT_YEAR,
+                            "friend_pass_days": NY_EVENT_FRIEND_PASS_DAYS,
+                            "gift_token": claim.gift_token,
+                            "gift_link": gift_link,
+                            "gift_claimed": False,
+                            "gift_expires_at": expires_at.isoformat(),
+                        })
+        return post_event_payload
 
     min_paid_rub = int(REFERRAL_ACTIVE_MIN_TOPUP_RUB)
-    qualified = await _is_user_qualified(session, user, debt_rub=debt_rub)
+    real_money_cond = or_(
+        Order.service_type == "topup",
+        Order.payment_method != "wallet",
+    )
+    order_row = (
+        await session.execute(
+            select(
+                func.coalesce(func.sum(Order.amount_rub).filter(real_money_cond), 0),
+                func.count(Order.id).filter(Order.service_type != "topup"),
+                func.count(Order.id),
+                func.coalesce(func.sum(func.coalesce(Order.duration_days, 0)), 0),
+                func.min(func.coalesce(Order.paid_at, Order.created_at)),
+            ).where(
+                Order.user_id == user.id,
+                Order.status == OrderStatus.PAID,
+            )
+        )
+    ).one()
+    real_paid_total = Decimal(str(order_row[0] or 0))
+    qualified = bool(
+        debt_rub <= 0 and real_paid_total >= Decimal(str(REFERRAL_ACTIVE_MIN_TOPUP_RUB))
+    )
     has_year_recap = user_has_year_recap(user, qualified=qualified)
 
     claim = await session.scalar(
@@ -292,6 +363,7 @@ async def get_user_ny_event_state(
 
     payload: dict[str, Any] = {
         "enabled": True,
+        "theme_enabled": theme_enabled,
         "event_year": NY_EVENT_YEAR,
         "next_year": NY_EVENT_YEAR + 1,
         "end_label": NY_EVENT_END_LABEL,
@@ -337,24 +409,11 @@ async def get_user_ny_event_state(
     traffic_gb = round(total_bytes / (1024 ** 3), 1)
     std_share_pct = round((std_bytes / total_bytes) * 100) if total_bytes > 0 else 100
 
-    order_row = (
-        await session.execute(
-            select(
-                func.count(Order.id).filter(Order.service_type != "topup"),
-                func.count(Order.id),
-                func.coalesce(func.sum(func.coalesce(Order.duration_days, 0)), 0),
-                func.min(func.coalesce(Order.paid_at, Order.created_at)),
-            ).where(
-                Order.user_id == user.id,
-                Order.status == OrderStatus.PAID,
-            )
-        )
-    ).one()
-    tariff_orders = int(order_row[0] or 0)
-    all_paid_orders = int(order_row[1] or 0)
+    tariff_orders = int(order_row[1] or 0)
+    all_paid_orders = int(order_row[2] or 0)
     paid_orders = tariff_orders if tariff_orders > 0 else all_paid_orders
-    paid_days = int(order_row[2] or 0)
-    first_paid_dt = order_row[3]
+    paid_days = int(order_row[3] or 0)
+    first_paid_dt = order_row[4]
     first_paid_date = _format_msk_date(first_paid_dt) if first_paid_dt else joined_date
 
     resolved_active_friends = (
@@ -368,6 +427,10 @@ async def get_user_ny_event_state(
                 AccountLedgerEntry.user_id == user.id,
                 AccountLedgerEntry.bucket == "bonus",
                 AccountLedgerEntry.amount > 0,
+                or_(
+                    AccountLedgerEntry.metadata_["source"].astext.is_(None),
+                    AccountLedgerEntry.metadata_["source"].astext != "ny2026_box",
+                ),
             )
         )
         or 0
@@ -377,7 +440,7 @@ async def get_user_ny_event_state(
     club_std_gb = 0.0
     club_wi_gb = 0.0
     club_devices_count = 0
-    if traffic_gb <= 0 and devices_count == 0:
+    if total_bytes <= 0 and devices_count == 0:
         cached_club = _CLUB_STATS_CACHE.get(NY_EVENT_KEY)
         if cached_club is not None:
             club_traffic_gb, club_std_gb, club_wi_gb, club_devices_count = cached_club
@@ -397,7 +460,12 @@ async def get_user_ny_event_state(
             club_wi_gb = round(club_wi_bytes / (1024 ** 3), 1)
             club_traffic_gb = round(club_total_bytes / (1024 ** 3), 1)
             club_devices_count = int(
-                await session.scalar(select(func.count(UserDevice.id))) or 0
+                await session.scalar(
+                    select(func.count(UserDevice.id))
+                    .join(User, User.id == UserDevice.user_id)
+                    .where(User.is_deleted.is_(False))
+                )
+                or 0
             )
             _CLUB_STATS_CACHE[NY_EVENT_KEY] = (
                 club_traffic_gb,
@@ -412,6 +480,7 @@ async def get_user_ny_event_state(
         "member_number": member_number,
         "paid_days": paid_days,
         "first_paid_date": first_paid_date,
+        "traffic_bytes": total_bytes,
         "traffic_gb": traffic_gb,
         "std_traffic_gb": std_traffic_gb,
         "wi_traffic_gb": wi_traffic_gb,
@@ -675,10 +744,12 @@ async def claim_friend_gift_pass(
 
 
 async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
-    """Return live NY2026 counters, schedule status, and launch-push state for Admin Overview."""
+    """Return live NY2026 counters, schedule status, winter theme state, and launch-push state."""
     ref_now = now_utc()
     allowed = await is_ny_event_allowed(session)
     enabled = allowed and is_within_ny_event_schedule(ref_now)
+    theme_allowed = await is_ny_winter_theme_allowed(session)
+    theme_enabled = theme_allowed and ref_now >= NY_EVENT_START_AT
     if not allowed:
         status_label = "Выключен"
     elif enabled:
@@ -687,30 +758,41 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
         status_label = "Ждёт 10 дек"
     else:
         status_label = "Завершён"
-    min_paid = Decimal(str(REFERRAL_ACTIVE_MIN_TOPUP_RUB))
+    if not theme_allowed:
+        theme_status_label = "Выключена"
+    elif theme_enabled:
+        theme_status_label = "Активна"
+    else:
+        theme_status_label = "Ждёт 10 дек"
 
-    debt_subq = (
-        select(AccountLedgerEntry.user_id)
-        .where(AccountLedgerEntry.bucket == "real")
-        .group_by(AccountLedgerEntry.user_id)
-        .having(func.coalesce(func.sum(AccountLedgerEntry.amount), 0) < 0)
-    )
-    qualified_subq = (
-        select(Order.user_id)
-        .join(User, User.id == Order.user_id)
-        .where(
-            User.is_deleted.is_(False),
-            User.financial_hold.is_(False),
-            User.id.notin_(debt_subq),
-            *_real_money_order_filter(),
+    cached_qual = _QUALIFIED_TOTAL_CACHE.get(NY_EVENT_KEY)
+    if cached_qual is not None:
+        qualified_total = cached_qual
+    else:
+        min_paid = Decimal(str(REFERRAL_ACTIVE_MIN_TOPUP_RUB))
+        debt_subq = (
+            select(AccountLedgerEntry.user_id)
+            .where(AccountLedgerEntry.bucket == "real")
+            .group_by(AccountLedgerEntry.user_id)
+            .having(func.coalesce(func.sum(AccountLedgerEntry.amount), 0) < 0)
         )
-        .group_by(Order.user_id)
-        .having(func.coalesce(func.sum(Order.amount_rub), 0) >= min_paid)
-        .subquery()
-    )
-    qualified_total = int(
-        await session.scalar(select(func.count()).select_from(qualified_subq)) or 0
-    )
+        qualified_subq = (
+            select(Order.user_id)
+            .join(User, User.id == Order.user_id)
+            .where(
+                User.is_deleted.is_(False),
+                User.financial_hold.is_(False),
+                User.id.notin_(debt_subq),
+                *_real_money_order_filter(),
+            )
+            .group_by(Order.user_id)
+            .having(func.coalesce(func.sum(Order.amount_rub), 0) >= min_paid)
+            .subquery()
+        )
+        qualified_total = int(
+            await session.scalar(select(func.count()).select_from(qualified_subq)) or 0
+        )
+        _QUALIFIED_TOTAL_CACHE[NY_EVENT_KEY] = qualified_total
 
     row = (
         await session.execute(
@@ -755,6 +837,9 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
         "allowed": allowed,
         "enabled": enabled,
         "status_label": status_label,
+        "theme_allowed": theme_allowed,
+        "theme_enabled": theme_enabled,
+        "theme_status_label": theme_status_label,
         "schedule_label": NY_EVENT_SCHEDULE_LABEL,
         "end_label": NY_EVENT_END_LABEL,
         "event_year": NY_EVENT_YEAR,

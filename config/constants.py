@@ -280,6 +280,7 @@ NY_EVENT_MSK_TZ = timezone(timedelta(hours=3))
 NY_EVENT_KEY = "ny2026"
 NY_EVENT_YEAR = 2026
 NY_EVENT_SETTING_KEY = "ny2026_event_enabled"
+NY_WINTER_THEME_SETTING_KEY = "ny2026_winter_theme_enabled"
 NY_EVENT_LAUNCH_NOTIFIED_KEY = "ny2026_launch_notified_at"
 NY_EVENT_LAUNCH_COUNT_KEY = "ny2026_launch_notified_count"
 NY_EVENT_START_AT = datetime(2026, 12, 10, 0, 0, 0, tzinfo=NY_EVENT_MSK_TZ)
@@ -333,6 +334,7 @@ __all__ = [
     "NY_EVENT_SETTING_KEY",
     "NY_EVENT_START_AT",
     "NY_EVENT_YEAR",
+    "NY_WINTER_THEME_SETTING_KEY",
     "PERMANENT_END_DATE",
     "PERMANENT_SUBSCRIPTION_DAYS",
     "RATE_LIMIT_BURST",

@@ -218,7 +218,11 @@ function _renderOverviewContent(root, state, data) {
     const settingsLoaded = Boolean(state.incySettingsLoaded);
     const nyEv = data.ny_event || null;
     const nyAllowed = nyEv ? Boolean(nyEv.allowed) : true;
+    const nyThemeAllowed = nyEv ? (nyEv.theme_allowed !== undefined ? Boolean(nyEv.theme_allowed) : true) : true;
     const nyStatusLabel = nyEv ? escapeHtml(nyEv.status_label || (nyEv.enabled ? "Активен" : "Выключен")) : "";
+    const nyThemeStatusLabel = nyEv
+        ? escapeHtml(nyEv.theme_status_label || (nyEv.theme_enabled ? "Активна" : "Выключена"))
+        : "";
     const nyScheduleLabel = nyEv ? escapeHtml(nyEv.schedule_label || "10 дек — 1 янв (МСК)") : "";
     const nyLaunchStatus = nyEv
         ? escapeHtml(
@@ -236,13 +240,20 @@ function _renderOverviewContent(root, state, data) {
                     <span class="chip ${nyEv.enabled ? "chip-ok" : "chip-muted"}">${nyStatusLabel}</span>
                 </div>
                 <label class="toggle-row" for="overviewNyEventChk">
-                    <span>Автозапуск по расписанию: ${nyScheduleLabel}</span>
+                    <span>Ивент и подарки (${nyScheduleLabel})</span>
                     <span class="switch">
                         <input id="overviewNyEventChk" type="checkbox" ${nyAllowed ? "checked" : ""}>
                         <span class="switch-track"></span>
                     </span>
                 </label>
-                <div class="meta-text">${nyLaunchLine}</div>
+                <label class="toggle-row" for="overviewNyThemeChk">
+                    <span>Зимнее оформление и снег (${nyThemeStatusLabel})</span>
+                    <span class="switch">
+                        <input id="overviewNyThemeChk" type="checkbox" ${nyThemeAllowed ? "checked" : ""}>
+                        <span class="switch-track"></span>
+                    </span>
+                </label>
+                <div class="meta-text">${nyLaunchLine} · Зимняя тема включается с 10 дек и остаётся до ручного выключения</div>
                 <div class="overview-grid">
                     <div class="pulse-card">
                         <span class="pulse-label">Открыли ивент</span>
@@ -433,7 +444,7 @@ function _renderOverviewContent(root, state, data) {
             nyInFlight = true;
             nyChk.disabled = true;
             try {
-                const res = await api.setNyEventEnabled(nextVal);
+                const res = await api.setNyEventSettings({ enabled: nextVal });
                 if (res && res.ny_event && state.overviewData) {
                     state.overviewData.ny_event = res.ny_event;
                 }
@@ -448,6 +459,33 @@ function _renderOverviewContent(root, state, data) {
             } finally {
                 nyInFlight = false;
                 if (nyChk.isConnected) nyChk.disabled = false;
+            }
+        });
+    }
+
+    const nyThemeChk = root.querySelector("#overviewNyThemeChk");
+    if (nyThemeChk) {
+        let nyThemeInFlight = false;
+        nyThemeChk.addEventListener("change", async () => {
+            if (nyThemeInFlight) return;
+            const nextVal = nyThemeChk.checked;
+            nyThemeInFlight = true;
+            nyThemeChk.disabled = true;
+            try {
+                const res = await api.setNyEventSettings({ theme_enabled: nextVal });
+                if (res && res.ny_event && state.overviewData) {
+                    state.overviewData.ny_event = res.ny_event;
+                }
+                showToast(nextVal ? "Зимнее оформление включено (с 10 дек, до ручного выключения)" : "Зимнее оформление выключено");
+                if (root.isConnected && state.overviewData) {
+                    _renderOverviewContent(root, state, state.overviewData);
+                }
+            } catch (err) {
+                nyThemeChk.checked = !nextVal;
+                showToast(err.message || "Не удалось изменить зимнее оформление", "error");
+            } finally {
+                nyThemeInFlight = false;
+                if (nyThemeChk.isConnected) nyThemeChk.disabled = false;
             }
         });
     }
