@@ -725,6 +725,8 @@ async def _evaluate_ru_hub_bridge_health(
                 new_blocked = {eid for eid in prev_blocked if eid in active_auto_eu_ids}
                 bh_changed = new_blocked != prev_blocked
                 now_wall = time.time()
+                pending_probe_ts: dict[int, float] = {}
+                pending_db_sync_eus: set[int] = set()
 
                 # Prune state entries only for deleted/disabled/manually-excluded eu_hubs (not transient WAITING_CONFIRMATION)
                 for stale_k in list(bh_state.keys()):
@@ -795,18 +797,16 @@ async def _evaluate_ru_hub_bridge_health(
                                 _maybe_queue_reminder(entry, eu_key, eu_srv, eu_ip, err_detail)
                         continue
 
-                    if probe_checked_at is not None:
-                        st_ru.last_bridge_probe_ts[eu_srv.id] = probe_checked_at
-
                     if not probe_ok:
                         if probe_checked_at is not None:
                             entry["last_checked_at"] = probe_checked_at
+                            pending_probe_ts[eu_srv.id] = probe_checked_at
                         fails = prev_fails + 1
                         entry["fails"] = fails
                         entry["successes"] = 0
                         entry["last_error"] = err_detail
                         bh_changed = True
-                        st_ru.last_bridge_db_sync_ts[eu_srv.id] = now_wall
+                        pending_db_sync_eus.add(eu_srv.id)
 
                         if not was_blocked and fails >= REQUIRED_BRIDGE_FAILS:
                             last_unblocked_at = entry.get("last_unblocked_at")
@@ -901,7 +901,11 @@ async def _evaluate_ru_hub_bridge_health(
                             elif was_blocked:
                                 new_blocked.add(eu_srv.id)
                             bh_changed = True
-                            st_ru.last_bridge_db_sync_ts[eu_srv.id] = now_wall
+                            pending_db_sync_eus.add(eu_srv.id)
+                            if probe_checked_at is not None:
+                                pending_probe_ts[eu_srv.id] = probe_checked_at
+                        elif probe_checked_at is not None:
+                            st_ru.last_bridge_probe_ts[eu_srv.id] = probe_checked_at
 
                     bh_state[eu_key] = entry
 
@@ -931,6 +935,10 @@ async def _evaluate_ru_hub_bridge_health(
                         ru_extra.pop("bridge_problem", None)
                     await update_server(session, fresh_ru, extra_data=ru_extra)
                     server.extra_data = ru_extra
+                    for eid, ts_val in pending_probe_ts.items():
+                        st_ru.last_bridge_probe_ts[eid] = ts_val
+                    for eid in pending_db_sync_eus:
+                        st_ru.last_bridge_db_sync_ts[eid] = now_wall
 
     sent_bridge_timestamps: list[tuple[str, str, float]] = []
     for alert_kind, eu_key, b_alert, reminder_ts in bridge_alerts_to_send:
