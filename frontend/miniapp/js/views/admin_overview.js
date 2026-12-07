@@ -216,6 +216,39 @@ function _renderOverviewContent(root, state, data) {
 
     const mtprotoUrl = state.mtprotoProxyUrl ?? "";
     const settingsLoaded = Boolean(state.incySettingsLoaded);
+    const nyEv = data.ny_event || null;
+    const nyEventCardHtml = nyEv ? `
+            <section class="card">
+                <div class="row">
+                    <h2 class="card-title">Новогодний ивент ${Number(nyEv.event_year || 2026)}</h2>
+                    <span class="chip ${nyEv.enabled ? "chip-ok" : "chip-muted"}">${nyEv.enabled ? "Включён" : "Выключен"}</span>
+                </div>
+                <label class="toggle-row" for="overviewNyEventChk">
+                    <span>Зимнее оформление, Итоги года, коробка и пропуск другу</span>
+                    <span class="switch">
+                        <input id="overviewNyEventChk" type="checkbox" ${nyEv.enabled ? "checked" : ""}>
+                        <span class="switch-track"></span>
+                    </span>
+                </label>
+                <div class="overview-grid">
+                    <div class="pulse-card">
+                        <span class="pulse-label">Открыли итоги</span>
+                        <span class="pulse-val">${Number(nyEv.views || 0)} / ${Number(nyEv.qualified_total || 0)}</span>
+                        <span class="pulse-sub">Оплата от ${Number(nyEv.min_paid_rub || 67)} ₽</span>
+                    </div>
+                    <div class="pulse-card">
+                        <span class="pulse-label">Коробки</span>
+                        <span class="pulse-val">${Number(nyEv.boxes_opened || 0)}</span>
+                        <span class="pulse-sub">Выдано ${Number(nyEv.bonus_total_rub || 0)} ₽ бонусами</span>
+                    </div>
+                    <div class="pulse-card">
+                        <span class="pulse-label">Пропуска другу</span>
+                        <span class="pulse-val">${Number(nyEv.gifts_created || 0)}</span>
+                        <span class="pulse-sub">Активировали: ${Number(nyEv.gifts_claimed || 0)}</span>
+                    </div>
+                </div>
+            </section>
+    ` : "";
 
     root.innerHTML = `
         <div class="stack-md">
@@ -271,6 +304,8 @@ function _renderOverviewContent(root, state, data) {
                     ${workersHtml}
                 </div>
             </details>
+
+            ${nyEventCardHtml}
 
             <section class="card">
                 <div class="row">
@@ -373,6 +408,33 @@ function _renderOverviewContent(root, state, data) {
                     showToast(err.message || "Не удалось сохранить настройки", "error");
                 }
             });
+        });
+    }
+
+    const nyChk = root.querySelector("#overviewNyEventChk");
+    if (nyChk) {
+        let nyInFlight = false;
+        nyChk.addEventListener("change", async () => {
+            if (nyInFlight) return;
+            const nextVal = nyChk.checked;
+            nyInFlight = true;
+            nyChk.disabled = true;
+            try {
+                const res = await api.setNyEventEnabled(nextVal);
+                if (res && res.ny_event && state.overviewData) {
+                    state.overviewData.ny_event = res.ny_event;
+                }
+                showToast(nextVal ? "Новогодний ивент включён" : "Новогодний ивент выключен");
+                if (root.isConnected && state.overviewData) {
+                    _renderOverviewContent(root, state, state.overviewData);
+                }
+            } catch (err) {
+                nyChk.checked = !nextVal;
+                showToast(err.message || "Не удалось изменить состояние ивента", "error");
+            } finally {
+                nyInFlight = false;
+                if (nyChk.isConnected) nyChk.disabled = false;
+            }
         });
     }
 

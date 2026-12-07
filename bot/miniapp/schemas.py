@@ -413,3 +413,7 @@ class MassExtendPayload(BaseModel):
 class PaymentsMaintenancePayload(BaseModel):
     enabled: bool
 
+
+class NyEventTogglePayload(BaseModel):
+    enabled: bool
+

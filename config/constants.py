@@ -274,6 +274,21 @@ CANONICAL_XHTTP_TURBOFLARE_PROFILE: dict[str, Any] = {
     "xPaddingPlacement": "header",
 }
 
+# New Year 2026 Event (Balanced prize table: 30/45/75/100/250 RUB, EV 50.75 RUB)
+NY_EVENT_KEY = "ny2026"
+NY_EVENT_YEAR = 2026
+NY_EVENT_SETTING_KEY = "ny2026_event_enabled"
+NY_EVENT_FRIEND_PASS_DAYS = 7
+NY_EVENT_FRIEND_PASS_DEVICES = STANDARD_MIN_DEVICES
+NY_EVENT_GIFT_PREFIX = "nygift_"
+NY_EVENT_PRIZE_TABLE: tuple[tuple[int, int, str, str], ...] = (
+    (30, 45, "ice", "Бонус"),
+    (45, 30, "ice", "Бонус"),
+    (75, 17, "mid", "Редкий"),
+    (100, 6, "mid", "Редкий"),
+    (250, 2, "rare", "Особый"),
+)
+
 
 __all__ = [
     "AccountLedgerEntryType",
@@ -294,6 +309,13 @@ __all__ = [
     "OrderStatus",
     "MIN_TOPUP_RUB",
     "NOTIFICATION_INTERVAL",
+    "NY_EVENT_FRIEND_PASS_DAYS",
+    "NY_EVENT_FRIEND_PASS_DEVICES",
+    "NY_EVENT_GIFT_PREFIX",
+    "NY_EVENT_KEY",
+    "NY_EVENT_PRIZE_TABLE",
+    "NY_EVENT_SETTING_KEY",
+    "NY_EVENT_YEAR",
     "PERMANENT_END_DATE",
     "PERMANENT_SUBSCRIPTION_DAYS",
     "RATE_LIMIT_BURST",

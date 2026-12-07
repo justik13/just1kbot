@@ -815,3 +815,59 @@ class BroadcastProgress(Base):
         onupdate=now_utc,
         server_default=text("now()"),
     )
+
+
+class NyEventClaim(Base):
+    """Per-user New Year seasonal event state: wrapped view, gift box claim, and friend pass."""
+
+    __tablename__ = "ny_event_claims"
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "event_key", name="uq_ny_event_claims_user_event"),
+        CheckConstraint(
+            "box_prize_rub IS NULL OR box_prize_rub > 0",
+            name="ck_ny_event_claims_box_prize_positive",
+        ),
+        Index("ix_ny_event_claims_event_key", "event_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    event_key: Mapped[str] = mapped_column(String(32), nullable=False, default="ny2026")
+
+    wrapped_viewed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    box_prize_rub: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    box_opened_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    gift_token: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True)
+    gift_created_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    gift_claimed_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    gift_claimed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=now_utc, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=now_utc,
+        onupdate=now_utc,
+        server_default=text("now()"),
+    )

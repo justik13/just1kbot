@@ -1,0 +1,1210 @@
+/* Winter 2026 OLED + Ruby & Ice theme, prize-roll modal, and upgraded Profile components.
+ * Holiday styles are strictly scoped to body.ny-theme so Admin mode stays completely neutral.
+ */
+
+:root {
+    /* Shared profile summary & filter tokens (work in both default and festive themes) */
+    --ny-profile-glass: rgba(19, 19, 24, 0.86);
+    --ny-profile-hover: rgba(232, 238, 248, 0.08);
+    --ny-warn-amber: #f4c15d;
+    --ny-warn-amber-soft: rgba(244, 193, 93, 0.12);
+    --ny-warn-amber-border: rgba(244, 193, 93, 0.32);
+
+    /* Deep OLED + Winter Ruby & Ice tokens */
+    --ny-oled-canvas: #07080b;
+    --ny-oled-card: #101116;
+    --ny-oled-elevated: #1b1c24;
+    --ny-border-frost: rgba(232, 238, 248, 0.19);
+    --ny-border-ruby: rgba(240, 108, 132, 0.42);
+    --ny-border-ruby-hover: rgba(248, 146, 166, 0.68);
+    --ny-text-frost-bright: #f5f8fc;
+    --ny-text-ruby-bright: #ffb8c6;
+    --ny-text-on-snow: #08090d;
+
+    --ny-glow-ruby: rgba(236, 94, 120, 0.17);
+    --ny-glow-ice: rgba(236, 242, 252, 0.07);
+    --ny-frost-edge: rgba(236, 242, 250, 0.16);
+    --ny-frost-rime: rgba(236, 242, 250, 0.06);
+    --ny-glass: rgba(16, 17, 22, 0.76);
+    --ny-glass-hover: rgba(24, 26, 33, 0.88);
+    --ny-nav-glass: rgba(8, 9, 12, 0.90);
+    --ny-backdrop-scrim: rgba(4, 5, 8, 0.84);
+
+    --ny-ruby-chip-bg: rgba(236, 94, 120, 0.16);
+    --ny-ruby-chip-hover-bg: rgba(236, 94, 120, 0.24);
+    --ny-ruby-chip-border: rgba(244, 134, 154, 0.36);
+    --ny-ruby-fill-solid: #f2798f;
+
+    /* Invariant snow-white tokens for "Белый интернет" (never red) */
+    --ny-wi-white: #f2f6fc;
+    --ny-wi-chip-bg: rgba(240, 245, 252, 0.13);
+    --ny-wi-chip-border: rgba(240, 245, 252, 0.28);
+    --ny-wi-bar-fill: #edf3fc;
+
+    /* Primary CTA: Crisp Ice Quartz + clear visible hover */
+    --ny-snow-btn-top: #fafbfd;
+    --ny-snow-btn-bottom: #e2e8f2;
+    --ny-snow-btn-hover-top: #edf3fb;
+    --ny-snow-btn-hover-bottom: #cfdbee;
+    --ny-snow-btn-highlight: rgba(252, 253, 255, 0.96);
+    --ny-snow-btn-ice-tint: rgba(206, 218, 236, 0.28);
+    --ny-snow-btn-rim: rgba(245, 248, 252, 0.86);
+    --ny-snow-btn-hover-rim: rgba(252, 253, 255, 0.98);
+    --ny-snow-btn-shadow: rgba(2, 3, 6, 0.56);
+    --ny-snow-btn-hover-glow: rgba(226, 236, 252, 0.26);
+    --ny-snow-cap-rim: rgba(240, 244, 252, 0.26);
+
+    /* Secondary CTA: neutral cool-ice hover (never red) */
+    --ny-btn-sec-bg: rgba(232, 238, 248, 0.08);
+    --ny-btn-sec-hover-bg: rgba(232, 238, 248, 0.15);
+    --ny-btn-sec-hover-border: rgba(236, 242, 252, 0.36);
+
+    /* Modal & Prize-roll tokens */
+    --ny-modal-bg: #0c0d11;
+    --ny-modal-top: rgba(236, 94, 120, 0.15);
+    --ny-modal-ice: rgba(232, 240, 252, 0.08);
+    --ny-modal-shadow: rgba(2, 3, 6, 0.78);
+    --ny-progress-track: rgba(232, 236, 244, 0.18);
+    --ny-progress-done: #ffb8c6;
+    --ny-progress-glow: rgba(255, 184, 198, 0.44);
+    --ny-reel-track-bg: rgba(7, 8, 12, 0.88);
+    --ny-reel-card-ice-bg: rgba(232, 238, 248, 0.07);
+    --ny-reel-card-ice-border: rgba(232, 238, 248, 0.16);
+    --ny-reel-card-mid-bg: rgba(63, 216, 159, 0.12);
+    --ny-reel-card-mid-border: rgba(63, 216, 159, 0.34);
+    --ny-reel-card-rare-bg: rgba(236, 94, 120, 0.18);
+    --ny-reel-card-rare-border: rgba(248, 146, 166, 0.56);
+    --ny-reel-needle-glow: rgba(255, 184, 198, 0.62);
+    --ny-reel-win-shadow: rgba(242, 121, 143, 0.38);
+    --ny-win-ring-border: rgba(255, 184, 198, 0.52);
+    --ny-win-shine-mid: rgba(252, 253, 255, 0.34);
+    --ny-mask-solid: #0a0b0f;
+    --ny-mask-clear: transparent;
+    --ny-mask-frost-mid: rgba(10, 11, 15, 0.08);
+    --ny-mask-frost-edge: rgba(10, 11, 15, 0.84);
+
+    --ny-canvas-flake-rgb: 245, 248, 253;
+    --ny-canvas-bokeh-a-rgb: 242, 120, 144;
+    --ny-canvas-bokeh-b-rgb: 230, 238, 250;
+    --ny-canvas-gold-rgb: 246, 202, 108;
+    --ny-canvas-emerald-rgb: 63, 216, 159;
+
+    --ny-frost-noise-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='f'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23f)' opacity='0.34'/%3E%3C/svg%3E");
+    --ny-hoarfrost-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='h'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.065' numOctaves='4' seed='7'/%3E%3CfeColorMatrix type='matrix' values='1 0 0 0 0.88  0 1 0 0 0.92  0 0 1 0 0.97  0 0 0 0.32 -0.14'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23h)'/%3E%3C/svg%3E");
+}
+
+/* =========================================================
+   WINTER BACKDROP & SNOWFALL LAYER (strictly body.ny-theme)
+   ========================================================= */
+.ny-snow-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+    display: none;
+}
+
+body.ny-theme {
+    background-color: var(--ny-oled-canvas);
+}
+
+body.ny-theme .app-shell {
+    position: relative;
+    z-index: 2;
+}
+
+body.ny-theme .ny-snow-layer {
+    display: block;
+}
+
+.ny-hoarfrost-rim {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0.56;
+    background-image:
+        radial-gradient(96% 86% at 50% 50%, var(--ny-mask-clear) 58%, var(--ny-frost-rime) 94%, var(--ny-frost-edge) 100%),
+        var(--ny-hoarfrost-img);
+    -webkit-mask-image: radial-gradient(88% 84% at 50% 48%, var(--ny-mask-clear) 54%, var(--ny-mask-solid) 100%);
+    mask-image: radial-gradient(88% 84% at 50% 48%, var(--ny-mask-clear) 54%, var(--ny-mask-solid) 100%);
+}
+
+.ny-snow-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 280ms var(--ease-out);
+}
+
+body.ny-theme.ny-snow-active .ny-snow-canvas {
+    opacity: 1;
+}
+
+.ny-snow-toggle {
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background: var(--ny-profile-hover);
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+
+.ny-snow-toggle.is-on {
+    border-color: var(--ny-border-ruby);
+    background: var(--ny-ruby-chip-bg);
+    color: var(--ny-text-ruby-bright);
+}
+
+.ny-snow-toggle:active {
+    transform: scale(0.92);
+}
+
+/* =========================================================
+   WINTER THEME SURFACE OVERRIDES (OLED + RUBY & ICE)
+   ========================================================= */
+body.ny-theme .card,
+body.ny-theme .connect-dock,
+body.ny-theme .list-group,
+body.ny-theme .balance-card,
+body.ny-theme .channels-split-strip,
+body.ny-theme .guides-trigger-card,
+body.ny-theme .troubleshoot-box,
+body.ny-theme .plan-card,
+body.ny-theme .stat-box {
+    background-color: var(--ny-glass);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+}
+
+body.ny-theme .bottom-nav {
+    background: var(--ny-nav-glass);
+    backdrop-filter: blur(22px) saturate(145%);
+    -webkit-backdrop-filter: blur(22px) saturate(145%);
+}
+
+body.ny-theme .bottom-nav .nav-item.active {
+    color: var(--ny-text-ruby-bright);
+}
+
+body.ny-theme .bottom-nav .nav-item.active::after {
+    background: var(--ny-ruby-fill-solid);
+}
+
+/* Primary CTA: Crisp Ice Quartz + clear visible frosted hover */
+body.ny-theme .btn-primary {
+    position: relative;
+    overflow: hidden;
+    background-color: var(--ny-snow-btn-bottom);
+    background-image:
+        radial-gradient(ellipse at 14% 0%, var(--ny-snow-btn-highlight) 0%, var(--ny-mask-clear) 48%),
+        radial-gradient(ellipse at 86% 100%, var(--ny-snow-btn-ice-tint) 0%, var(--ny-mask-clear) 54%),
+        linear-gradient(135deg, var(--ny-snow-btn-top) 0%, var(--ny-snow-btn-bottom) 100%);
+    color: var(--ny-text-on-snow);
+    border: 1px solid var(--ny-snow-btn-rim);
+    box-shadow:
+        inset 0 2px 3px var(--ny-snow-btn-highlight),
+        inset 0 -2px 5px var(--ny-snow-btn-ice-tint),
+        0 8px 22px -8px var(--ny-snow-btn-shadow);
+}
+
+body.ny-theme .btn-primary::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: var(--ny-frost-noise-img);
+    mix-blend-mode: soft-light;
+    -webkit-mask-image: radial-gradient(110% 130% at 50% 50%, var(--ny-mask-frost-mid) 38%, var(--ny-mask-frost-edge) 100%);
+    mask-image: radial-gradient(110% 130% at 50% 50%, var(--ny-mask-frost-mid) 38%, var(--ny-mask-frost-edge) 100%);
+}
+
+/* Secondary CTA: cool-ice glass, strictly neutral hover (never red) */
+body.ny-theme .btn-secondary {
+    background: var(--ny-btn-sec-bg);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    color: var(--ny-text-frost-bright);
+    border: 1px solid var(--ny-border-frost);
+    box-shadow: inset 0 1px 0 var(--ny-snow-cap-rim);
+}
+
+/* Keep White Internet strictly snow-white */
+body.ny-theme .chip-wi,
+body.ny-theme .channel-col.is-wi .channel-state-pill {
+    background: var(--ny-wi-chip-bg);
+    border-color: var(--ny-wi-chip-border);
+    color: var(--ny-wi-white);
+}
+
+body.ny-theme .channel-col.is-wi .progress-fill,
+body.ny-theme .progress-fill.wi {
+    background: var(--ny-wi-bar-fill);
+}
+
+/* =========================================================
+   NEW YEAR ENTRY BANNER
+   ========================================================= */
+.ny-banner-card {
+    position: relative;
+    width: 100%;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 16px;
+    border-radius: 18px;
+    border: 1px solid var(--ny-border-ruby);
+    background-color: var(--ny-glass);
+    background-image:
+        radial-gradient(150px circle at var(--mx, 86%) var(--my, 28%), var(--ny-glow-ruby) 0%, var(--ny-mask-clear) 72%),
+        radial-gradient(110% 130% at 6% 100%, var(--ny-glow-ice) 0%, var(--ny-mask-clear) 60%);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    box-shadow: inset 0 1px 0 var(--ny-snow-cap-rim);
+    color: var(--text-primary);
+    font-family: inherit;
+    cursor: pointer;
+    overflow: hidden;
+    transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+
+.ny-banner-card:active {
+    transform: scale(0.985);
+}
+
+.ny-banner-content {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1;
+}
+
+.ny-banner-title {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--ny-text-frost-bright);
+    line-height: 1.25;
+}
+
+.ny-banner-meta-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+}
+
+.ny-banner-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 10px;
+    border-radius: var(--radius-pill);
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--ny-ruby-chip-bg);
+    border: 1px solid var(--ny-ruby-chip-border);
+    color: var(--ny-text-ruby-bright);
+}
+
+.ny-banner-badge.is-reward {
+    background: var(--accent-emerald-soft);
+    border-color: var(--accent-emerald);
+    color: var(--accent-emerald);
+}
+
+.ny-banner-thumb {
+    width: 60px;
+    height: 60px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+
+.ny-banner-thumb img {
+    width: 68px;
+    height: 68px;
+    object-fit: cover;
+    mix-blend-mode: lighten;
+    filter: contrast(1.06) brightness(1.08);
+    -webkit-mask-image: radial-gradient(circle, var(--ny-mask-solid) 38%, var(--ny-mask-clear) 72%);
+    mask-image: radial-gradient(circle, var(--ny-mask-solid) 38%, var(--ny-mask-clear) 72%);
+}
+
+/* =========================================================
+   UPGRADED PROFILE SCREEN COMPONENTS
+   ========================================================= */
+.profile-hero-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.profile-name-col {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.mono-badge-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: fit-content;
+    max-width: 100%;
+    white-space: nowrap;
+    padding: 2px 6px;
+    margin-left: -6px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.mono-badge-btn svg {
+    width: 13px;
+    height: 13px;
+    opacity: 0.72;
+    flex-shrink: 0;
+}
+
+.profile-since {
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.profile-welcome-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: var(--radius-control);
+    background: var(--accent-emerald-soft);
+    border: 1px solid var(--accent-emerald);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--accent-emerald);
+}
+
+.profile-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.profile-summary-card {
+    background: var(--ny-profile-glass);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.profile-summary-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+.profile-summary-val {
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+}
+
+.profile-summary-sub {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.35;
+}
+
+.profile-summary-sub.is-ok {
+    color: var(--accent-emerald);
+}
+
+.profile-summary-sub.is-warn {
+    color: var(--ny-warn-amber);
+}
+
+.profile-event-card {
+    background:
+        radial-gradient(120% 140% at 96% 8%, var(--ny-glow-ruby) 0%, var(--ny-mask-clear) 62%),
+        var(--ny-glass);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--ny-border-ruby);
+    border-radius: var(--radius-card);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.history-filter-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.history-filter-chip {
+    min-height: 30px;
+    padding: 4px 12px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.history-filter-chip.active {
+    background: var(--ny-btn-sec-hover-bg);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+}
+
+.history-row-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: nowrap;
+}
+
+.history-desc {
+    font-weight: 500;
+    color: var(--text-primary);
+    min-width: 0;
+    flex: 1;
+}
+
+.history-amount {
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.history-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.history-bucket-tag {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+.history-bucket-tag.is-bonus {
+    color: var(--ny-text-ruby-bright);
+}
+
+/* =========================================================
+   NEW YEAR STORY & PRIZE-ROLL MODAL
+   ========================================================= */
+.ny-dialog-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    opacity: 0;
+    transition: opacity var(--dur-mid) var(--ease-out);
+}
+
+.ny-dialog-layer.is-open {
+    opacity: 1;
+}
+
+.ny-dialog-backdrop {
+    position: fixed;
+    inset: 0;
+    background: var(--ny-backdrop-scrim);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    overflow-y: auto;
+}
+
+.ny-story-sheet {
+    position: relative;
+    width: 100%;
+    max-width: 390px;
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+    border-radius: 22px;
+    border: 1px solid var(--ny-border-ruby);
+    background-color: var(--ny-modal-bg);
+    background-image:
+        radial-gradient(120% 56% at 50% -12%, var(--ny-modal-top) 0%, var(--ny-mask-clear) 68%),
+        radial-gradient(95% 44% at 96% 108%, var(--ny-modal-ice) 0%, var(--ny-mask-clear) 62%);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    box-shadow: 0 28px 64px var(--ny-modal-shadow);
+    transform: translate3d(0, 14px, 0) scale(0.97);
+    transition: transform var(--dur-mid) var(--ease-out);
+}
+
+.ny-dialog-layer.is-open .ny-story-sheet {
+    transform: translate3d(0, 0, 0) scale(1);
+}
+
+.ny-confetti-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 10;
+}
+
+.ny-sheet-top {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.ny-progress-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    flex: 1;
+}
+
+.ny-progress-seg {
+    height: 4px;
+    border-radius: var(--radius-pill);
+    background: var(--ny-progress-track);
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.ny-progress-seg.is-done {
+    background: var(--ny-progress-done);
+    box-shadow: 0 0 10px var(--ny-progress-glow);
+}
+
+.ny-modal-close-x {
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background: var(--ny-btn-sec-bg);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.ny-slide-stage {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    transition: opacity var(--dur-mid) var(--ease-out), transform var(--dur-mid) var(--ease-out);
+}
+
+.ny-slide-stage.is-entering {
+    opacity: 0;
+    transform: translate3d(12px, 0, 0);
+}
+
+.ny-slide-stage.is-entering-back {
+    opacity: 0;
+    transform: translate3d(-12px, 0, 0);
+}
+
+.ny-story-hero-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.ny-story-hero-num {
+    font-size: 36px;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1.06;
+    color: var(--ny-text-frost-bright);
+    font-variant-numeric: tabular-nums;
+}
+
+.ny-story-hero-title {
+    font-size: 23px;
+    line-height: 1.18;
+}
+
+.ny-story-prize-num {
+    color: var(--ny-text-ruby-bright);
+    font-size: 42px;
+}
+
+.ny-story-prize-num.is-pop {
+    animation: nyPrizePop 540ms var(--ease-out) both;
+}
+
+@keyframes nyPrizePop {
+    0% {
+        transform: scale(0.76);
+        opacity: 0.2;
+    }
+    60% {
+        transform: scale(1.07);
+        opacity: 1;
+    }
+    100% {
+        transform: scale(1);
+        opacity: 1;
+    }
+}
+
+.ny-cohort-viz {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.ny-timeline-strip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.ny-timeline-label {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.ny-timeline-track {
+    flex: 1;
+    height: 2px;
+    border-radius: var(--radius-pill);
+    background: linear-gradient(90deg, var(--ny-ruby-fill-solid) 0%, var(--accent-emerald) 100%);
+}
+
+.ny-cohort-grid {
+    display: grid;
+    grid-template-columns: repeat(10, 1fr);
+    gap: 6px;
+}
+
+.ny-cohort-pill {
+    height: 18px;
+    border-radius: 6px;
+    background: var(--ny-profile-hover);
+    border: 1px solid var(--border-subtle);
+}
+
+.ny-cohort-pill.is-filled {
+    background: var(--ny-ruby-fill-solid);
+    border-color: var(--ny-border-ruby-hover);
+}
+
+.ny-cohort-pill.is-you {
+    background: var(--accent-emerald);
+    border-color: var(--accent-emerald);
+}
+
+.ny-data-hero-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.ny-data-chart {
+    width: 92px;
+    height: 92px;
+    flex-shrink: 0;
+}
+
+.ny-donut-track {
+    stroke: var(--border-subtle);
+}
+
+.ny-donut-seg-std {
+    stroke: var(--accent-emerald);
+}
+
+.ny-donut-seg-bi {
+    stroke: var(--ny-wi-white);
+}
+
+.ny-donut-val {
+    fill: var(--ny-text-frost-bright);
+    font-size: 18px;
+    font-weight: 700;
+}
+
+.ny-donut-unit {
+    fill: var(--text-muted);
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.ny-device-visual-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.ny-device-visual-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.ny-device-visual-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.ny-crest-wrap {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.ny-crest-emblem {
+    width: 52px;
+    height: 52px;
+    color: var(--ny-text-ruby-bright);
+    flex-shrink: 0;
+}
+
+.ny-story-metric-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.ny-story-metric-col {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.ny-story-metric-val {
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ny-text-frost-bright);
+    font-variant-numeric: tabular-nums;
+}
+
+.ny-story-metric-val.is-emerald {
+    color: var(--accent-emerald);
+}
+
+.ny-mini-meter {
+    width: 100%;
+    height: 4px;
+    border-radius: var(--radius-pill);
+    background: var(--border-subtle);
+    overflow: hidden;
+    margin-top: 2px;
+}
+
+.ny-mini-meter-fill {
+    height: 100%;
+    border-radius: var(--radius-pill);
+    background: var(--ny-ruby-fill-solid);
+}
+
+.ny-mini-meter-fill.is-emerald {
+    background: var(--accent-emerald);
+}
+
+.ny-mini-meter-fill.is-pct-0 { width: 0%; }
+.ny-mini-meter-fill.is-pct-20 { width: 22%; }
+.ny-mini-meter-fill.is-pct-45 { width: 45%; }
+.ny-mini-meter-fill.is-pct-64 { width: 64%; }
+.ny-mini-meter-fill.is-pct-100 { width: 100%; }
+
+.ny-box-open-stage {
+    position: relative;
+    padding: 8px 0;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    background-image: radial-gradient(68% 66% at 50% 34%, var(--ny-glow-ruby) 0%, var(--ny-mask-clear) 74%);
+}
+
+.ny-gift-render-wrap {
+    width: 132px;
+    height: 132px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    animation: nyGiftFloat 3.6s ease-in-out infinite;
+}
+
+@keyframes nyGiftFloat {
+    0%, 100% { transform: translate3d(0, 0, 0); }
+    50% { transform: translate3d(0, -4px, 0); }
+}
+
+.ny-gift-render-wrap img {
+    width: 146px;
+    height: 146px;
+    object-fit: cover;
+    mix-blend-mode: lighten;
+    filter: contrast(1.06) brightness(1.08);
+    -webkit-mask-image: radial-gradient(circle, var(--ny-mask-solid) 38%, var(--ny-mask-clear) 72%);
+    mask-image: radial-gradient(circle, var(--ny-mask-solid) 38%, var(--ny-mask-clear) 72%);
+}
+
+.ny-box-heading {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ny-text-frost-bright);
+}
+
+.ny-prize-scale-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+}
+
+.ny-prize-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 8px;
+    border-radius: var(--radius-pill);
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    background: var(--ny-reel-card-ice-bg);
+    border: 1px solid var(--ny-reel-card-ice-border);
+    color: var(--ny-text-frost-bright);
+}
+
+.ny-prize-pill.is-tier-mid {
+    background: var(--ny-reel-card-mid-bg);
+    border-color: var(--ny-reel-card-mid-border);
+    color: var(--accent-emerald);
+}
+
+.ny-prize-pill.is-tier-rare {
+    background: var(--ny-reel-card-rare-bg);
+    border-color: var(--ny-reel-card-rare-border);
+    color: var(--ny-text-ruby-bright);
+}
+
+.ny-reel-shell {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 0;
+}
+
+.ny-reel-status-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.ny-reel-viewport {
+    position: relative;
+    width: 100%;
+    height: 92px;
+    border-radius: var(--radius-card);
+    background: var(--ny-reel-track-bg);
+    border: 1px solid var(--ny-border-frost);
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    -webkit-mask-image: linear-gradient(90deg, var(--ny-mask-clear) 0%, var(--ny-mask-solid) 13%, var(--ny-mask-solid) 87%, var(--ny-mask-clear) 100%);
+    mask-image: linear-gradient(90deg, var(--ny-mask-clear) 0%, var(--ny-mask-solid) 13%, var(--ny-mask-solid) 87%, var(--ny-mask-clear) 100%);
+}
+
+.ny-reel-needle {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 50%;
+    width: 2px;
+    transform: translate3d(-50%, 0, 0);
+    background: var(--ny-progress-done);
+    box-shadow: 0 0 12px var(--ny-reel-needle-glow);
+    border-radius: var(--radius-pill);
+    z-index: 4;
+    pointer-events: none;
+    transition: transform 70ms var(--ease-out);
+}
+
+.ny-reel-needle::before,
+.ny-reel-needle::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    width: 8px;
+    height: 4px;
+    border-radius: var(--radius-pill);
+    background: var(--ny-text-frost-bright);
+    transform: translate3d(-50%, 0, 0);
+}
+
+.ny-reel-needle::before { top: -1px; }
+.ny-reel-needle::after { bottom: -1px; }
+
+.ny-reel-needle.is-tick {
+    transform: translate3d(-50%, 0, 0) scaleY(1.06);
+}
+
+.ny-reel-track {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    will-change: transform;
+    transform: translate3d(0, 0, 0);
+}
+
+.ny-reel-card {
+    position: relative;
+    overflow: hidden;
+    width: 84px;
+    height: 66px;
+    flex-shrink: 0;
+    border-radius: var(--radius-control);
+    background: var(--ny-reel-card-ice-bg);
+    border: 1px solid var(--ny-reel-card-ice-border);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    transition: transform var(--dur-mid) var(--ease-out), border-color var(--dur-mid) var(--ease-out), box-shadow var(--dur-mid) var(--ease-out);
+}
+
+.ny-reel-card::after {
+    content: "";
+    position: absolute;
+    inset: -20%;
+    background: linear-gradient(115deg, var(--ny-mask-clear) 36%, var(--ny-win-shine-mid) 50%, var(--ny-mask-clear) 64%);
+    transform: translate3d(-130%, 0, 0);
+    pointer-events: none;
+}
+
+.ny-reel-card.is-tier-mid {
+    background: var(--ny-reel-card-mid-bg);
+    border-color: var(--ny-reel-card-mid-border);
+}
+
+.ny-reel-card.is-tier-rare {
+    background: var(--ny-reel-card-rare-bg);
+    border-color: var(--ny-reel-card-rare-border);
+}
+
+.ny-reel-card-val {
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ny-text-frost-bright);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+}
+
+.ny-reel-card.is-tier-mid .ny-reel-card-val { color: var(--accent-emerald); }
+.ny-reel-card.is-tier-rare .ny-reel-card-val { color: var(--ny-text-ruby-bright); }
+
+.ny-reel-card-lbl {
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+
+.ny-reel-card.is-winner {
+    transform: scale(1.06);
+    border-color: var(--ny-snow-btn-hover-rim);
+    box-shadow: 0 0 22px var(--ny-reel-win-shadow);
+    z-index: 2;
+}
+
+.ny-reel-card.is-winner::after {
+    animation: nyCardShine 760ms var(--ease-out) forwards;
+}
+
+@keyframes nyCardShine {
+    from { transform: translate3d(-130%, 0, 0); }
+    to { transform: translate3d(130%, 0, 0); }
+}
+
+.ny-win-burst-ring {
+    position: absolute;
+    top: 46px;
+    left: 50%;
+    width: 88px;
+    height: 88px;
+    border-radius: 50%;
+    border: 2px solid var(--ny-win-ring-border);
+    transform: translate3d(-50%, -50%, 0) scale(0.45);
+    opacity: 0;
+    pointer-events: none;
+    animation: nyWinHalo 920ms var(--ease-out) forwards;
+}
+
+@keyframes nyWinHalo {
+    0% {
+        transform: translate3d(-50%, -50%, 0) scale(0.45);
+        opacity: 0.92;
+    }
+    100% {
+        transform: translate3d(-50%, -50%, 0) scale(2.35);
+        opacity: 0;
+    }
+}
+
+.ny-story-divider-zone {
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ny-sheet-foot {
+    position: relative;
+    z-index: 2;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.ny-chip-ruby {
+    background: var(--ny-ruby-chip-bg);
+    border: 1px solid var(--ny-ruby-chip-border);
+    color: var(--ny-text-ruby-bright);
+}
+
+/* =========================================================
+   HOVER STATES (strictly pointer: fine)
+   ========================================================= */
+@media (hover: hover) and (pointer: fine) {
+    body.ny-theme .btn-primary:hover:not(:disabled) {
+        background-image:
+            radial-gradient(ellipse at 16% 0%, var(--ny-snow-btn-highlight) 0%, var(--ny-mask-clear) 48%),
+            linear-gradient(135deg, var(--ny-snow-btn-hover-top) 0%, var(--ny-snow-btn-hover-bottom) 100%);
+        border-color: var(--ny-snow-btn-hover-rim);
+        box-shadow:
+            inset 0 2px 3px var(--ny-snow-btn-highlight),
+            0 0 0 1px var(--ny-snow-btn-hover-glow),
+            0 10px 26px -8px var(--ny-snow-btn-shadow);
+    }
+    body.ny-theme .btn-secondary:hover:not(:disabled) {
+        background: var(--ny-btn-sec-hover-bg);
+        border-color: var(--ny-btn-sec-hover-border);
+    }
+    .ny-banner-card:hover {
+        border-color: var(--ny-border-ruby-hover);
+        background-color: var(--ny-glass-hover);
+    }
+    .ny-snow-toggle:hover {
+        border-color: var(--border-strong);
+        color: var(--text-primary);
+    }
+    .ny-snow-toggle.is-on:hover {
+        border-color: var(--ny-border-ruby-hover);
+        background: var(--ny-ruby-chip-hover-bg);
+        color: var(--ny-text-frost-bright);
+    }
+    .ny-modal-close-x:hover {
+        background: var(--ny-btn-sec-hover-bg);
+        border-color: var(--border-strong);
+        color: var(--text-primary);
+    }
+    .mono-badge-btn:hover {
+        background: var(--ny-profile-hover);
+        border-color: var(--border-subtle);
+        color: var(--text-primary);
+    }
+    .history-filter-chip:hover:not(.active) {
+        border-color: var(--border-strong);
+        color: var(--text-primary);
+        background: var(--ny-profile-hover);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ny-snow-canvas,
+    .ny-confetti-canvas {
+        display: none !important;
+    }
+    .ny-gift-render-wrap,
+    .ny-reel-card,
+    .ny-reel-card::after,
+    .ny-reel-needle,
+    .ny-win-burst-ring,
+    .ny-story-prize-num.is-pop {
+        animation: none !important;
+        transition: none !important;
+        transform: none !important;
+    }
+}

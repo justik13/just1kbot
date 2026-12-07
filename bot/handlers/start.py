@@ -31,6 +31,11 @@ from database.repositories.vless_subscription_repo import (
     get_subscription_by_user_id as get_vless_subscription_by_user_id,
 )
 from database.repositories.white_internet_repo import get_subscription_by_user_id
+from services.ny_event_service import (
+    FriendGiftClaimResult,
+    claim_friend_gift_pass,
+    parse_ny_gift_token,
+)
 from services.referral_bonus import get_referral_tier
 from services.subscription import SubscriptionService
 from utils.admin import is_admin
@@ -212,11 +217,13 @@ async def cmd_start(message: Message) -> None:
         if len(parts) > 1:
             command_args = parts[1]
     ref_id = parse_referral_id(command_args)
+    gift_token = parse_ny_gift_token(command_args)
 
     has_discount = False
     mtproto_url = None
     profile_ctx: dict | None = None
     referrer_rate_pct: int | None = None
+    gift_result: FriendGiftClaimResult | None = None
     try:
         async with session_scope() as session:
             db_user = await SubscriptionService.process_onboarding(
@@ -227,6 +234,8 @@ async def cmd_start(message: Message) -> None:
                 ref_id=ref_id,
             )
             if db_user is not None:
+                if gift_token:
+                    gift_result = await claim_friend_gift_pass(session, gift_token, db_user)
                 has_discount = await is_eligible_for_referral_first_discount(session, db_user.id)
                 raw_proxy = await get_system_setting(session, "mtproto_proxy_url", "")
                 if raw_proxy and str(raw_proxy).strip():
@@ -313,6 +322,24 @@ async def cmd_start(message: Message) -> None:
         discount_line=discount_line,
         **profile_ctx,
     )
+    if gift_result is not None:
+        if gift_result.status == "claimed":
+            gift_banner = (
+                "<b>Новогодний подарок активирован</b>\n"
+                f"Вам подарили <b>{gift_result.days} дней</b> тарифа «Стандарт» "
+                f"на <b>{gift_result.device_limit} устройства</b>. "
+                "Ссылка подключения уже готова в кабинете.\n\n"
+            )
+            msg_text = gift_banner + msg_text
+        elif gift_result.status == "already_claimed":
+            msg_text = "<i>Это подарочное приглашение уже было использовано.</i>\n\n" + msg_text
+        elif gift_result.status == "not_eligible":
+            msg_text = (
+                "<i>Гостевой новогодний пропуск доступен только новым участникам сервиса.</i>\n\n"
+                + msg_text
+            )
+        elif gift_result.status == "event_disabled":
+            msg_text = "<i>Новогодняя акция с гостевыми пропусками уже завершена.</i>\n\n" + msg_text
 
     sent = await safe_send_message(
         message.bot,

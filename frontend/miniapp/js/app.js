@@ -1,4 +1,5 @@
 import { api, setOnInitDataExpired } from "./api.js?v=2.8.0";
+import { closeNyEventModal, syncWinterTheme } from "./ny_event.js?v=2.8.0";
 import { closeAllModals, escapeHtml, remountAppRoot, setCabinetNavVisible, setPageBackButton, showToast } from "./ui.js?v=2.8.0";
 import {
     getCabinetTab,
@@ -270,6 +271,8 @@ function _syncModeSwitch() {
     if (shell) shell.classList.toggle("mode-admin", inAdminMode);
     if (inAdminMode) {
         delete document.body.dataset.tier;
+        closeNyEventModal();
+        syncWinterTheme({ enabled: false, isAdmin: true });
         setCabinetNavVisible(false);
     }
     if (profilePill) {
@@ -720,6 +723,8 @@ async function _reloadNodesAndRender({ skipRender = false, removeNodeId = null, 
 setOnInitDataExpired(() => {
     _clearBroadcastPollTimerIfLoaded();
     closeAllModals();
+    closeNyEventModal();
+    syncWinterTheme({ enabled: false, isAdmin: true });
     setCabinetNavVisible(false);
     if (!appState.initDataExpiredShown) {
         appState.initDataExpiredShown = true;

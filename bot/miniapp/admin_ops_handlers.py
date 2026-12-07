@@ -23,8 +23,10 @@ from bot.miniapp.schemas import (
     BroadcastStartPayload,
     MassBonusPayload,
     MassExtendPayload,
+    NyEventTogglePayload,
     PaymentsMaintenancePayload,
 )
+from config.constants import NY_EVENT_SETTING_KEY
 from config.enums import AdminAuditAction, ServerHealthState
 from database.connection import session_scope
 from database.models import BroadcastProgress, Order
@@ -33,7 +35,12 @@ from database.repositories.system_settings_repo import (
     get_system_setting,
     set_system_setting,
 )
-from services import admin_nodes_service, admin_tools_service, broadcast_service
+from services import (
+    admin_nodes_service,
+    admin_tools_service,
+    broadcast_service,
+    ny_event_service,
+)
 from services.audit_service import AuditService
 from services.workers import get_worker_health_snapshot
 from utils.datetime_helpers import now_utc
@@ -293,6 +300,38 @@ async def api_admin_payments_maintenance_post_handler(request: web.Request) -> w
     return web.json_response({"ok": True, "enabled": payload.enabled})
 
 
+async def api_admin_ny_event_post_handler(request: web.Request) -> web.Response:
+    """Toggle New Year 2026 seasonal theme and event mode."""
+    ctx, err_resp = await require_admin_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    payload, parse_err = await parse_json_model(request, NyEventTogglePayload)
+    if parse_err is not None or payload is None:
+        return parse_err  # type: ignore[return-value]
+
+    new_val = "true" if payload.enabled else "false"
+    async with session_scope() as session:
+        await set_system_setting(
+            session,
+            key=NY_EVENT_SETTING_KEY,
+            value=new_val,
+            updated_by=ctx.telegram_id,
+        )
+        await AuditService.log_action(
+            session,
+            admin_id=ctx.telegram_id,
+            action=AdminAuditAction.TOGGLE_NY_EVENT,
+            target_type="system_setting",
+            target_id=None,
+            details={"key": NY_EVENT_SETTING_KEY, "enabled": payload.enabled},
+        )
+        stats = await ny_event_service.get_admin_ny_event_stats(session)
+
+    logger.info("NY2026 event toggled to %s by admin %s", payload.enabled, ctx.telegram_id)
+    return web.json_response({"ok": True, "ny_event": stats})
+
+
 async def api_admin_overview_handler(request: web.Request) -> web.Response:
     """Return compact system pulse for admin overview dashboard."""
     ctx, err_resp = await require_admin_user(request)
@@ -358,6 +397,7 @@ async def api_admin_overview_handler(request: web.Request) -> web.Response:
             .limit(1)
         )
         active_broadcast = broadcast_service.serialize_broadcast(active_bp) if active_bp is not None else None
+        ny_event_stats = await ny_event_service.get_admin_ny_event_stats(session)
 
     return web.json_response({
         "ok": True,
@@ -370,6 +410,7 @@ async def api_admin_overview_handler(request: web.Request) -> web.Response:
             "problems": problems,
         },
         "payments_maintenance_enabled": payments_maintenance_enabled,
+        "ny_event": ny_event_stats,
         "finances": finances_summary,
         "users": {
             "total": user_counts.get("all", 0),
