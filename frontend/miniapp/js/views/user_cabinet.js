@@ -204,13 +204,21 @@ export function syncTopbarProfilePreview(d = _state.data) {
 }
 
 let _inflightDashboardPromise = null;
+let _lastBundleFetchedAt = 0;
+const _BUNDLE_COALESCE_MS = 1500;
 
 function _fetchDashboardBundle({ force = false } = {}) {
+    if (!force && !_inflightDashboardPromise && _state.data && (Date.now() - _lastBundleFetchedAt) < _BUNDLE_COALESCE_MS) {
+        return Promise.resolve([_state.data, null]);
+    }
     if (force || !_inflightDashboardPromise) {
         const reqPromise = Promise.all([
             api.getUserDashboard(),
             loadGuidesData().catch(() => null),
-        ]).finally(() => {
+        ]).then((res) => {
+            _lastBundleFetchedAt = Date.now();
+            return res;
+        }).finally(() => {
             if (_inflightDashboardPromise === reqPromise) {
                 _inflightDashboardPromise = null;
             }

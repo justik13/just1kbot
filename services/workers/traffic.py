@@ -683,7 +683,7 @@ async def _traffic_sync_once(bot: Bot | None = None):
                                         client_uuid=t_uuid,
                                         raw_uplink=up_val,
                                         raw_downlink=down_val,
-                                        current_epoch=str(node_epoch),
+                                        current_epoch=str_wi_epoch,
                                     )
                                     consumed += delta_part
                                     if part_exhausted:

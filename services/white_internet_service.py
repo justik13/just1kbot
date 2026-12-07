@@ -696,8 +696,18 @@ class WhiteInternetService:
         from sqlalchemy.orm.attributes import flag_modified
 
         node_sync_state = dict(getattr(sub, "node_sync_state", None) or {})
-        if synced_states:
-            node_sync_state.update(synced_states)
+        state_changed = False
+        for hub_key, next_entry in synced_states.items():
+            prev_entry = node_sync_state.get(hub_key)
+            prev_ver = (prev_entry.get("version") or 0) if isinstance(prev_entry, dict) else 0
+            epoch_changed = (
+                not isinstance(prev_entry, dict)
+                or prev_entry.get("epoch") != next_entry.get("epoch")
+            )
+            if epoch_changed or prev_ver <= target_version:
+                node_sync_state[hub_key] = next_entry
+                state_changed = True
+        if state_changed:
             sub.node_sync_state = node_sync_state
             flag_modified(sub, "node_sync_state")
 

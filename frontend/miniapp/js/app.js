@@ -495,8 +495,9 @@ async function _renderAdminView(options = {}) {
             const nodesModPromise = _loadAdminModule("nodes");
             if (!appState.nodesLoaded && !nodesFetchedThisRender) {
                 renderLoadingCard("Загрузка нод...");
+                const nodesReq = api.listNodes();
                 try {
-                    const [res] = await Promise.all([api.listNodes(), nodesModPromise]);
+                    const res = await nodesReq;
                     if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
                     appState.nodes = res.nodes || [];
                     appState.nodesLoaded = true;
@@ -527,8 +528,9 @@ async function _renderAdminView(options = {}) {
             let subNodesErr = null;
             if (!appState.nodesLoaded) {
                 renderLoadingCard("Загрузка нод...");
+                const subNodesReq = api.listNodes();
                 try {
-                    const [res] = await Promise.all([api.listNodes(), nodesModPromise]);
+                    const res = await subNodesReq;
                     if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
                     appState.nodes = res.nodes || [];
                     appState.nodesLoaded = true;
@@ -555,16 +557,14 @@ async function _renderAdminView(options = {}) {
             let usersErr = null;
             if (!appState.usersData) {
                 renderLoadingCard("Загрузка пользователей...");
+                const usersReq = api.listUsers(
+                    appState.usersQuery || "",
+                    appState.usersOffset || 0,
+                    25,
+                    appState.usersFilter || "all"
+                );
                 try {
-                    const [res] = await Promise.all([
-                        api.listUsers(
-                            appState.usersQuery || "",
-                            appState.usersOffset || 0,
-                            25,
-                            appState.usersFilter || "all"
-                        ),
-                        usersModPromise,
-                    ]);
+                    const res = await usersReq;
                     if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
                     appState.usersData = res;
                 } catch (err) {
@@ -593,8 +593,9 @@ async function _renderAdminView(options = {}) {
             let bcErr = null;
             if (!appState.broadcastsData) {
                 renderLoadingCard("Загрузка рассылок...");
+                const broadcastsReq = api.listBroadcasts();
                 try {
-                    const [res] = await Promise.all([api.listBroadcasts(), broadcastsModPromise]);
+                    const res = await broadcastsReq;
                     if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
                     appState.broadcastsData = res.broadcasts || [];
                     appState.broadcastsTotal = res.total ?? appState.broadcastsData.length;
@@ -624,17 +625,15 @@ async function _renderAdminView(options = {}) {
             if (subTab === "audit") {
                 if (appState.auditLogsData == null && !appState.auditLoadAttempted) {
                     renderLoadingCard("Загрузка аудит-лога...");
+                    const auditReq = api.listAuditLogs(
+                        "",
+                        appState.auditQuery || "",
+                        0,
+                        40,
+                        ""
+                    );
                     try {
-                        const [res] = await Promise.all([
-                            api.listAuditLogs(
-                                "",
-                                appState.auditQuery || "",
-                                0,
-                                40,
-                                ""
-                            ),
-                            financesModPromise,
-                        ]);
+                        const res = await auditReq;
                         if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
                         appState.auditLogsData = res;
                         appState.auditLoadAttempted = true;
@@ -647,18 +646,16 @@ async function _renderAdminView(options = {}) {
             } else if (appState.financesData == null && !appState.financesLoadAttempted) {
                 renderLoadingCard("Загрузка финансов...");
                 const kind = ["orders", "gateway", "topups"].includes(subTab) ? subTab : "orders";
+                const finReq = api.listFinances(
+                    kind,
+                    appState.finStatus || "",
+                    appState.finQuery || "",
+                    0,
+                    25,
+                    Boolean(appState.finAttentionOnly)
+                );
                 try {
-                    const [res] = await Promise.all([
-                        api.listFinances(
-                            kind,
-                            appState.finStatus || "",
-                            appState.finQuery || "",
-                            0,
-                            25,
-                            Boolean(appState.finAttentionOnly)
-                        ),
-                        financesModPromise,
-                    ]);
+                    const res = await finReq;
                     if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
                     appState.financesData = res;
                     appState.financesLoadAttempted = true;
