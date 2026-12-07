@@ -1309,9 +1309,15 @@ class OrderService:
                     )
                     blocked_by_devices = True
 
-            due = Decimal(
+            base_due = Decimal(
                 calculate_standard_price(target_device_limit, target_duration_days)
             )
+            discount = Decimal(0)
+            if await is_eligible_for_referral_first_discount(session, user_id):
+                discount = (base_due * REFERRAL_WELCOME_DISCOUNT_PERCENT).quantize(
+                    Decimal(1), rounding=ROUND_DOWN
+                )
+            due = max(Decimal(1), base_due - discount)
             max_expiry = now + timedelta(days=STANDARD_MAX_EXPIRY_DAYS)
             base_end = max(sub_end, now) if sub_end else now
             projected_end = base_end + timedelta(days=target_duration_days)
@@ -1329,8 +1335,8 @@ class OrderService:
             return {
                 "operation": "renew",
                 "due_rub": int(due),
-                "original_price_rub": int(due),
-                "discount_rub": 0,
+                "original_price_rub": int(base_due),
+                "discount_rub": int(discount),
                 "bonus_credit_rub": 0,
                 "days_left": max(
                     0, math.ceil((sub_end - now).total_seconds() / 86400.0)

@@ -32,6 +32,7 @@ from config.constants import (
     DEFAULT_FALLBACK_BOT_USERNAME,
     MIN_TOPUP_RUB,
     REFERRAL_ACTIVE_MIN_TOPUP_RUB,
+    REFERRAL_TIERS,
     REFERRAL_WELCOME_DISCOUNT_PERCENT,
     STANDARD_PLANS,
     VPN_ACCESS_GRACE_HOURS,
@@ -60,6 +61,8 @@ from database.repositories.account_ledger_repo import (
 )
 from database.repositories.system_settings_repo import get_system_setting
 from database.repositories.users_repo import (
+    get_real_paid_totals_batch,
+    get_referral_bonus_totals_for_user,
     get_referral_leaderboard,
     get_user_active_referrals_count,
     get_user_referral_rank,
@@ -69,7 +72,7 @@ from database.repositories.users_repo import (
 from database.repositories.vless_subscription_repo import get_or_create_subscription
 from database.repositories.white_internet_repo import get_subscription_by_user_id
 from integrations.payment_gateways.factory import get_payment_gateway
-from services import order_service
+from services import ny_event_service, order_service
 from services.order_service import OrderService
 from services.referral_bonus import get_referral_tier
 from services.subscription import SubscriptionService
@@ -221,20 +224,14 @@ async def _get_referral_summary(
             invited_by_label = f"ID {user.referred_by}"
 
     invited_rows, _total, _page = await get_user_referrals_paginated(
-        session, user.telegram_id, page=1, per_page=20
+        session, user.telegram_id, page=1, per_page=50
     )
-    active_ids: set[int] = set()
-    if invited_rows:
-        from database.repositories.users_repo import _referral_paid_activity_condition
-
-        row_ids = [r.id for r in invited_rows]
-        active_result = await session.scalars(
-            select(User.id).where(
-                User.id.in_(row_ids),
-                _referral_paid_activity_condition(User),
-            )
-        )
-        active_ids = set(active_result.all())
+    total_earned_rub, earned_by_ref_uid = await get_referral_bonus_totals_for_user(
+        session, user.id
+    )
+    row_ids = [int(r.id) for r in invited_rows]
+    paid_by_uid = await get_real_paid_totals_batch(session, row_ids)
+    min_active_rub = int(REFERRAL_ACTIVE_MIN_TOPUP_RUB)
 
     invited_users = [
         {
@@ -244,7 +241,9 @@ async def _get_referral_summary(
                 else (r.first_name or f"ID {r.telegram_id}")
             ),
             "created_at": r.created_at.isoformat() if r.created_at else None,
-            "is_active": r.id in active_ids,
+            "paid_rub": paid_by_uid.get(int(r.id), 0),
+            "is_active": paid_by_uid.get(int(r.id), 0) >= min_active_rub,
+            "earned_rub": earned_by_ref_uid.get(int(r.id), 0),
         }
         for r in invited_rows
     ]
@@ -261,16 +260,27 @@ async def _get_referral_summary(
         for idx, (leader_tg, count) in enumerate(top_leaders, start=1)
     ]
 
+    tiers_list = [
+        {
+            "min_active": int(threshold),
+            "rate_pct": int(rate * 100),
+            "name": name,
+        }
+        for threshold, rate, name in sorted(REFERRAL_TIERS, key=lambda t: t[0])
+    ]
+
     return {
         "link": f"https://t.me/{resolved_bot}?start=ref_{user.telegram_id}",
         "invited_count": invited_count,
         "active_count": active_count,
+        "total_earned_rub": total_earned_rub,
         "tier_name": tier.name,
         "rate_pct": int(tier.rate * 100),
+        "tiers": tiers_list,
         "needed_for_next": tier.needed_for_next,
         "next_tier_name": tier.next_tier_name,
         "next_rate_pct": int(tier.next_rate * 100) if tier.next_rate is not None else None,
-        "active_min_topup_rub": int(REFERRAL_ACTIVE_MIN_TOPUP_RUB),
+        "active_min_topup_rub": min_active_rub,
         "welcome_discount_pct": int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100),
         "invited_by": invited_by_label,
         "invited_users": invited_users,
@@ -310,6 +320,7 @@ def _serialize_ledger_entry(entry) -> dict[str, Any]:
     return {
         "id": entry.id,
         "type": entry.entry_type,
+        "bucket": entry.bucket,
         "amount_rub": int(entry.amount),
         "description": description,
         "created_at": entry.created_at.isoformat() if entry.created_at else None,
@@ -425,9 +436,34 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
         if wi_has_period and not std_active and wi_sub and wi_sub.token:
             effective_sub_token = wi_sub.token
 
+        ny_event = await ny_event_service.get_user_ny_event_state(
+            session,
+            user,
+            bot_username=_resolve_bot_username(request),
+            debt_rub=bal.debt,
+            devices_count=len(devices),
+            active_friends=referrals.get("active_count"),
+            now=now,
+        )
+
+        current_cycle = now.strftime("%Y-%m")
+        monthly_traffic_bytes = (
+            max(0, int(user.monthly_vless_bytes or 0))
+            + max(0, int(user.monthly_wi_bytes or 0))
+            if getattr(user, "traffic_cycle", None) == current_cycle
+            else 0
+        )
+
         return web.json_response({
             "ok": True,
             "server_now": now.isoformat(),
+            "user_profile": {
+                "created_at": user.created_at.isoformat() if user.created_at else None,
+                "total_traffic_bytes": max(0, int(user.total_traffic_bytes or 0))
+                + max(0, int(user.total_wi_traffic_bytes or 0)),
+                "monthly_traffic_bytes": monthly_traffic_bytes,
+            },
+            "ny_event": ny_event,
             "grace_hours": VPN_ACCESS_GRACE_HOURS,
             "standard_tariff_prices": {
                 str(days): {"base_rub": int(base), "step_rub": int(step)}
@@ -1258,3 +1294,51 @@ async def api_user_device_std_priority_handler(request: web.Request) -> web.Resp
             VlessSubscriptionService.ensure_synced_background(user.id, session=session)
 
         return web.json_response({"ok": True, "priority": payload.priority})
+
+
+async def api_user_ny_event_view_handler(request: web.Request) -> web.Response:
+    """Record that the user opened the seasonal year-in-review story."""
+    ctx, err_resp = require_authenticated_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    async with session_scope() as session:
+        user = await _ensure_user(session, ctx)
+        recorded = await ny_event_service.mark_wrapped_viewed(session, user)
+
+    return web.json_response({"ok": True, "recorded": recorded})
+
+
+async def api_user_ny_event_open_box_handler(request: web.Request) -> web.Response:
+    """Atomically draw and credit the user's one-time seasonal bonus gift box."""
+    ctx, err_resp = require_authenticated_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    try:
+        async with session_scope() as session:
+            user = await _ensure_user(session, ctx)
+            result = await ny_event_service.open_ny_gift_box(session, user)
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    return web.json_response({"ok": True, **result})
+
+
+async def api_user_ny_event_friend_pass_handler(request: web.Request) -> web.Response:
+    """Create or return the user's single 7-day Standard guest pass link for a friend."""
+    ctx, err_resp = require_authenticated_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    bot_username = _resolve_bot_username(request)
+    try:
+        async with session_scope() as session:
+            user = await _ensure_user(session, ctx)
+            result = await ny_event_service.create_friend_gift_pass(
+                session, user, bot_username=bot_username
+            )
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    return web.json_response({"ok": True, **result})

@@ -20,6 +20,14 @@ import {
     openWiManageModal as _openWiManageModal,
     openWiPurchaseModal as _openWiPurchaseModal,
 } from "./user_cabinet_modals.js?v=2.8.0";
+import {
+    bindNyEventBanner,
+    formatGenitiveMonthYear,
+    formatTrafficGb,
+    openNyEventModal,
+    renderNyEventBannerHtml,
+    syncWinterTheme,
+} from "../ny_event.js?v=2.8.0";
 import { getPlatformApps, loadGuidesData, renderUserGuidesView } from "./user_guides.js?v=2.8.0";
 
 const _state = {
@@ -31,6 +39,7 @@ const _state = {
     guidesReturnTab: "connect",
     guidesReturnScrollY: 0,
     profileReturnScrollY: 0,
+    historyFilter: "all",
     guideTab: null,
     guideIosMethod: "region",
     guideAndroidMethod: "play",
@@ -407,6 +416,10 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
     const prevScrollY = preserveScroll ? window.scrollY : 0;
 
     _syncTopbarProfile(d);
+    syncWinterTheme({
+        enabled: Boolean(d.ny_event && (d.ny_event.theme_enabled ?? d.ny_event.enabled)),
+        isAdmin: false,
+    });
 
     const root = remount ? remountAppRoot(prevRoot) : prevRoot;
     let body = root.querySelector("#userTabBody");
@@ -460,10 +473,10 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
         _renderConnectTab(body, d, reload, root);
     } else if (_state.tab === "tariffs") {
         _setCabinetBackButton(null);
-        _renderTariffsTab(body, d, reload);
+        _renderTariffsTab(body, d, reload, root);
     } else if (_state.tab === "more") {
         _setCabinetBackButton(null);
-        _renderMoreTab(body, d, root);
+        _renderMoreTab(body, d, reload, root);
     } else if (_state.tab === "guides") {
         const goBack = () => {
             _pauseAllVideos(body);
@@ -482,7 +495,7 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
             requestAnimationFrame(() => window.scrollTo(0, _state.profileReturnScrollY || 0));
         };
         _setCabinetBackButton(goBackProfile);
-        _renderProfileTab(body, d, reload, goBackProfile);
+        _renderProfileTab(body, d, reload, goBackProfile, root);
     }
 
     if (savedDetails) {
@@ -561,6 +574,32 @@ function _bindGuideEvents(container, root) {
     });
 }
 
+function _makeNyModalOptions(d, reload, root) {
+    return {
+        nyEvent: d.ny_event,
+        devices: d.devices || [],
+        onUpdated: ({ balance, refreshBalance, nyEventPatch } = {}) => {
+            if (nyEventPatch && _state.data && _state.data.ny_event) {
+                Object.assign(_state.data.ny_event, nyEventPatch);
+            }
+            if (balance && _state.data) {
+                _state.data.balance = balance;
+                _syncTopbarProfile(_state.data);
+            }
+            if (refreshBalance) {
+                void reload({ forceFetch: true });
+            } else {
+                _render(document.getElementById("appRoot") || root, { preserveScroll: true });
+            }
+        },
+        onGoTariffs: () => {
+            _state.tab = "tariffs";
+            _render(document.getElementById("appRoot") || root, { preserveScroll: false, remount: true });
+            window.scrollTo(0, 0);
+        },
+    };
+}
+
 function _renderConnectTab(body, d, reload, root) {
     if (d.financial_hold) {
         body.innerHTML = `
@@ -600,6 +639,7 @@ function _renderConnectTab(body, d, reload, root) {
                     <h1 class="hero-headline-lg">Нет активных подписок</h1>
                     <p class="hero-sub">Оформите «Стандарт» или «Белый интернет»: ссылка подключения активируется сразу после оплаты</p>
                 </div>
+                ${renderNyEventBannerHtml(d.ny_event)}
                 <button id="goTariffsBtn" type="button" class="btn btn-primary btn-lg">Перейти к тарифам</button>
                 ${_buildGuideHtml()}
                 <button id="openGuidesFromInactiveBtn" type="button" class="guides-trigger-card">
@@ -629,6 +669,7 @@ function _renderConnectTab(body, d, reload, root) {
         });
         _bindGuideEvents(body, root);
         _bindDevicesEvents(body, d, reload);
+        bindNyEventBanner(body, _makeNyModalOptions(d, reload, root));
         return;
     }
 
@@ -887,6 +928,8 @@ function _renderConnectTab(body, d, reload, root) {
                 <button id="graceRenewBtn" type="button" class="btn btn-primary btn-lg" ${payDisabled ? "disabled" : ""}>Продлить подписку</button>
             ` : ""}
 
+            ${renderNyEventBannerHtml(d.ny_event)}
+
             <div class="channels-split-strip">
                 ${stdTileHtml}
                 ${wiTileHtml}
@@ -915,6 +958,8 @@ function _renderConnectTab(body, d, reload, root) {
         serverNowMs: _serverNowMs,
         onTabSwitch: (tab) => { _state.tab = tab; },
     };
+
+    bindNyEventBanner(body, _makeNyModalOptions(d, reload, root));
 
     body.querySelectorAll("[data-jump-tariffs]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -1011,7 +1056,7 @@ function _renderConnectTab(body, d, reload, root) {
     });
 }
 
-function _renderTariffsTab(body, d, reload) {
+function _renderTariffsTab(body, d, reload, root) {
     const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
     const balTotal = Math.max(0, Number(bal.total || 0));
     const balDebt = Math.max(0, Number(bal.debt || 0));
@@ -1115,6 +1160,7 @@ function _renderTariffsTab(body, d, reload) {
             </div>
         ` : ""}
 
+        ${(neitherActive || (d.ny_event && d.ny_event.enabled && !d.ny_event.qualified)) ? renderNyEventBannerHtml(d.ny_event) : ""}
         ${showBalanceBelowPlans ? "" : balanceCardHtml}
 
         <section class="plan-card ${std.active && !isStdGrace ? "plan-active" : ""} ${isStdGrace ? "plan-warn" : ""}">
@@ -1134,6 +1180,11 @@ function _renderTariffsTab(body, d, reload) {
                 <li>Скидка при оплате на 90 дней</li>
             </ul>
             ${std.active ? `
+                ${welcomeDiscountEligible ? `
+                    <div class="notice-box notice-info notice-compact">
+                        <span>Скидка <strong>−${welcomeDiscountPct}%</strong> применится к вашему первому оплаченному заказу</span>
+                    </div>
+                ` : ""}
                 ${stdPendingLimit ? `
                     <div class="notice-box notice-info notice-compact">
                         <span>Со следующего периода: <strong style="color:var(--text-primary);">${stdPendingLimit} устр.</strong></span>
@@ -1314,7 +1365,7 @@ function _renderTariffsTab(body, d, reload) {
     const rerenderTariffs = (focusedId) => {
         if (!body.isConnected || _state.tab !== "tariffs") return;
         const sy = window.scrollY;
-        _renderTariffsTab(body, _state.data || d, reload);
+        _renderTariffsTab(body, _state.data || d, reload, root);
         window.scrollTo(0, sy);
         if (focusedId) body.querySelector(`#${focusedId}`)?.focus({ preventScroll: true });
     };
@@ -1340,6 +1391,7 @@ function _renderTariffsTab(body, d, reload) {
             _openWiManageModal(d, reload, modalHelpers);
         });
     }
+    bindNyEventBanner(body, _makeNyModalOptions(d, reload, root));
 }
 
 /** Привязать переключатель автопродления с защитой от двойного нажатия. */
@@ -1689,7 +1741,7 @@ function _bindDevicesEvents(container, d, reload) {
     });
 }
 
-function _renderMoreTab(body, d, root) {
+function _renderMoreTab(body, d, reload, root) {
     const ref = d.referrals || {};
     const bal = d.balance || { real: 0, bonus: 0, total: 0 };
     const minActive = ref.active_min_topup_rub || 67;
@@ -1712,6 +1764,8 @@ function _renderMoreTab(body, d, root) {
             <h1 class="hero-headline-lg">Ещё</h1>
             <p class="hero-sub">Помощь, инструкции и рефералы</p>
         </section>
+
+        ${renderNyEventBannerHtml(d.ny_event)}
 
         <section class="section-block">
             <div class="section-head">
@@ -1741,22 +1795,31 @@ function _renderMoreTab(body, d, root) {
             <div class="stat-box"><div class="stat-val">${ref.invited_count ?? 0}</div><div class="stat-lbl">Приглашено</div></div>
             <div class="stat-box"><div class="stat-val">${ref.active_count ?? 0}</div><div class="stat-lbl">Активных</div></div>
             <div class="stat-box"><div class="stat-val">${ref.rate_pct ?? 15}%</div><div class="stat-lbl">Ваш %</div></div>
-            <div class="stat-box stat-lead"><div class="stat-val">${bal.bonus ?? 0} ₽</div><div class="stat-lbl">Бонусы</div></div>
+            <div class="stat-box stat-lead"><div class="stat-val">${ref.total_earned_rub ?? 0} ₽</div><div class="stat-lbl">Заработано</div></div>
         </section>
 
         <section class="card">
             <div class="row">
                 <h2 class="card-title">Приглашения и бонусы</h2>
-                <span class="chip chip-ok">${escapeHtml(ref.tier_name || "Стандарт")}</span>
+                <span class="chip chip-ok">${escapeHtml(ref.tier_name || "Standard")}</span>
             </div>
             ${ref.invited_by ? `
                 <div class="muted" style="font-size:12px;">Вас пригласил: <strong style="color:var(--text-primary);">${escapeHtml(ref.invited_by)}</strong></div>
             ` : ""}
             <p class="muted">
                 Друг получает скидку <b>${ref.welcome_discount_pct ?? 25}%</b> на первый заказ.
-                Реферал считается активным после оплаты или пополнения от <b>${minActive} ₽</b>.
+                Реферал считается активным после суммарных оплат от <b>${minActive} ₽</b>.
                 Бонусами можно оплатить до 100% любого заказа.
             </p>
+            ${Array.isArray(ref.tiers) && ref.tiers.length ? `
+                <div class="filter-pills" style="gap:6px;" aria-label="Уровни партнёрской программы">
+                    ${ref.tiers.map((t) => {
+                        const isCur = t.name === ref.tier_name;
+                        const reqLbl = t.min_active > 0 ? ` от ${t.min_active}` : "";
+                        return `<span class="chip ${isCur ? "chip-ok" : "chip-muted"}">${escapeHtml(t.name)} ${t.rate_pct}%${reqLbl}</span>`;
+                    }).join("")}
+                </div>
+            ` : ""}
             ${ref.needed_for_next ? `
                 <div class="notice-box">
                     <span>До уровня <b>${escapeHtml(ref.next_tier_name)}</b> (${ref.next_rate_pct}%): ещё ${_formatFriendsCount(ref.needed_for_next)}</span>
@@ -1770,19 +1833,26 @@ function _renderMoreTab(body, d, root) {
             ${invitedUsers.length ? `
                 <details id="moreRefInvitedDetails" class="guide-details" style="margin-top:4px;">
                     <summary class="guide-summary">
-                        <span>Приглашённые пользователи (${invitedUsers.length})</span>
+                        <span>Приглашённые пользователи (${ref.invited_count ?? invitedUsers.length})</span>
                         <span class="disclosure-pill"><span>Показать</span>${_ICONS.chevronDown}</span>
                     </summary>
                     <div class="guide-body" style="gap:8px;">
-                        ${invitedUsers.map((u) => `
-                            <div class="item-row">
-                                <div class="row">
-                                    <span style="font-size:13px; font-weight:500;">${escapeHtml(u.label)}</span>
-                                    <span class="chip ${u.is_active ? "chip-ok" : "chip-muted"}">${u.is_active ? "Активен" : "Ожидает"}</span>
+                        ${invitedUsers.map((u) => {
+                            const earned = Number(u.earned_rub || 0);
+                            const paid = Number(u.paid_rub || 0);
+                            const statusSub = u.is_active
+                                ? (earned > 0 ? `+${earned} ₽ бонусов` : "Активен")
+                                : (paid > 0 ? `Оплачено ${paid} из ${minActive} ₽` : "Ожидает оплаты");
+                            return `
+                                <div class="item-row">
+                                    <div class="row">
+                                        <span style="font-size:13px; font-weight:500;">${escapeHtml(u.label)}</span>
+                                        <span class="chip ${u.is_active ? "chip-ok" : "chip-muted"}">${u.is_active ? (earned > 0 ? `+${earned} ₽` : "Активен") : "Ожидает"}</span>
+                                    </div>
+                                    <div class="muted" style="font-size:12px;">${_safeFormatDate(u.created_at) || "—"} · ${escapeHtml(statusSub)}</div>
                                 </div>
-                                <div class="muted" style="font-size:12px;">${_safeFormatDate(u.created_at) || "—"}</div>
-                            </div>
-                        `).join("")}
+                            `;
+                        }).join("")}
                     </div>
                 </details>
             ` : ""}
@@ -1858,9 +1928,46 @@ function _renderMoreTab(body, d, root) {
     if (tosBtn && sup.tos_url) tosBtn.addEventListener("click", () => openExternalLink(sup.tos_url));
     const privBtn = body.querySelector("#privacyLinkBtn");
     if (privBtn && sup.privacy_url) privBtn.addEventListener("click", () => openExternalLink(sup.privacy_url));
+    bindNyEventBanner(body, _makeNyModalOptions(d, reload, root));
 }
 
-function _renderProfileTab(body, d, reload, onBack) {
+function _resolveNextAutoRenew(d) {
+    const candidates = [];
+    const nowMs = _serverNowMs();
+    const std = d.standard || {};
+    const { isStdGrace } = _getStdGraceInfo(d, std);
+    if (std.active && !isStdGrace && std.auto_renew_enabled && std.expires_at && !_isPermanentIso(std.expires_at)) {
+        const ms = Date.parse(std.expires_at);
+        const amt = Number(std.autorenew_price_rub || 0);
+        if (Number.isFinite(ms) && ms > nowMs && amt > 0) {
+            candidates.push({ ms, date: _safeFormatDate(std.expires_at), amountRub: amt });
+        }
+    }
+    const wi = d.wi || {};
+    if (_wiHasActivePeriod(wi) && wi.auto_renew_enabled && wi.expires_at) {
+        const ms = Date.parse(wi.expires_at);
+        const amt = Number(wi.autorenew_price_rub || 0);
+        if (Number.isFinite(ms) && ms > nowMs && amt > 0) {
+            candidates.push({ ms, date: _safeFormatDate(wi.expires_at), amountRub: amt });
+        }
+    }
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => a.ms - b.ms);
+    return candidates[0];
+}
+
+function _historyMatchesFilter(op, filterId) {
+    if (!filterId || filterId === "all") return true;
+    const amt = Number(op.amount_rub ?? op.amount ?? 0);
+    const type = String(op.type || "");
+    const bucket = String(op.bucket || "");
+    if (filterId === "bonus") return bucket === "bonus" && amt > 0;
+    if (filterId === "topup") return (type === "payment_credit" || amt > 0) && bucket !== "bonus";
+    if (filterId === "debit") return amt < 0 || type === "purchase_debit" || type === "refund_debit";
+    return true;
+}
+
+function _renderProfileTab(body, d, reload, onBack, root) {
     const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
     const balTotal = Math.max(0, Number(bal.total || 0));
     const balDebt = Math.max(0, Number(bal.debt || 0));
@@ -1870,7 +1977,95 @@ function _renderProfileTab(body, d, reload, onBack) {
     const minTopup = (d.pricing && d.pricing.min_topup_rub) || 20;
     const items = d.history || [];
     const meta = _getProfileMeta();
-    const subBadge = [meta.username, meta.userId ? `ID ${meta.userId}` : ""].filter(Boolean).join(" · ");
+    const profileInfo = d.user_profile || {};
+    const ref = d.referrals || {};
+    const nyEv = d.ny_event || null;
+
+    const joinedSince = formatGenitiveMonthYear(profileInfo.created_at);
+    const totalTrafficBytes = Math.max(0, Number(profileInfo.total_traffic_bytes || 0));
+    const totalTrafficStr = formatTrafficGb(totalTrafficBytes);
+    const monthTrafficBytes = Math.max(0, Number(profileInfo.monthly_traffic_bytes || 0));
+    const monthTrafficSub = monthTrafficBytes > 0
+        ? `${formatTrafficGb(monthTrafficBytes)} за этот месяц`
+        : (totalTrafficBytes > 0 ? "0 ГБ за этот месяц" : "Появится после подключения");
+
+    const nextRenew = _resolveNextAutoRenew(d);
+    let renewVal = "Не активно";
+    let renewSub = "Включается в разделе Тарифы";
+    let renewSubCls = "";
+    if (nextRenew) {
+        renewVal = `${nextRenew.amountRub}&nbsp;₽`;
+        const diff = balDebt + nextRenew.amountRub - balTotal;
+        if (diff <= 0) {
+            renewSub = `${nextRenew.date}, баланса хватает`;
+            renewSubCls = "is-ok";
+        } else {
+            renewSub = `${nextRenew.date}, не хватает ${diff}&nbsp;₽`;
+            renewSubCls = "is-warn";
+        }
+    }
+
+    const isNyEventActive = Boolean(nyEv && nyEv.enabled);
+    const hasPostEventGiftLink = Boolean(nyEv && !nyEv.enabled && nyEv.gift_link && !nyEv.gift_claimed);
+    const showNyProfileCard = Boolean(
+        (isNyEventActive && nyEv.qualified && (nyEv.box_opened || nyEv.gift_link))
+        || hasPostEventGiftLink
+    );
+    const nyEndLabel = escapeHtml((nyEv && nyEv.end_label) || "До 1 января");
+    const nyOpenLabel = nyEv && nyEv.has_year_recap
+        ? `Итоги ${Number(nyEv.event_year || 2026)}`
+        : `Подарок ${Number((nyEv && nyEv.event_year) || 2026)}`;
+    const nyProfileCardHtml = showNyProfileCard ? (
+        hasPostEventGiftLink ? `
+            <section class="profile-event-card">
+                <div class="row">
+                    <span style="font-weight:600;">Гостевой пропуск для друга</span>
+                    <span class="chip chip-ok">Активен</span>
+                </div>
+                <p class="meta-text">Пропуск на ${Number(nyEv.friend_pass_days || 7)} дней для нового участника${nyEv.gift_expires_at ? ` · до ${escapeHtml(_safeFormatDate(nyEv.gift_expires_at))}` : ""}</p>
+                <button type="button" id="profileCopyGiftBtn" class="btn btn-secondary btn-sm" style="width:100%;">${_ICONS.copy} Скопировать ссылку другу</button>
+            </section>
+        ` : `
+            <section class="profile-event-card">
+                <div class="row">
+                    <span style="font-weight:600;">Новогодний подарок ${Number(nyEv.event_year || 2026)}</span>
+                    ${nyEv.box_opened && nyEv.box_prize
+                        ? `<span class="chip chip-ok">+${Number(nyEv.box_prize.rub)}&nbsp;₽</span>`
+                        : `<span class="chip ny-chip-ruby">${nyEndLabel}</span>`}
+                </div>
+                ${nyEv.gift_claimed ? `
+                    <p class="meta-text">Гостевой пропуск на ${Number(nyEv.friend_pass_days || 7)} дней активирован другом</p>
+                    <button type="button" id="profileOpenWrappedBtn" class="btn btn-secondary btn-sm" style="width:100%;">${nyOpenLabel}</button>
+                ` : nyEv.gift_link ? `
+                    <p class="meta-text">Гостевой пропуск для друга на ${Number(nyEv.friend_pass_days || 7)} дней готов к отправке</p>
+                    <div class="connect-pair">
+                        <button type="button" id="profileCopyGiftBtn" class="btn btn-secondary btn-sm">${_ICONS.copy} Ссылка другу</button>
+                        <button type="button" id="profileOpenWrappedBtn" class="btn btn-ghost btn-sm">${nyOpenLabel}</button>
+                    </div>
+                ` : `
+                    <p class="meta-text">Доступен 1 бесплатный пропуск на ${Number(nyEv.friend_pass_days || 7)} дней для друга</p>
+                    <div class="connect-pair">
+                        <button type="button" id="profileCreateGiftBtn" class="btn btn-secondary btn-sm">Создать пропуск</button>
+                        <button type="button" id="profileOpenWrappedBtn" class="btn btn-ghost btn-sm">${nyOpenLabel}</button>
+                    </div>
+                `}
+            </section>
+        `
+    ) : "";
+
+    const filterDefs = [
+        { id: "all", label: "Все" },
+        { id: "topup", label: "Пополнения" },
+        { id: "debit", label: "Списания" },
+        { id: "bonus", label: "Бонусы" },
+    ];
+    const filterRowHtml = items.length ? `
+        <div id="historyFilterRow" class="history-filter-row" role="group" aria-label="Фильтр операций">
+            ${filterDefs.map((f) => `
+                <button type="button" class="history-filter-chip ${_state.historyFilter === f.id ? "active" : ""}" data-hfilter="${f.id}">${f.label}</button>
+            `).join("")}
+        </div>
+    ` : "";
 
     body.innerHTML = `
         <div class="detail-header-nav">
@@ -1879,11 +2074,18 @@ function _renderProfileTab(body, d, reload, onBack) {
         </div>
 
         <section class="hero-title-group">
-            <div style="display:flex; align-items:center; gap:12px;">
+            <div class="profile-hero-row">
                 <span id="profileLargeAvatar" class="avatar-circle avatar-lg">${_renderAvatarInner(meta)}</span>
-                <div>
+                <div class="profile-name-col">
                     <h1 class="admin-page-title">${escapeHtml(meta.displayName)}</h1>
-                    ${subBadge ? `<span class="mono-badge">${escapeHtml(subBadge)}</span>` : ""}
+                    ${(meta.username || meta.userId) ? `
+                        <button type="button" id="profileCopyIdBtn" class="mono-badge-btn" aria-label="${meta.userId ? `Скопировать ID ${escapeHtml(meta.userId)}` : "Профиль"}">
+                            ${meta.username ? `<span>${escapeHtml(meta.username)}</span>` : ""}
+                            ${meta.userId ? `<span>ID&nbsp;${escapeHtml(meta.userId)}</span>` : ""}
+                            ${meta.userId ? _ICONS.copy : ""}
+                        </button>
+                    ` : ""}
+                    ${joinedSince ? `<span class="profile-since">В Just1k с ${escapeHtml(joinedSince)}</span>` : ""}
                 </div>
             </div>
         </section>
@@ -1915,16 +2117,39 @@ function _renderProfileTab(body, d, reload, onBack) {
             <div>
                 <div class="muted" style="font-size:12px;">Баланс аккаунта</div>
                 <div class="balance-value" style="white-space:nowrap;">${balTotal}&nbsp;₽</div>
-                <div class="balance-sub">Основной: <span style="white-space:nowrap;">${bal.real}&nbsp;₽</span> · Бонусы: <span style="white-space:nowrap;">${bal.bonus}&nbsp;₽</span></div>
+                <div class="balance-sub">Основной: <span style="white-space:nowrap;">${bal.real}&nbsp;₽</span>, бонусы: <span style="white-space:nowrap;">${bal.bonus}&nbsp;₽</span></div>
                 ${balDebt > 0 ? `<div class="balance-sub" style="color:var(--accent-red); margin-top:2px;">Задолженность: <span style="white-space:nowrap;">${balDebt}&nbsp;₽</span></div>` : ""}
             </div>
             <button id="profileTopupBtn" type="button" class="btn btn-primary btn-sm" ${topupDisabled ? "disabled" : ""}>${_ICONS.plus} Пополнить</button>
         </section>
 
+        ${ref.welcome_discount_eligible ? `
+            <div class="profile-welcome-strip">
+                <span>Скидка ${Number(ref.welcome_discount_pct ?? 25)}% на первый заказ активна</span>
+                <button type="button" id="profileJumpTariffsBtn" class="btn btn-ghost btn-ghost-inline">Тарифы</button>
+            </div>
+        ` : ""}
+
+        <section class="profile-summary-grid" aria-label="Сводка аккаунта">
+            <div class="profile-summary-card">
+                <span class="profile-summary-label">Трафик всего</span>
+                <span class="profile-summary-val">${escapeHtml(totalTrafficStr)}</span>
+                <span class="profile-summary-sub">${escapeHtml(monthTrafficSub)}</span>
+            </div>
+            <div class="profile-summary-card">
+                <span class="profile-summary-label">Автопродление</span>
+                <span class="profile-summary-val">${renewVal}</span>
+                <span class="profile-summary-sub ${renewSubCls}">${renewSub}</span>
+            </div>
+        </section>
+
+        ${nyProfileCardHtml}
+
         <section class="section-block">
             <div class="section-head">
                 <h2 class="section-title">История операций</h2>
             </div>
+            ${filterRowHtml}
             <div id="historyList"></div>
         </section>
     `;
@@ -1934,6 +2159,42 @@ function _renderProfileTab(body, d, reload, onBack) {
     body.querySelector("#profileBackBtn")?.addEventListener("click", () => {
         if (typeof onBack === "function") onBack();
     });
+    body.querySelector("#profileCopyIdBtn")?.addEventListener("click", () => {
+        if (meta.userId) copyText(String(meta.userId), `ID ${meta.userId} скопирован`);
+    });
+    body.querySelector("#profileJumpTariffsBtn")?.addEventListener("click", () => {
+        _state.tab = "tariffs";
+        _render(document.getElementById("appRoot") || root, { preserveScroll: false, remount: true });
+        window.scrollTo(0, 0);
+    });
+    body.querySelector("#profileCopyGiftBtn")?.addEventListener("click", () => {
+        if (nyEv && nyEv.gift_link) copyText(nyEv.gift_link, "Подарочная ссылка скопирована");
+    });
+    body.querySelector("#profileOpenWrappedBtn")?.addEventListener("click", () => {
+        openNyEventModal(_makeNyModalOptions(d, reload, root));
+    });
+    const profileCreateGiftBtn = body.querySelector("#profileCreateGiftBtn");
+    if (profileCreateGiftBtn) {
+        profileCreateGiftBtn.addEventListener("click", async () => {
+            profileCreateGiftBtn.disabled = true;
+            try {
+                const res = await api.createNyFriendPass();
+                const targetEv = (_state.data && _state.data.ny_event) || nyEv;
+                if (targetEv) {
+                    targetEv.gift_token = res.gift_token;
+                    targetEv.gift_link = res.gift_link;
+                    targetEv.gift_claimed = Boolean(res.gift_claimed);
+                }
+                showToast("Пропуск для друга готов");
+                if (_state.tab === "profile" && body.isConnected) {
+                    _renderProfileTab(body, _state.data || d, reload, onBack, root);
+                }
+            } catch (err) {
+                if (profileCreateGiftBtn.isConnected) profileCreateGiftBtn.disabled = false;
+                showToast(err.message || "Не удалось создать приглашение", "error");
+            }
+        });
+    }
 
     const openProfileTopup = (initialAmount = null) => {
         if (d.financial_hold) {
@@ -1967,40 +2228,51 @@ function _renderProfileTab(body, d, reload, onBack) {
 
     const renderHistory = () => {
         list.innerHTML = "";
+        const filtered = items.filter((op) => _historyMatchesFilter(op, _state.historyFilter));
+        if (!filtered.length) {
+            list.innerHTML = `<div class="card card-center" style="padding:20px 16px;"><span class="muted">В этой категории операций пока нет</span></div>`;
+            return;
+        }
+
         const group = document.createElement("div");
         group.className = "list-group";
 
         const visibleLimit = _state.historyLimit || 5;
-        const visibleItems = items.slice(0, visibleLimit);
+        const visibleItems = filtered.slice(0, visibleLimit);
         visibleItems.forEach((op) => {
             const row = document.createElement("div");
             row.className = "device-item";
             const amt = Number(op.amount_rub ?? op.amount ?? 0);
             const sign = amt > 0 ? "+" : "";
             const cls = amt > 0 ? "amount-pos" : amt < 0 ? "amount-err" : "amount-neg";
+            const isBonus = String(op.bucket || "") === "bonus";
+            const bucketLabel = isBonus ? "Бонусы" : "Основной";
             row.innerHTML = `
-                <div class="row">
-                    <span style="font-weight:500;">${escapeHtml(op.description)}</span>
-                    <span class="${cls}">${sign}${amt} ₽</span>
+                <div class="history-row-head">
+                    <span class="history-desc">${escapeHtml(op.description)}</span>
+                    <span class="${cls} history-amount">${sign}${amt}&nbsp;₽</span>
                 </div>
-                <div class="device-meta">${_safeFormatDate(op.created_at) || "—"}</div>
+                <div class="history-meta-row">
+                    <span class="device-meta">${_safeFormatDate(op.created_at) || "—"}</span>
+                    <span class="history-bucket-tag ${isBonus ? "is-bonus" : ""}">${bucketLabel}</span>
+                </div>
             `;
             group.appendChild(row);
         });
         list.appendChild(group);
 
-        if (items.length > visibleLimit) {
+        if (filtered.length > visibleLimit) {
             const showMoreBtn = document.createElement("button");
             showMoreBtn.type = "button";
             showMoreBtn.className = "btn btn-secondary btn-sm";
             showMoreBtn.style.cssText = "margin-top:8px; width:100%;";
-            showMoreBtn.textContent = `Показать ещё (осталось ${items.length - visibleLimit})`;
+            showMoreBtn.textContent = `Показать ещё (осталось ${filtered.length - visibleLimit})`;
             showMoreBtn.addEventListener("click", () => {
                 _state.historyLimit = visibleLimit + 10;
                 renderHistory();
             });
             list.appendChild(showMoreBtn);
-        } else if (items.length > 5 && visibleLimit > 5) {
+        } else if (filtered.length > 5 && visibleLimit > 5) {
             const collapseBtn = document.createElement("button");
             collapseBtn.type = "button";
             collapseBtn.className = "btn btn-sm";
@@ -2013,5 +2285,17 @@ function _renderProfileTab(body, d, reload, onBack) {
             list.appendChild(collapseBtn);
         }
     };
+
+    body.querySelectorAll("[data-hfilter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            _state.historyFilter = btn.dataset.hfilter || "all";
+            _state.historyLimit = 5;
+            body.querySelectorAll("[data-hfilter]").forEach((el) => {
+                el.classList.toggle("active", el.dataset.hfilter === _state.historyFilter);
+            });
+            renderHistory();
+        });
+    });
+
     renderHistory();
 }

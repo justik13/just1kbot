@@ -15,7 +15,10 @@ from aiogram.types import CallbackQuery, Message
 from cachetools import TTLCache
 
 from bot import texts
-from bot.keyboards.notifications import get_referral_onboarding_keyboard
+from bot.keyboards.notifications import (
+    get_action_notification_keyboard,
+    get_referral_onboarding_keyboard,
+)
 from bot.keyboards.start import build_start_inline_keyboard
 from config.constants import DEFAULT_FALLBACK_BOT_USERNAME, REFERRAL_WELCOME_DISCOUNT_PERCENT
 from config.enums import WhiteInternetStatus
@@ -31,6 +34,11 @@ from database.repositories.vless_subscription_repo import (
     get_subscription_by_user_id as get_vless_subscription_by_user_id,
 )
 from database.repositories.white_internet_repo import get_subscription_by_user_id
+from services.ny_event_service import (
+    FriendGiftClaimResult,
+    claim_friend_gift_pass,
+    parse_ny_gift_token,
+)
 from services.referral_bonus import get_referral_tier
 from services.subscription import SubscriptionService
 from utils.admin import is_admin
@@ -212,11 +220,13 @@ async def cmd_start(message: Message) -> None:
         if len(parts) > 1:
             command_args = parts[1]
     ref_id = parse_referral_id(command_args)
+    gift_token = parse_ny_gift_token(command_args)
 
     has_discount = False
     mtproto_url = None
     profile_ctx: dict | None = None
     referrer_rate_pct: int | None = None
+    gift_result: FriendGiftClaimResult | None = None
     try:
         async with session_scope() as session:
             db_user = await SubscriptionService.process_onboarding(
@@ -227,6 +237,8 @@ async def cmd_start(message: Message) -> None:
                 ref_id=ref_id,
             )
             if db_user is not None:
+                if gift_token:
+                    gift_result = await claim_friend_gift_pass(session, gift_token, db_user)
                 has_discount = await is_eligible_for_referral_first_discount(session, db_user.id)
                 raw_proxy = await get_system_setting(session, "mtproto_proxy_url", "")
                 if raw_proxy and str(raw_proxy).strip():
@@ -244,7 +256,60 @@ async def cmd_start(message: Message) -> None:
         await safe_send_message(message.bot, message.chat.id, texts.START_TECHNICAL_ERROR)
         return
 
-    if getattr(db_user, "is_newly_referred", False) and db_user.referred_by:
+    sender_notified_by_gift = bool(
+        gift_result is not None
+        and gift_result.status == "claimed"
+        and gift_result.referrer_attached
+    )
+    if (
+        gift_result is not None
+        and gift_result.status == "claimed"
+        and gift_result.sender_telegram_id
+    ):
+        bot_inst = message.bot
+        sender_tg_id = gift_result.sender_telegram_id
+        friend_label = (
+            f"@{safe(db_user.username)}"
+            if db_user.username
+            else safe(db_user.first_name or f"ID {db_user.telegram_id}")
+        )
+        ref_extra = (
+            f"\nС его оплат вам придёт {referrer_rate_pct or 15}% бонусами."
+            if gift_result.referrer_attached
+            else ""
+        )
+        gift_push_text = (
+            "<b>Новогодний пропуск активирован</b>\n"
+            f"Ваш друг ({friend_label}) активировал подарочный доступ на <b>{gift_result.days} дней</b>.{ref_extra}"
+        )
+
+        async def _send_gift_claimed_push() -> None:
+            try:
+                await safe_send_message(
+                    bot_inst,
+                    sender_tg_id,
+                    gift_push_text,
+                    reply_markup=get_action_notification_keyboard(
+                        texts.BTN_OPEN_CABINET, tab="profile"
+                    ),
+                    message_effect_id=EFFECT_LIKE,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to send NY gift claimed push to %s: %s",
+                    sender_tg_id,
+                    exc,
+                )
+
+        gift_task = asyncio.create_task(_send_gift_claimed_push())
+        _background_tasks.add(gift_task)
+        gift_task.add_done_callback(_background_tasks.discard)
+
+    if (
+        not sender_notified_by_gift
+        and getattr(db_user, "is_newly_referred", False)
+        and db_user.referred_by
+    ):
         bot_inst = message.bot
         ref_tg_id = db_user.referred_by
         referred_label = (
@@ -313,6 +378,31 @@ async def cmd_start(message: Message) -> None:
         discount_line=discount_line,
         **profile_ctx,
     )
+    if gift_result is not None:
+        if gift_result.status == "claimed":
+            gift_banner = (
+                "<b>Новогодний подарок активирован</b>\n"
+                f"Вам подарили <b>{gift_result.days} дней</b> тарифа «Стандарт» "
+                f"на <b>{gift_result.device_limit} устройства</b>. "
+                "Ссылка подключения уже готова в кабинете.\n\n"
+            )
+            msg_text = gift_banner + msg_text
+        elif gift_result.status == "already_claimed_by_self":
+            msg_text = (
+                "<i>Вы уже активировали этот новогодний пропуск — доступ готов в кабинете.</i>\n\n"
+                + msg_text
+            )
+        elif gift_result.status == "already_claimed":
+            msg_text = "<i>Этот пропуск уже активировали.</i>\n\n" + msg_text
+        elif gift_result.status == "self_claim":
+            msg_text = "<i>Это ваша подарочная ссылка. Отправьте её другу.</i>\n\n" + msg_text
+        elif gift_result.status == "not_eligible":
+            msg_text = (
+                "<i>Гостевой пропуск доступен только новым участникам.</i>\n\n"
+                + msg_text
+            )
+        elif gift_result.status == "event_disabled":
+            msg_text = "<i>Срок действия этого новогоднего пропуска истёк.</i>\n\n" + msg_text
 
     sent = await safe_send_message(
         message.bot,

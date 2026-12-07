@@ -188,6 +188,12 @@ export const api = {
             method: "POST",
             body: JSON.stringify({ enabled }),
         }),
+    setNyEventSettings: (payload) =>
+        requestJson("/api/app/admin/settings/ny-event", {
+            method: "POST",
+            body: JSON.stringify(typeof payload === "boolean" ? { enabled: payload } : payload),
+        }),
+    getNyEventDetails: () => requestJson("/api/app/admin/ny-event/details"),
 
     // User cabinet
     getUserDashboard: () => requestJson("/api/app/user/dashboard"),
@@ -278,5 +284,17 @@ export const api = {
             body: JSON.stringify(
                 replaceHwid ? { priority, replace_hwid: replaceHwid } : { priority }
             ),
+        }),
+    markNyEventViewed: () =>
+        requestJson("/api/app/user/ny-event/view", {
+            method: "POST",
+        }),
+    openNyGiftBox: () =>
+        requestJson("/api/app/user/ny-event/open-box", {
+            method: "POST",
+        }),
+    createNyFriendPass: () =>
+        requestJson("/api/app/user/ny-event/friend-pass", {
+            method: "POST",
         }),
 };

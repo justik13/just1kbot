@@ -7,12 +7,20 @@
     <script src="/app/assets/js/telegram-web-app.js?v=2.8.0"></script>
     <link rel="stylesheet" href="/app/assets/css/tokens.css?v=2.8.0">
     <link rel="stylesheet" href="/app/assets/css/components.css?v=2.8.0">
+    <link rel="stylesheet" href="/app/assets/css/ny_event.css?v=2.8.0">
 </head>
 <body>
+    <div class="ny-snow-layer" aria-hidden="true">
+        <div class="ny-hoarfrost-rim"></div>
+        <canvas id="nySnowCanvas" class="ny-snow-canvas" aria-hidden="true"></canvas>
+    </div>
     <div class="app-shell">
         <header class="topbar">
             <div class="brand">
                 <span class="brand-title">Just1k</span>
+                <button type="button" id="snowToggleBtn" class="ny-snow-toggle is-on" aria-label="Поставить снег на паузу" aria-pressed="true" title="Снег: вкл/выкл" hidden>
+                    <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/><line x1="19.07" y1="4.93" x2="4.93" y2="19.07"/></svg>
+                </button>
             </div>
             <div class="topbar-right">
                 <div id="modeSwitch" class="mode-switch" role="group" aria-label="Режим интерфейса" hidden>
@@ -36,6 +44,7 @@
     </div>
 
     <div id="modalRoot" class="modal-backdrop" hidden></div>
+    <div id="nyDialogLayer" class="ny-dialog-layer" hidden></div>
     <div id="toastLiveRegion" class="visually-hidden">
         <div id="toastLivePolite" role="status" aria-live="polite" aria-atomic="true"></div>
         <div id="toastLiveAssertive" role="alert" aria-live="assertive" aria-atomic="true"></div>

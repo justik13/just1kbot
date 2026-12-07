@@ -31,6 +31,8 @@ from bot.miniapp.admin_ops_handlers import (
     api_admin_finances_handler,
     api_admin_mass_bonus_handler,
     api_admin_mass_extend_handler,
+    api_admin_ny_event_details_handler,
+    api_admin_ny_event_post_handler,
     api_admin_order_ack_review_handler,
     api_admin_overview_handler,
     api_admin_payments_maintenance_get_handler,
@@ -55,6 +57,9 @@ from bot.miniapp.handlers_user import (
     api_user_device_priority_handler,
     api_user_device_std_priority_handler,
     api_user_devices_reset_handler,
+    api_user_ny_event_friend_pass_handler,
+    api_user_ny_event_open_box_handler,
+    api_user_ny_event_view_handler,
     api_user_order_check_handler,
     api_user_standard_checkout_handler,
     api_user_standard_downgrade_cancel_handler,
@@ -106,7 +111,7 @@ def _compute_miniapp_asset_version() -> str:
         return "2.8.0"
     digest = hashlib.sha256()
     for path in sorted(FRONTEND_DIR.rglob("*")):
-        if path.is_file() and path.suffix.lower() in {".html", ".css", ".js"}:
+        if path.is_file() and path.suffix.lower() in {".html", ".css", ".js", ".jpg", ".jpeg", ".png"}:
             digest.update(path.relative_to(FRONTEND_DIR).as_posix().encode("utf-8"))
             digest.update(b"\0")
             digest.update(path.read_bytes())
@@ -252,6 +257,8 @@ def setup_miniapp_routes(app: web.Application) -> None:
     # Admin broadcasts, mass operations, finances, audit logs
     app.router.add_get("/api/app/admin/settings/payments-maintenance", api_admin_payments_maintenance_get_handler)
     app.router.add_post("/api/app/admin/settings/payments-maintenance", api_admin_payments_maintenance_post_handler)
+    app.router.add_post("/api/app/admin/settings/ny-event", api_admin_ny_event_post_handler)
+    app.router.add_get("/api/app/admin/ny-event/details", api_admin_ny_event_details_handler)
     app.router.add_get("/api/app/admin/broadcasts", api_admin_broadcasts_list_handler)
     app.router.add_post("/api/app/admin/broadcasts/preview", api_admin_broadcast_preview_handler)
     app.router.add_post("/api/app/admin/broadcasts", api_admin_broadcast_start_handler)
@@ -281,5 +288,8 @@ def setup_miniapp_routes(app: web.Application) -> None:
     app.router.add_post("/api/app/user/devices/reset", api_user_devices_reset_handler)
     app.router.add_post("/api/app/user/devices/{hwid}/priority", api_user_device_priority_handler)
     app.router.add_post("/api/app/user/devices/{hwid}/std-priority", api_user_device_std_priority_handler)
+    app.router.add_post("/api/app/user/ny-event/view", api_user_ny_event_view_handler)
+    app.router.add_post("/api/app/user/ny-event/open-box", api_user_ny_event_open_box_handler)
+    app.router.add_post("/api/app/user/ny-event/friend-pass", api_user_ny_event_friend_pass_handler)
 
     logger.info("Registered modular Mini App routes: /app, /app/assets/*, /api/app/*")

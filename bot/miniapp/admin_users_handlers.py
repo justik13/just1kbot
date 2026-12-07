@@ -27,7 +27,7 @@ from bot.miniapp.schemas import (
     AdminDirectMessagePayload,
     AdminUserOptionalNotifyPayload,
 )
-from config.constants import VPN_ACCESS_GRACE_HOURS
+from config.constants import REFERRAL_ACTIVE_MIN_TOPUP_RUB, VPN_ACCESS_GRACE_HOURS
 from config.enums import (
     AdminAuditAction,
     WhiteInternetProvisioningStatus,
@@ -56,9 +56,10 @@ from database.repositories.account_ledger_repo import (
     get_account_history,
 )
 from database.repositories.white_internet_repo import get_subscription_by_user_id
-from services import admin_tools_service
+from services import admin_tools_service, ny_event_service
 from services.audit_service import AuditService
 from services.order_service import acquire_user_account_lock
+from services.referral_bonus import get_referral_tier
 from services.subscription import SubscriptionService
 from services.vless_subscription_service import VlessSubscriptionService
 from utils.datetime_helpers import now_utc
@@ -285,6 +286,48 @@ async def api_admin_user_details_handler(request: web.Request) -> web.Response:
                     "first_name": ref_user.first_name,
                 }
 
+        invited_rows, invited_total, _ = await users_repo.get_user_referrals_paginated(
+            session, user.telegram_id, page=1, per_page=30
+        )
+        active_ref_count = await users_repo.get_user_active_referrals_count(
+            session, user.telegram_id
+        )
+        ref_tier = get_referral_tier(active_ref_count)
+        ref_total_earned, ref_earned_by_uid = await users_repo.get_referral_bonus_totals_for_user(
+            session, user.id
+        )
+        invited_paid_map = await users_repo.get_real_paid_totals_batch(
+            session, [int(r.id) for r in invited_rows]
+        )
+        min_active_rub = int(REFERRAL_ACTIVE_MIN_TOPUP_RUB)
+        welcome_discount_eligible = await users_repo.is_eligible_for_referral_first_discount(
+            session, user.id
+        )
+        referral_stats = {
+            "invited_count": invited_total,
+            "active_count": active_ref_count,
+            "tier_name": ref_tier.name,
+            "rate_pct": int(ref_tier.rate * 100),
+            "total_earned_rub": ref_total_earned,
+            "welcome_discount_eligible": bool(welcome_discount_eligible),
+            "invited_users": [
+                {
+                    "id": int(r.id),
+                    "telegram_id": int(r.telegram_id),
+                    "username": r.username,
+                    "first_name": r.first_name,
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
+                    "paid_rub": invited_paid_map.get(int(r.id), 0),
+                    "is_active": invited_paid_map.get(int(r.id), 0) >= min_active_rub,
+                    "earned_rub": ref_earned_by_uid.get(int(r.id), 0),
+                }
+                for r in invited_rows
+            ],
+        }
+        ny_event_claim = await ny_event_service.get_user_ny_event_admin_summary(
+            session, user.id
+        )
+
         now = now_utc()
         churn_events_24h = int(
             (
@@ -404,6 +447,8 @@ async def api_admin_user_details_handler(request: web.Request) -> web.Response:
                     else None
                 ),
                 "inviter": inviter,
+                "referral_stats": referral_stats,
+                "ny_event_claim": ny_event_claim,
                 "devices": [
                     {
                         "hwid": d.get("hwid"),
