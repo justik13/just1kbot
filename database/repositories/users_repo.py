@@ -202,7 +202,7 @@ async def get_referral_bonus_totals_for_user(
                 AccountLedgerEntry.amount > 0,
                 ref_source_cond,
             )
-            .group_by(AccountLedgerEntry.metadata_["referred_user_id"].astext)
+            .group_by(text("1"))
         )
     ).all()
     total = 0
