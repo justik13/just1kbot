@@ -432,6 +432,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
             bot_username=_resolve_bot_username(request),
             debt_rub=bal.debt,
             devices_count=len(devices),
+            active_friends=referrals.get("active_count"),
             now=now,
         )
 

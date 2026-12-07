@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -10,6 +11,7 @@ import re
 import secrets
 from typing import Any
 
+from cachetools import TTLCache
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +25,7 @@ from config.constants import (
     NY_EVENT_KEY,
     NY_EVENT_LAUNCH_COUNT_KEY,
     NY_EVENT_LAUNCH_NOTIFIED_KEY,
+    NY_EVENT_MSK_TZ,
     NY_EVENT_PRIZE_TABLE,
     NY_EVENT_SCHEDULE_LABEL,
     NY_EVENT_SETTING_KEY,
@@ -63,11 +66,19 @@ logger = logging.getLogger(__name__)
 _NY_EVENT_LAUNCH_LOCK_KEY = 20261210
 
 _GIFT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,24}$")
+_CLUB_STATS_CACHE: TTLCache[str, tuple[float, float, float, int]] = TTLCache(
+    maxsize=4, ttl=300
+)
+
+
+def _format_msk_date(dt: datetime) -> str:
+    localized = dt.astimezone(NY_EVENT_MSK_TZ) if dt.tzinfo is not None else dt
+    return localized.strftime("%d.%m.%Y")
 
 
 @dataclass(frozen=True)
 class FriendGiftClaimResult:
-    status: str  # "claimed" | "event_disabled" | "not_found" | "already_claimed" | "self_claim" | "not_eligible"
+    status: str  # "claimed" | "event_disabled" | "not_found" | "already_claimed" | "already_claimed_by_self" | "self_claim" | "not_eligible"
     days: int = NY_EVENT_FRIEND_PASS_DAYS
     device_limit: int = NY_EVENT_FRIEND_PASS_DEVICES
     referrer_attached: bool = False
@@ -255,10 +266,13 @@ async def get_user_ny_event_state(
     bot_username: str,
     debt_rub: Decimal,
     devices_count: int,
+    active_friends: int | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Build complete NY2026 event state for the user dashboard."""
     ref_now = now or now_utc()
+    if user.is_deleted or user.financial_hold:
+        return {"enabled": False}
     enabled = await is_ny_event_enabled(session, now=ref_now)
     if not enabled:
         return {"enabled": False}
@@ -300,7 +314,7 @@ async def get_user_ny_event_state(
 
     created_at = user.created_at or ref_now
     days_with_us = max(1, (ref_now - created_at).days)
-    joined_date = created_at.strftime("%d.%m.%Y")
+    joined_date = _format_msk_date(created_at)
 
     member_number = int(
         await session.scalar(
@@ -326,6 +340,7 @@ async def get_user_ny_event_state(
     order_row = (
         await session.execute(
             select(
+                func.count(Order.id).filter(Order.service_type != "topup"),
                 func.count(Order.id),
                 func.coalesce(func.sum(func.coalesce(Order.duration_days, 0)), 0),
                 func.min(func.coalesce(Order.paid_at, Order.created_at)),
@@ -335,12 +350,18 @@ async def get_user_ny_event_state(
             )
         )
     ).one()
-    paid_orders = int(order_row[0] or 0)
-    paid_days = int(order_row[1] or 0)
-    first_paid_dt = order_row[2]
-    first_paid_date = first_paid_dt.strftime("%d.%m.%Y") if first_paid_dt else joined_date
+    tariff_orders = int(order_row[0] or 0)
+    all_paid_orders = int(order_row[1] or 0)
+    paid_orders = tariff_orders if tariff_orders > 0 else all_paid_orders
+    paid_days = int(order_row[2] or 0)
+    first_paid_dt = order_row[3]
+    first_paid_date = _format_msk_date(first_paid_dt) if first_paid_dt else joined_date
 
-    active_friends = await get_user_active_referrals_count(session, user.telegram_id)
+    resolved_active_friends = (
+        int(active_friends)
+        if active_friends is not None
+        else await get_user_active_referrals_count(session, user.telegram_id)
+    )
     bonus_earned_rub = int(
         await session.scalar(
             select(func.coalesce(func.sum(AccountLedgerEntry.amount), 0)).where(
@@ -357,23 +378,33 @@ async def get_user_ny_event_state(
     club_wi_gb = 0.0
     club_devices_count = 0
     if traffic_gb <= 0 and devices_count == 0:
-        club_row = (
-            await session.execute(
-                select(
-                    func.coalesce(func.sum(func.coalesce(User.total_traffic_bytes, 0)), 0),
-                    func.coalesce(func.sum(func.coalesce(User.total_wi_traffic_bytes, 0)), 0),
-                ).where(User.is_deleted.is_(False))
+        cached_club = _CLUB_STATS_CACHE.get(NY_EVENT_KEY)
+        if cached_club is not None:
+            club_traffic_gb, club_std_gb, club_wi_gb, club_devices_count = cached_club
+        else:
+            club_row = (
+                await session.execute(
+                    select(
+                        func.coalesce(func.sum(func.coalesce(User.total_traffic_bytes, 0)), 0),
+                        func.coalesce(func.sum(func.coalesce(User.total_wi_traffic_bytes, 0)), 0),
+                    ).where(User.is_deleted.is_(False))
+                )
+            ).one()
+            club_std_bytes = max(0, int(club_row[0] or 0))
+            club_wi_bytes = max(0, int(club_row[1] or 0))
+            club_total_bytes = club_std_bytes + club_wi_bytes
+            club_std_gb = round(club_std_bytes / (1024 ** 3), 1)
+            club_wi_gb = round(club_wi_bytes / (1024 ** 3), 1)
+            club_traffic_gb = round(club_total_bytes / (1024 ** 3), 1)
+            club_devices_count = int(
+                await session.scalar(select(func.count(UserDevice.id))) or 0
             )
-        ).one()
-        club_std_bytes = max(0, int(club_row[0] or 0))
-        club_wi_bytes = max(0, int(club_row[1] or 0))
-        club_total_bytes = club_std_bytes + club_wi_bytes
-        club_std_gb = round(club_std_bytes / (1024 ** 3), 1)
-        club_wi_gb = round(club_wi_bytes / (1024 ** 3), 1)
-        club_traffic_gb = round(club_total_bytes / (1024 ** 3), 1)
-        club_devices_count = int(
-            await session.scalar(select(func.count(UserDevice.id))) or 0
-        )
+            _CLUB_STATS_CACHE[NY_EVENT_KEY] = (
+                club_traffic_gb,
+                club_std_gb,
+                club_wi_gb,
+                club_devices_count,
+            )
 
     payload["stats"] = {
         "days_with_us": days_with_us,
@@ -387,9 +418,9 @@ async def get_user_ny_event_state(
         "std_share_pct": std_share_pct,
         "devices_count": devices_count,
         "paid_orders": paid_orders,
-        "active_friends": active_friends,
+        "active_friends": resolved_active_friends,
         "bonus_earned_rub": bonus_earned_rub,
-        "title": _resolve_user_title(days_with_us, paid_orders, active_friends),
+        "title": _resolve_user_title(days_with_us, paid_orders, resolved_active_friends),
         "club_traffic_gb": club_traffic_gb,
         "club_std_gb": club_std_gb,
         "club_wi_gb": club_wi_gb,
@@ -528,6 +559,8 @@ async def claim_friend_gift_pass(
     if claim.user_id == recipient.id:
         return FriendGiftClaimResult(status="self_claim")
     if claim.gift_claimed_by_user_id is not None:
+        if claim.gift_claimed_by_user_id == recipient.id:
+            return FriendGiftClaimResult(status="already_claimed_by_self")
         return FriendGiftClaimResult(status="already_claimed")
 
     within_ttl = bool(
@@ -581,9 +614,14 @@ async def claim_friend_gift_pass(
     if paid_count > 0 or has_vless_history is not None or has_wi_history is not None:
         return FriendGiftClaimResult(status="not_eligible")
 
-    referrer_attached = False
     sender = await session.get(User, claim.user_id)
-    if sender is not None and locked_recipient.referred_by is None:
+    if sender is None or sender.is_deleted or sender.financial_hold:
+        return FriendGiftClaimResult(status="event_disabled")
+
+    from services.audit_service import AuditService
+
+    referrer_attached = False
+    if locked_recipient.referred_by is None:
         is_valid_ref = await SubscriptionService._validate_referral(
             session, locked_recipient.telegram_id, sender.telegram_id
         )
@@ -591,8 +629,6 @@ async def claim_friend_gift_pass(
             locked_recipient.referred_by = sender.telegram_id
             locked_recipient.is_newly_referred = True
             referrer_attached = True
-            from services.audit_service import AuditService
-
             await AuditService.log_action(
                 session,
                 admin_id=0,
@@ -616,12 +652,25 @@ async def claim_friend_gift_pass(
         new_device_limit=NY_EVENT_FRIEND_PASS_DEVICES,
         reason="ny2026_friend_pass",
     )
+    await AuditService.log_action(
+        session,
+        admin_id=0,
+        action=AdminAuditAction.GRANT,
+        target_type="user",
+        target_id=locked_recipient.id,
+        details={
+            "source": "ny2026_friend_pass",
+            "sender_user_id": claim.user_id,
+            "days": NY_EVENT_FRIEND_PASS_DAYS,
+            "device_limit": NY_EVENT_FRIEND_PASS_DEVICES,
+        },
+    )
     return FriendGiftClaimResult(
         status="claimed",
         days=NY_EVENT_FRIEND_PASS_DAYS,
         device_limit=NY_EVENT_FRIEND_PASS_DEVICES,
         referrer_attached=referrer_attached,
-        sender_telegram_id=sender.telegram_id if sender is not None else None,
+        sender_telegram_id=sender.telegram_id if not sender.is_bot_blocked else None,
     )
 
 
@@ -691,6 +740,17 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
     except (TypeError, ValueError):
         launch_notified_count = 0
 
+    if launch_notified_at:
+        launch_status_label = f"отправлена ({launch_notified_count} чел.)"
+    elif not allowed:
+        launch_status_label = "отключена (ивент выключен)"
+    elif ref_now < NY_EVENT_START_AT:
+        launch_status_label = "ждёт 10 дек"
+    elif enabled:
+        launch_status_label = "готова к отправке"
+    else:
+        launch_status_label = "не отправлялась (ивент завершён)"
+
     return {
         "allowed": allowed,
         "enabled": enabled,
@@ -707,6 +767,7 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
         "gifts_claimed": int(row[4] or 0),
         "launch_notified_at": launch_notified_at,
         "launch_notified_count": launch_notified_count,
+        "launch_status_label": launch_status_label,
     }
 
 
@@ -746,15 +807,19 @@ def _build_launch_push_payload(cohort: str) -> tuple[str, str, str]:
 async def maybe_send_ny_event_launch_notifications(
     bot: Any,
     current_time: datetime,
+    *,
+    shutdown_event: asyncio.Event | None = None,
 ) -> int:
     """Send a one-time launch notification when the NY2026 window opens (Dec 10 — Jan 1 MSK)."""
     if bot is None or not is_within_ny_event_schedule(current_time):
+        return 0
+    if shutdown_event is not None and shutdown_event.is_set():
         return 0
 
     from bot.keyboards.notifications import get_action_notification_keyboard
     from database.connection import session_scope
     from utils.rate_limiter import transactional_send_limiter
-    from utils.telegram_helpers import is_terminal_telegram_error, safe_send_message
+    from utils.telegram import is_terminal_telegram_error, safe_send_message
 
     targets: list[tuple[int, int, str]] = []
     async with session_scope() as session:
@@ -780,19 +845,6 @@ async def maybe_send_ny_event_launch_notifications(
         if already and str(already).strip():
             return 0
 
-        await set_system_setting(
-            session,
-            key=NY_EVENT_LAUNCH_NOTIFIED_KEY,
-            value=current_time.isoformat(),
-            updated_by=0,
-        )
-        await set_system_setting(
-            session,
-            key=NY_EVENT_LAUNCH_COUNT_KEY,
-            value="0",
-            updated_by=0,
-        )
-
         user_rows = (
             await session.execute(
                 select(User.id, User.telegram_id, User.created_at)
@@ -806,6 +858,19 @@ async def maybe_send_ny_event_launch_notifications(
         ).all()
         if not user_rows:
             return 0
+
+        await set_system_setting(
+            session,
+            key=NY_EVENT_LAUNCH_NOTIFIED_KEY,
+            value=current_time.isoformat(),
+            updated_by=0,
+        )
+        await set_system_setting(
+            session,
+            key=NY_EVENT_LAUNCH_COUNT_KEY,
+            value="0",
+            updated_by=0,
+        )
 
         min_paid = Decimal(str(REFERRAL_ACTIVE_MIN_TOPUP_RUB))
         paid_ids_res = await session.execute(
@@ -834,40 +899,56 @@ async def maybe_send_ny_event_launch_notifications(
 
     sent_count = 0
     blocked_user_ids: list[int] = []
-    for uid_int, tg_id, cohort in targets:
-        msg_text, btn_text, tab_name = _build_launch_push_payload(cohort)
-        try:
-            await transactional_send_limiter.acquire()
-            await safe_send_message(
-                bot,
-                tg_id,
-                msg_text,
-                reply_markup=get_action_notification_keyboard(btn_text, tab=tab_name),
-                parse_mode="HTML",
-                raise_forbidden=True,
-            )
-            sent_count += 1
-        except Exception as exc:
-            if is_terminal_telegram_error(exc):
-                blocked_user_ids.append(uid_int)
-            else:
-                logger.warning(
-                    "Failed to send NY2026 launch push to %s: %s", tg_id, exc
-                )
 
-    async with session_scope() as session:
-        if blocked_user_ids:
-            await session.execute(
-                update(User)
-                .where(User.id.in_(blocked_user_ids))
-                .values(is_bot_blocked=True)
+    async def _persist_launch_results() -> None:
+        async with session_scope() as session:
+            if blocked_user_ids:
+                await session.execute(
+                    update(User)
+                    .where(User.id.in_(blocked_user_ids))
+                    .values(is_bot_blocked=True)
+                )
+            await set_system_setting(
+                session,
+                key=NY_EVENT_LAUNCH_COUNT_KEY,
+                value=str(sent_count),
+                updated_by=0,
             )
-        await set_system_setting(
-            session,
-            key=NY_EVENT_LAUNCH_COUNT_KEY,
-            value=str(sent_count),
-            updated_by=0,
-        )
+
+    try:
+        for uid_int, tg_id, cohort in targets:
+            if shutdown_event is not None and shutdown_event.is_set():
+                logger.info(
+                    "NY2026 launch notification interrupted by shutdown after %s/%s",
+                    sent_count,
+                    len(targets),
+                )
+                break
+            msg_text, btn_text, tab_name = _build_launch_push_payload(cohort)
+            try:
+                await transactional_send_limiter.acquire()
+                sent_id = await safe_send_message(
+                    bot,
+                    tg_id,
+                    msg_text,
+                    reply_markup=get_action_notification_keyboard(btn_text, tab=tab_name),
+                    parse_mode="HTML",
+                    raise_forbidden=True,
+                )
+                if sent_id is not None:
+                    sent_count += 1
+            except Exception as exc:
+                if is_terminal_telegram_error(exc):
+                    blocked_user_ids.append(uid_int)
+                else:
+                    logger.warning(
+                        "Failed to send NY2026 launch push to %s: %s", tg_id, exc
+                    )
+    finally:
+        try:
+            await _persist_launch_results()
+        except Exception as persist_exc:
+            logger.warning("Failed to persist NY2026 launch results: %s", persist_exc)
 
     logger.info(
         "NY2026 launch notification complete: sent=%s blocked=%s total=%s",

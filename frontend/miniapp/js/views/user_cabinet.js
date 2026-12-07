@@ -587,7 +587,7 @@ function _makeNyModalOptions(d, reload, root) {
                 _syncTopbarProfile(_state.data);
             }
             if (refreshBalance) {
-                void reload();
+                void reload({ forceFetch: true });
             } else {
                 _render(document.getElementById("appRoot") || root, { preserveScroll: true });
             }
@@ -1160,7 +1160,7 @@ function _renderTariffsTab(body, d, reload, root) {
             </div>
         ` : ""}
 
-        ${showBalanceBelowPlans ? renderNyEventBannerHtml(d.ny_event) : ""}
+        ${(showBalanceBelowPlans || (d.ny_event && d.ny_event.enabled && !d.ny_event.qualified)) ? renderNyEventBannerHtml(d.ny_event) : ""}
         ${showBalanceBelowPlans ? "" : balanceCardHtml}
 
         <section class="plan-card ${std.active && !isStdGrace ? "plan-active" : ""} ${isStdGrace ? "plan-warn" : ""}">
@@ -1912,11 +1912,13 @@ function _renderMoreTab(body, d, reload, root) {
 
 function _resolveNextAutoRenew(d) {
     const candidates = [];
+    const nowMs = _serverNowMs();
     const std = d.standard || {};
-    if (std.active && std.auto_renew_enabled && std.expires_at && !_isPermanentIso(std.expires_at)) {
+    const { isStdGrace } = _getStdGraceInfo(d, std);
+    if (std.active && !isStdGrace && std.auto_renew_enabled && std.expires_at && !_isPermanentIso(std.expires_at)) {
         const ms = Date.parse(std.expires_at);
         const amt = Number(std.autorenew_price_rub || 0);
-        if (Number.isFinite(ms) && amt > 0) {
+        if (Number.isFinite(ms) && ms > nowMs && amt > 0) {
             candidates.push({ ms, date: _safeFormatDate(std.expires_at), amountRub: amt });
         }
     }
@@ -1924,7 +1926,7 @@ function _resolveNextAutoRenew(d) {
     if (_wiHasActivePeriod(wi) && wi.auto_renew_enabled && wi.expires_at) {
         const ms = Date.parse(wi.expires_at);
         const amt = Number(wi.autorenew_price_rub || 0);
-        if (Number.isFinite(ms) && amt > 0) {
+        if (Number.isFinite(ms) && ms > nowMs && amt > 0) {
             candidates.push({ ms, date: _safeFormatDate(wi.expires_at), amountRub: amt });
         }
     }
@@ -1959,11 +1961,12 @@ function _renderProfileTab(body, d, reload, onBack, root) {
     const nyEv = d.ny_event || null;
 
     const joinedSince = formatGenitiveMonthYear(profileInfo.created_at);
-    const totalTrafficStr = formatTrafficGb(profileInfo.total_traffic_bytes);
+    const totalTrafficBytes = Math.max(0, Number(profileInfo.total_traffic_bytes || 0));
+    const totalTrafficStr = formatTrafficGb(totalTrafficBytes);
     const monthTrafficBytes = Math.max(0, Number(profileInfo.monthly_traffic_bytes || 0));
     const monthTrafficSub = monthTrafficBytes > 0
         ? `${formatTrafficGb(monthTrafficBytes)} за этот месяц`
-        : "Появится после подключения";
+        : (totalTrafficBytes > 0 ? "0 ГБ за этот месяц" : "Появится после подключения");
 
     const nextRenew = _resolveNextAutoRenew(d);
     let renewVal = "Не активно";
@@ -2148,9 +2151,11 @@ function _renderProfileTab(body, d, reload, onBack, root) {
                     targetEv.gift_claimed = Boolean(res.gift_claimed);
                 }
                 showToast("Пропуск для друга готов");
-                _renderProfileTab(body, _state.data || d, reload, onBack, root);
+                if (_state.tab === "profile" && body.isConnected) {
+                    _renderProfileTab(body, _state.data || d, reload, onBack, root);
+                }
             } catch (err) {
-                profileCreateGiftBtn.disabled = false;
+                if (profileCreateGiftBtn.isConnected) profileCreateGiftBtn.disabled = false;
                 showToast(err.message || "Не удалось создать приглашение", "error");
             }
         });

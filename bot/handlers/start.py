@@ -386,6 +386,11 @@ async def cmd_start(message: Message) -> None:
                 "Ссылка подключения уже готова в кабинете.\n\n"
             )
             msg_text = gift_banner + msg_text
+        elif gift_result.status == "already_claimed_by_self":
+            msg_text = (
+                "<i>Вы уже активировали этот новогодний пропуск — доступ готов в кабинете.</i>\n\n"
+                + msg_text
+            )
         elif gift_result.status == "already_claimed":
             msg_text = "<i>Этот пропуск уже активировали.</i>\n\n" + msg_text
         elif gift_result.status == "self_claim":

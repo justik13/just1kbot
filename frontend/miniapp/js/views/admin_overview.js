@@ -219,11 +219,16 @@ function _renderOverviewContent(root, state, data) {
     const nyEv = data.ny_event || null;
     const nyAllowed = nyEv ? Boolean(nyEv.allowed) : true;
     const nyStatusLabel = nyEv ? escapeHtml(nyEv.status_label || (nyEv.enabled ? "Активен" : "Выключен")) : "";
-    const nyLaunchLine = nyEv
-        ? (nyEv.launch_notified_at
-            ? `Рассылка старта: отправлена (${Number(nyEv.launch_notified_count || 0)} чел.)`
-            : `Рассылка старта: ждёт 10 дек`)
+    const nyScheduleLabel = nyEv ? escapeHtml(nyEv.schedule_label || "10 дек — 1 янв (МСК)") : "";
+    const nyLaunchStatus = nyEv
+        ? escapeHtml(
+            nyEv.launch_status_label
+            || (nyEv.launch_notified_at
+                ? `отправлена (${Number(nyEv.launch_notified_count || 0)} чел.)`
+                : (nyAllowed ? "ждёт старта" : "отключена (ивент выключен)"))
+        )
         : "";
+    const nyLaunchLine = nyEv ? `Рассылка старта: ${nyLaunchStatus}` : "";
     const nyEventCardHtml = nyEv ? `
             <section class="card">
                 <div class="row">
@@ -231,7 +236,7 @@ function _renderOverviewContent(root, state, data) {
                     <span class="chip ${nyEv.enabled ? "chip-ok" : "chip-muted"}">${nyStatusLabel}</span>
                 </div>
                 <label class="toggle-row" for="overviewNyEventChk">
-                    <span>Автозапуск по расписанию: ${escapeHtml(nyEv.schedule_label || "10 дек — 1 янв (МСК)")}</span>
+                    <span>Автозапуск по расписанию: ${nyScheduleLabel}</span>
                     <span class="switch">
                         <input id="overviewNyEventChk" type="checkbox" ${nyAllowed ? "checked" : ""}>
                         <span class="switch-track"></span>
@@ -432,7 +437,8 @@ function _renderOverviewContent(root, state, data) {
                 if (res && res.ny_event && state.overviewData) {
                     state.overviewData.ny_event = res.ny_event;
                 }
-                showToast(nextVal ? "Автозапуск ивента включён (10 дек — 1 янв)" : "Новогодний ивент выключен");
+                const sched = (res && res.ny_event && res.ny_event.schedule_label) || (nyEv && nyEv.schedule_label) || "";
+                showToast(nextVal ? `Автозапуск ивента включён${sched ? ` (${sched})` : ""}` : "Новогодний ивент выключен");
                 if (root.isConnected && state.overviewData) {
                     _renderOverviewContent(root, state, state.overviewData);
                 }

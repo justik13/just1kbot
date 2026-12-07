@@ -185,6 +185,7 @@ async def subscription_notifications_loop(
             await maybe_send_ny_event_launch_notifications(
                 bot,
                 current_time,
+                shutdown_event=shutdown_event,
             )
 
         except asyncio.CancelledError:

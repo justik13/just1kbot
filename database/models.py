@@ -824,6 +824,7 @@ class NyEventClaim(Base):
 
     __table_args__ = (
         UniqueConstraint("user_id", "event_key", name="uq_ny_event_claims_user_event"),
+        UniqueConstraint("gift_token", name="uq_ny_event_claims_gift_token"),
         CheckConstraint(
             "box_prize_rub IS NULL OR box_prize_rub > 0",
             name="ck_ny_event_claims_box_prize_positive",
@@ -837,7 +838,9 @@ class NyEventClaim(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
     )
-    event_key: Mapped[str] = mapped_column(String(32), nullable=False, default="ny2026")
+    event_key: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="ny2026", server_default=text("'ny2026'")
+    )
 
     wrapped_viewed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -847,7 +850,7 @@ class NyEventClaim(Base):
         DateTime(timezone=True), nullable=True
     )
 
-    gift_token: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True)
+    gift_token: Mapped[str | None] = mapped_column(String(32), nullable=True)
     gift_created_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

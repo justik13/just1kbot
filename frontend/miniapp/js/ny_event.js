@@ -4,7 +4,7 @@
  */
 
 import { api } from "./api.js?v=2.8.0";
-import { copyText, escapeHtml, openExternalLink, showToast } from "./ui.js?v=2.8.0";
+import { copyText, escapeHtml, openExternalLink, setOverlayBackButton, showToast } from "./ui.js?v=2.8.0";
 
 const GIFT_ASSET_URL = "/app/assets/img/ny_gift_3d.jpg?v=2.8.0";
 const SNOW_STORAGE_KEY = "j1k_ny2026_snow_enabled";
@@ -182,17 +182,45 @@ function _initSnowCanvas() {
     if (!ctx) return;
     _snow.initialized = true;
     const palette = _readCanvasPalette();
+    let lastW = 0;
+    let lastH = 0;
+    let resizeTimer = null;
 
-    const resize = () => {
+    const buildRadialSprite = (rgb, size = 32) => {
+        const off = document.createElement("canvas");
+        off.width = size;
+        off.height = size;
+        const octx = off.getContext("2d");
+        if (!octx) return null;
+        const half = size / 2;
+        const g = octx.createRadialGradient(half, half, 0, half, half, half);
+        g.addColorStop(0, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 1)`);
+        g.addColorStop(1, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0)`);
+        octx.fillStyle = g;
+        octx.beginPath();
+        octx.arc(half, half, half, 0, Math.PI * 2);
+        octx.fill();
+        return off;
+    };
+    const flakeBokehSprite = buildRadialSprite(palette.flake, 32);
+    const ambientBokehASprite = buildRadialSprite(palette.bokehA, 64);
+    const ambientBokehBSprite = buildRadialSprite(palette.bokehB, 64);
+
+    const resize = (forceRespawn = false) => {
         const w = window.innerWidth || 390;
         const h = window.innerHeight || 760;
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         canvas.width = Math.max(1, Math.floor(w * dpr));
         canvas.height = Math.max(1, Math.floor(h * dpr));
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const significantResize = forceRespawn || !_snow.flakes.length || Math.abs(w - lastW) > 16 || Math.abs(h - lastH) > 90;
+        lastW = w;
+        lastH = h;
         _snow.bokeh = _spawnBokeh(w, h);
-        const count = Math.min(82, Math.max(52, Math.round((w * h) / 4800)));
-        _snow.flakes = Array.from({ length: count }, () => _spawnFlake(w, h, true));
+        if (significantResize) {
+            const count = Math.min(82, Math.max(52, Math.round((w * h) / 4800)));
+            _snow.flakes = Array.from({ length: count }, () => _spawnFlake(w, h, true));
+        }
     };
 
     const drawCrystal = (x, y, radius, angle, alpha) => {
@@ -232,33 +260,47 @@ function _initSnowCanvas() {
         for (const b of _snow.bokeh) {
             const pulse = 0.88 + 0.12 * Math.sin(b.phase);
             const a = b.baseAlpha * pulse;
-            const col = b.isB ? palette.bokehB : palette.bokehA;
-            const g = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.r);
-            g.addColorStop(0, `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${a})`);
-            g.addColorStop(1, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0)`);
-            ctx.fillStyle = g;
-            ctx.beginPath();
-            ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
-            ctx.fill();
+            const sprite = b.isB ? ambientBokehBSprite : ambientBokehASprite;
+            if (sprite) {
+                ctx.globalAlpha = a;
+                ctx.drawImage(sprite, b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
+            } else {
+                const col = b.isB ? palette.bokehB : palette.bokehA;
+                const g = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.r);
+                g.addColorStop(0, `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${a})`);
+                g.addColorStop(1, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0)`);
+                ctx.fillStyle = g;
+                ctx.beginPath();
+                ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+                ctx.fill();
+            }
         }
+        ctx.globalAlpha = 1;
         for (const f of _snow.flakes) {
             if (f.kind === "crystal") {
                 drawCrystal(f.x, f.y, f.r, f.angle, f.alpha);
             } else if (f.kind === "bokeh") {
-                const g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r);
-                g.addColorStop(0, `rgba(${rgbF[0]}, ${rgbF[1]}, ${rgbF[2]}, ${f.alpha})`);
-                g.addColorStop(1, `rgba(${rgbF[0]}, ${rgbF[1]}, ${rgbF[2]}, 0)`);
-                ctx.fillStyle = g;
-                ctx.beginPath();
-                ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-                ctx.fill();
+                if (flakeBokehSprite) {
+                    ctx.globalAlpha = f.alpha;
+                    ctx.drawImage(flakeBokehSprite, f.x - f.r, f.y - f.r, f.r * 2, f.r * 2);
+                } else {
+                    const g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r);
+                    g.addColorStop(0, `rgba(${rgbF[0]}, ${rgbF[1]}, ${rgbF[2]}, ${f.alpha})`);
+                    g.addColorStop(1, `rgba(${rgbF[0]}, ${rgbF[1]}, ${rgbF[2]}, 0)`);
+                    ctx.fillStyle = g;
+                    ctx.beginPath();
+                    ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+                    ctx.fill();
+                }
             } else {
+                ctx.globalAlpha = 1;
                 ctx.beginPath();
                 ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
                 ctx.fillStyle = `rgba(${rgbF[0]}, ${rgbF[1]}, ${rgbF[2]}, ${f.alpha})`;
                 ctx.fill();
             }
         }
+        ctx.globalAlpha = 1;
     };
 
     const tick = (now) => {
@@ -301,10 +343,15 @@ function _initSnowCanvas() {
         }
     };
 
-    resize();
+    resize(true);
     window.addEventListener("resize", () => {
-        resize();
-        _snow.syncLoop();
+        if (!_snow.festiveActive) return;
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+            resizeTimer = null;
+            resize(false);
+            _snow.syncLoop();
+        }, 180);
     });
     document.addEventListener("visibilitychange", () => _snow.syncLoop());
 
@@ -324,8 +371,8 @@ function _initSnowCanvas() {
 }
 
 export function syncWinterTheme({ enabled = false, isAdmin = false } = {}) {
-    _initSnowCanvas();
     const active = Boolean(enabled) && !isAdmin;
+    if (active) _initSnowCanvas();
     _snow.festiveActive = active;
     document.body.classList.toggle("ny-theme", active);
     document.body.classList.toggle("ny-snow-active", active && _snow.enabled && !_prefersReducedMotion());
@@ -427,6 +474,8 @@ const _modal = {
     onUpdated: null,
     onGoTariffs: null,
     isRolling: false,
+    openBoxInFlight: false,
+    createGiftInFlight: false,
     pendingPrize: null,
     pendingBalance: null,
     shouldAnimateReveal: false,
@@ -592,16 +641,22 @@ function _fireModalConfetti({ count = 90, originYRatio = 0.34 } = {}) {
 function _buildDonutSvg(pctA, mainNum, unitText, label) {
     const r = 38;
     const c = 2 * Math.PI * r;
-    const clampedA = Math.max(0, Math.min(100, Number(pctA) || 0));
-    const dashA = (clampedA / 100) * c;
-    const dashB = c - dashA;
+    const clampedA = Math.max(3, Math.min(97, Number(pctA) || 0));
+    const dashA = Math.max(0, (clampedA / 100) * c - 3);
+    const dashB = Math.max(0, c - (clampedA / 100) * c - 6);
+    const segAHtml = dashA > 0.5
+        ? `<circle class="ny-donut-seg-std" cx="48" cy="48" r="${r}" fill="none" stroke-width="8" stroke-linecap="round"
+                stroke-dasharray="${dashA.toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 48 48)"/>`
+        : "";
+    const segBHtml = dashB > 0.5
+        ? `<circle class="ny-donut-seg-bi" cx="48" cy="48" r="${r}" fill="none" stroke-width="8" stroke-linecap="round"
+                stroke-dasharray="${dashB.toFixed(1)} ${c.toFixed(1)}" transform="rotate(${(-90 + (clampedA / 100) * 360 + 4).toFixed(1)} 48 48)"/>`
+        : "";
     return `
         <svg class="ny-data-chart" role="img" aria-label="${escapeHtml(label)}" viewBox="0 0 96 96">
             <circle class="ny-donut-track" cx="48" cy="48" r="${r}" fill="none" stroke-width="8"/>
-            <circle class="ny-donut-seg-std" cx="48" cy="48" r="${r}" fill="none" stroke-width="8" stroke-linecap="round"
-                stroke-dasharray="${dashA.toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 48 48)"/>
-            <circle class="ny-donut-seg-bi" cx="48" cy="48" r="${r}" fill="none" stroke-width="8" stroke-linecap="round"
-                stroke-dasharray="${Math.max(0, dashB - 6).toFixed(1)} ${c.toFixed(1)}" transform="rotate(${(-90 + (clampedA / 100) * 360 + 4).toFixed(1)} 48 48)"/>
+            ${segAHtml}
+            ${segBHtml}
             <text class="ny-donut-val" x="48" y="47" text-anchor="middle">${escapeHtml(String(mainNum))}</text>
             <text class="ny-donut-unit" x="48" y="61" text-anchor="middle">${escapeHtml(String(unitText))}</text>
         </svg>
@@ -620,32 +675,34 @@ function _buildPrizeScaleHtml(prizeTable) {
     `;
 }
 
-function _pickVisualFiller(table) {
+function _pickVisualFiller(table, fallback) {
+    if (!Array.isArray(table) || !table.length) return fallback;
     const sum = table.reduce((acc, item) => acc + Number(item.weight || 1), 0);
     let r = Math.random() * sum;
     for (const item of table) {
         r -= Number(item.weight || 1);
         if (r <= 0) return item;
     }
-    return table[0];
+    return table[0] || fallback;
 }
 
 function _buildReelCards(prizeTable, winningPrize) {
     const total = 44;
     const winIdx = 36;
-    const rareItem = prizeTable[prizeTable.length - 1] || winningPrize;
+    const safeTable = Array.isArray(prizeTable) && prizeTable.length ? prizeTable : [winningPrize];
+    const rareItem = safeTable[safeTable.length - 1] || winningPrize;
     const cards = [];
     for (let i = 0; i < total; i++) {
         if (i === winIdx) {
             cards.push(winningPrize);
         } else {
-            cards.push(i % 9 === 5 ? rareItem : _pickVisualFiller(prizeTable));
+            cards.push(i % 9 === 5 ? rareItem : _pickVisualFiller(safeTable, winningPrize));
         }
     }
     return { cards, winIdx };
 }
 
-function _finalizePendingPrize() {
+function _finalizePendingPrize({ notify = true } = {}) {
     if (!_modal.pendingPrize || !_modal.nyEvent) return;
     _cancelModalAnimations();
     const prize = _modal.pendingPrize;
@@ -655,6 +712,9 @@ function _finalizePendingPrize() {
     _modal.pendingPrize = null;
     _modal.pendingBalance = null;
     _modal.isRolling = false;
+    if (notify) {
+        showToast(`Зачислено +${prize.rub} ₽ бонусами`);
+    }
     if (typeof _modal.onUpdated === "function") {
         _modal.onUpdated({
             balance,
@@ -710,10 +770,9 @@ function _startPrizeRoll(winningPrize) {
         const settleDelay = instant || _prefersReducedMotion() ? 140 : 1050;
         _modal.reelTimer = setTimeout(() => {
             _modal.reelTimer = null;
-            _finalizePendingPrize();
+            _finalizePendingPrize({ notify: true });
             _modal.shouldAnimateReveal = true;
             _modal.slideDir = 0;
-            showToast(`Зачислено +${winningPrize.rub} ₽ бонусами`);
             if (_modal.open) _renderNyModal(false);
         }, settleDelay);
     };
@@ -756,9 +815,10 @@ function _startPrizeRoll(winningPrize) {
 export function closeNyEventModal() {
     const layer = document.getElementById("nyDialogLayer");
     if (!_modal.open || !layer) return;
-    _finalizePendingPrize();
+    _finalizePendingPrize({ notify: true });
     _cancelModalAnimations();
     _modal.open = false;
+    setOverlayBackButton(null);
     layer.classList.remove("is-open");
     if (_prefersReducedMotion()) {
         layer.hidden = true;
@@ -774,7 +834,7 @@ export function closeNyEventModal() {
 }
 
 export function openNyEventModal({ nyEvent, devices = [], onUpdated = null, onGoTariffs = null, slideIndex = 0 } = {}) {
-    if (!nyEvent || !nyEvent.enabled) return;
+    if (!nyEvent || !nyEvent.enabled || _modal.open) return;
     if (_modal.closeTimer) {
         clearTimeout(_modal.closeTimer);
         _modal.closeTimer = null;
@@ -791,6 +851,9 @@ export function openNyEventModal({ nyEvent, devices = [], onUpdated = null, onGo
     _modal.slideDir = 0;
     _modal.isRolling = false;
     _modal.pendingPrize = null;
+    _modal.pendingBalance = null;
+    _modal.shouldAnimateReveal = false;
+    setOverlayBackButton(() => closeNyEventModal());
 
     if (!_modal.escBound) {
         _modal.escBound = true;
@@ -854,7 +917,7 @@ function _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices) {
                 <div class="ny-box-heading">Новогодняя коробка</div>
                 <p class="meta-text">Бонус от ${minPrize} до ${maxPrize}&nbsp;₽ сразу на баланс</p>
                 ${_buildPrizeScaleHtml(ev.prize_table)}
-                <button type="button" id="nyOpenBoxBtn" class="btn btn-primary btn-lg">Открыть подарок</button>
+                <button type="button" id="nyOpenBoxBtn" class="btn btn-primary btn-lg" ${_modal.openBoxInFlight ? "disabled" : ""}>${_modal.openBoxInFlight ? "Открываем..." : "Открыть подарок"}</button>
             </div>
         `;
     }
@@ -862,13 +925,16 @@ function _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices) {
     const giftLink = ev.gift_link || "";
     const giftChipText = ev.gift_claimed ? "Активирован" : (giftLink ? "Готово" : "1 пропуск");
     const giftChipCls = (ev.gift_claimed || giftLink) ? "chip-ok" : "ny-chip-ruby";
+    const createGiftDisabled = Boolean(_modal.isRolling || _modal.openBoxInFlight || _modal.createGiftInFlight);
     const friendHtml = `
         <div class="ny-story-divider-zone">
             <div class="row">
                 <span style="font-weight:600;">Пропуск для друга на ${passDays} дней</span>
                 <span class="chip ${giftChipCls}">${giftChipText}</span>
             </div>
-            ${giftLink ? `
+            ${ev.gift_claimed ? `
+                <p class="meta-text">Гостевой пропуск на ${passDays} дней уже активирован другом.</p>
+            ` : giftLink ? `
                 <button type="button" class="sub-url-box clickable" style="width:100%; text-align:left;" id="nyGiftUrlBox" aria-label="Скопировать ссылку пропуска">${escapeHtml(giftLink)}</button>
                 <div class="connect-pair">
                     <button type="button" id="nyShareGiftBtn" class="btn btn-secondary btn-sm">${_ICONS.share} Поделиться</button>
@@ -877,7 +943,7 @@ function _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices) {
                 <span class="meta-text">Тариф «Стандарт» на ${passDevices} устройства для нового участника</span>
             ` : `
                 <p class="meta-text">Подарите другу ${passDays} дней «Стандарта». Ссылка сработает один раз для нового участника.</p>
-                <button type="button" id="nyCreateGiftBtn" class="btn btn-secondary btn-sm" ${_modal.isRolling ? "disabled" : ""}>${_ICONS.gift} Создать пропуск</button>
+                <button type="button" id="nyCreateGiftBtn" class="btn btn-secondary btn-sm" ${createGiftDisabled ? "disabled" : ""}>${_ICONS.gift} ${_modal.createGiftInFlight ? "Создаём..." : "Создать пропуск"}</button>
             `}
         </div>
     `;
@@ -894,7 +960,7 @@ function _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices) {
 function _renderNyModal(animateOpen = false) {
     const layer = document.getElementById("nyDialogLayer");
     const ev = _modal.nyEvent;
-    if (!layer || !ev) return;
+    if (!_modal.open || !layer || !ev) return;
 
     _cancelModalAnimations();
     layer.hidden = false;
@@ -1191,8 +1257,9 @@ function _renderNyModal(animateOpen = false) {
     });
     layer.querySelectorAll("[data-slide]").forEach((b) => {
         b.addEventListener("click", () => {
-            if (_modal.isRolling) _finalizePendingPrize();
             const next = Number(b.dataset.slide);
+            if (next === _modal.slide) return;
+            if (_modal.isRolling) _finalizePendingPrize({ notify: true });
             _modal.slideDir = next - _modal.slide;
             _modal.slide = next;
             _renderNyModal(false);
@@ -1216,21 +1283,25 @@ function _renderNyModal(animateOpen = false) {
     const openBtn = layer.querySelector("#nyOpenBoxBtn");
     if (openBtn) {
         openBtn.addEventListener("click", async () => {
-            if (_modal.isRolling || ev.box_opened) return;
+            if (_modal.isRolling || _modal.openBoxInFlight || ev.box_opened) return;
+            _modal.openBoxInFlight = true;
             openBtn.disabled = true;
             openBtn.textContent = "Открываем...";
             try {
                 const res = await api.openNyGiftBox();
                 if (!res || !res.prize) throw new Error("Не удалось открыть подарок");
-                if (res.already_opened) {
+                if (res.already_opened || !_modal.open) {
                     ev.box_opened = true;
                     ev.box_prize = res.prize;
+                    if (!res.already_opened) {
+                        showToast(`Зачислено +${res.prize.rub} ₽ бонусами`);
+                    }
                     _modal.onUpdated?.({
                         balance: res.balance,
                         refreshBalance: true,
                         nyEventPatch: { box_opened: true, box_prize: res.prize },
                     });
-                    _renderNyModal(false);
+                    if (_modal.open) _renderNyModal(false);
                     return;
                 }
                 _modal.pendingPrize = res.prize;
@@ -1239,9 +1310,13 @@ function _renderNyModal(animateOpen = false) {
                 _modal.slideDir = 0;
                 _renderNyModal(false);
             } catch (err) {
-                openBtn.disabled = false;
-                openBtn.textContent = "Открыть подарок";
+                if (openBtn.isConnected) {
+                    openBtn.disabled = false;
+                    openBtn.textContent = "Открыть подарок";
+                }
                 showToast(err.message || "Не удалось открыть подарок", "error");
+            } finally {
+                _modal.openBoxInFlight = false;
             }
         });
     }
@@ -1249,7 +1324,8 @@ function _renderNyModal(animateOpen = false) {
     const createGiftBtn = layer.querySelector("#nyCreateGiftBtn");
     if (createGiftBtn) {
         createGiftBtn.addEventListener("click", async () => {
-            if (_modal.isRolling) return;
+            if (_modal.isRolling || _modal.openBoxInFlight || _modal.createGiftInFlight) return;
+            _modal.createGiftInFlight = true;
             createGiftBtn.disabled = true;
             try {
                 const res = await api.createNyFriendPass();
@@ -1265,10 +1341,12 @@ function _renderNyModal(animateOpen = false) {
                         gift_claimed: Boolean(res.gift_claimed),
                     },
                 });
-                _renderNyModal(false);
+                if (_modal.open) _renderNyModal(false);
             } catch (err) {
-                createGiftBtn.disabled = false;
+                if (createGiftBtn.isConnected) createGiftBtn.disabled = false;
                 showToast(err.message || "Не удалось создать приглашение", "error");
+            } finally {
+                _modal.createGiftInFlight = false;
             }
         });
     }

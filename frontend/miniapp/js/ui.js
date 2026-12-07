@@ -375,6 +375,7 @@ let _modalStack = [];
 let _modalTitleSeq = 0;
 let _fieldIdSeq = 0;
 let _pageBackHandler = null;
+let _overlayBackHandler = null;
 let _globalBackListenerBound = false;
 
 function _hasOpenModal() {
@@ -382,6 +383,10 @@ function _hasOpenModal() {
 }
 
 function _handleGlobalBackButton() {
+    if (typeof _overlayBackHandler === "function") {
+        _overlayBackHandler();
+        return;
+    }
     if (_hasOpenModal()) {
         const top = _modalStack[_modalStack.length - 1];
         if (top && typeof top.closeFn === "function") {
@@ -402,7 +407,7 @@ function _syncTelegramBackButton() {
             tg.BackButton.onClick(_handleGlobalBackButton);
             _globalBackListenerBound = true;
         }
-        if (_hasOpenModal() || Boolean(_pageBackHandler)) {
+        if (Boolean(_overlayBackHandler) || _hasOpenModal() || Boolean(_pageBackHandler)) {
             tg.BackButton.show();
         } else {
             tg.BackButton.hide();
@@ -410,6 +415,11 @@ function _syncTelegramBackButton() {
     } catch {
         // Safe fallback if BackButton API is unsupported
     }
+}
+
+export function setOverlayBackButton(fn) {
+    _overlayBackHandler = typeof fn === "function" ? fn : null;
+    _syncTelegramBackButton();
 }
 
 export function setPageBackButton(fn) {
