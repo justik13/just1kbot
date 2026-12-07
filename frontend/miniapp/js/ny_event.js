@@ -344,10 +344,15 @@ export function syncWinterTheme({ enabled = false, isAdmin = false } = {}) {
 /* =========================================================
    ENTRY BANNER
    ========================================================= */
+function _endLabel(nyEvent) {
+    return escapeHtml((nyEvent && nyEvent.end_label) || "До 1 января");
+}
+
 export function renderNyEventBannerHtml(nyEvent) {
     if (!nyEvent || !nyEvent.enabled) return "";
     const year = Number(nyEvent.event_year || 2026);
     const minPaid = Number(nyEvent.min_paid_rub || 67);
+    const endLabel = _endLabel(nyEvent);
 
     if (!nyEvent.qualified) {
         const prices = (nyEvent.prize_table || []).map((x) => Number(x.rub || 0)).filter((n) => n > 0);
@@ -359,7 +364,7 @@ export function renderNyEventBannerHtml(nyEvent) {
                     <span class="ny-banner-title">Новогодний подарок к заказу</span>
                     <span class="meta-text">Оформите доступ от ${minPaid}&nbsp;₽, откроется коробка с бонусом от ${minPrize} до ${maxPrize}&nbsp;₽</span>
                     <div class="ny-banner-meta-row">
-                        <span class="ny-banner-badge">До 10 января</span>
+                        <span class="ny-banner-badge">${endLabel}</span>
                     </div>
                 </div>
                 <div class="ny-banner-thumb" aria-hidden="true">
@@ -370,16 +375,18 @@ export function renderNyEventBannerHtml(nyEvent) {
     }
 
     const openedPrize = nyEvent.box_opened && nyEvent.box_prize ? nyEvent.box_prize : null;
-    const badgeText = openedPrize ? `+${openedPrize.rub} ₽ на счёте` : "До 10 января";
+    const hasRecap = Boolean(nyEvent.has_year_recap);
+    const badgeText = openedPrize ? `+${openedPrize.rub} ₽ на счёте` : endLabel;
     const badgeCls = openedPrize ? "ny-banner-badge is-reward" : "ny-banner-badge";
-    const desc = openedPrize
-        ? "Итоги года и ссылка для друга"
-        : "Итоги года, бонус на счёт и пропуск другу";
+    const title = hasRecap ? `Ваш ${year} год в Just1k` : "Новогодний подарок";
+    const desc = hasRecap
+        ? (openedPrize ? "Итоги года и ссылка для друга" : "Итоги года, бонус на счёт и пропуск другу")
+        : (openedPrize ? "Бонус зачислен и ссылка для друга" : "Бонус на счёт и пропуск другу на 7 дней");
 
     return `
         <button type="button" id="nyBannerTriggerBtn" class="ny-banner-card">
             <div class="ny-banner-content">
-                <span class="ny-banner-title">Ваш ${year} год в Just1k</span>
+                <span class="ny-banner-title">${title}</span>
                 <span class="meta-text">${desc}</span>
                 <div class="ny-banner-meta-row">
                     <span class="${badgeCls}">${badgeText}</span>
@@ -772,7 +779,9 @@ export function openNyEventModal({ nyEvent, devices = [], onUpdated = null, onGo
     _modal.devices = Array.isArray(devices) ? devices : [];
     _modal.onUpdated = onUpdated;
     _modal.onGoTariffs = onGoTariffs;
-    _modal.slide = Math.max(0, Math.min(3, Number(slideIndex) || 0));
+    _modal.slide = nyEvent.has_year_recap
+        ? Math.max(0, Math.min(3, Number(slideIndex) || 0))
+        : 3;
     _modal.slideDir = 0;
     _modal.isRolling = false;
     _modal.pendingPrize = null;
@@ -792,6 +801,87 @@ export function openNyEventModal({ nyEvent, devices = [], onUpdated = null, onGo
     _renderNyModal(true);
 }
 
+function _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices) {
+    let boxHtml = "";
+    if (_modal.isRolling && _modal.pendingPrize) {
+        const { cards } = _buildReelCards(ev.prize_table || [], _modal.pendingPrize);
+        const cardsHtml = cards.map((c) => {
+            const tCls = c.tier === "rare" ? "is-tier-rare" : (c.tier === "mid" ? "is-tier-mid" : "");
+            return `
+                <div class="ny-reel-card ${tCls}">
+                    <span class="ny-reel-card-val">+${Number(c.rub)}&nbsp;₽</span>
+                    <span class="ny-reel-card-lbl">${escapeHtml(c.label || "Бонус")}</span>
+                </div>
+            `;
+        }).join("");
+        boxHtml = `
+            <div class="ny-box-open-stage">
+                <div class="ny-reel-shell">
+                    <div class="ny-reel-status-row">
+                        <span id="nyReelStatus" class="meta-text">Открываем новогоднюю коробку...</span>
+                        <button type="button" id="nySkipRollBtn" class="btn btn-ghost btn-ghost-inline">Пропустить</button>
+                    </div>
+                    <div id="nyReelViewport" class="ny-reel-viewport" aria-live="polite">
+                        <div id="nyReelNeedle" class="ny-reel-needle" aria-hidden="true"></div>
+                        <div id="nyReelTrack" class="ny-reel-track">${cardsHtml}</div>
+                    </div>
+                </div>
+            </div>
+        `;
+    } else if (ev.box_opened && ev.box_prize) {
+        const popCls = _modal.shouldAnimateReveal ? "is-pop" : "";
+        boxHtml = `
+            <div id="nyRevealBox" class="ny-box-open-stage">
+                ${_modal.shouldAnimateReveal ? `<div class="ny-win-burst-ring" aria-hidden="true"></div>` : ""}
+                <div class="ny-story-hero-num ny-story-prize-num ${popCls}" id="nyCountPrize">+${Number(ev.box_prize.rub)}&nbsp;₽</div>
+                <span class="chip chip-ok">Бонус зачислен на баланс</span>
+                <p class="meta-text">${escapeHtml(ev.box_prize.note || "")}. Бонусами можно оплатить до 100% заказа.</p>
+            </div>
+        `;
+    } else {
+        boxHtml = `
+            <div class="ny-box-open-stage">
+                <div class="ny-gift-render-wrap"><img src="${GIFT_ASSET_URL}" alt="Новогодняя коробка"></div>
+                <div class="ny-box-heading">Новогодняя коробка</div>
+                <p class="meta-text">Гарантированный бонус на счёт без пустых ячеек</p>
+                ${_buildPrizeScaleHtml(ev.prize_table)}
+                <button type="button" id="nyOpenBoxBtn" class="btn btn-primary btn-lg">Открыть подарок</button>
+            </div>
+        `;
+    }
+
+    const giftLink = ev.gift_link || "";
+    const giftChipText = ev.gift_claimed ? "Активирован" : (giftLink ? "Готово" : "1 пропуск");
+    const giftChipCls = (ev.gift_claimed || giftLink) ? "chip-ok" : "ny-chip-ruby";
+    const friendHtml = `
+        <div class="ny-story-divider-zone">
+            <div class="row">
+                <span style="font-weight:600;">Подарок другу на ${passDays} дней</span>
+                <span class="chip ${giftChipCls}">${giftChipText}</span>
+            </div>
+            ${giftLink ? `
+                <button type="button" class="sub-url-box clickable" style="width:100%; text-align:left;" id="nyGiftUrlBox" aria-label="Скопировать ссылку приглашения">${escapeHtml(giftLink)}</button>
+                <div class="connect-pair">
+                    <button type="button" id="nyShareGiftBtn" class="btn btn-secondary btn-sm">${_ICONS.share} Поделиться</button>
+                    <button type="button" id="nyCopyGiftBtn" class="btn btn-secondary btn-sm">${_ICONS.copy} Копировать</button>
+                </div>
+                <span class="meta-text">Тариф «Стандарт» на ${passDevices} устройства для нового участника</span>
+            ` : `
+                <p class="meta-text">Подарите близкому человеку ${passDays} дней тарифа «Стандарт», ссылка работает для нового участника</p>
+                <button type="button" id="nyCreateGiftBtn" class="btn btn-secondary btn-sm" ${_modal.isRolling ? "disabled" : ""}>${_ICONS.gift} Создать приглашение</button>
+            `}
+        </div>
+    `;
+
+    return `
+        <div class="ny-story-hero-block">
+            <h2 class="ny-story-hero-num ny-story-hero-title">С наступающим ${nextYear} годом</h2>
+        </div>
+        ${boxHtml}
+        ${friendHtml}
+    `;
+}
+
 function _renderNyModal(animateOpen = false) {
     const layer = document.getElementById("nyDialogLayer");
     const ev = _modal.nyEvent;
@@ -799,6 +889,7 @@ function _renderNyModal(animateOpen = false) {
 
     _cancelModalAnimations();
     layer.hidden = false;
+    const endLabel = _endLabel(ev);
 
     /* Clean 1-screen modal for unpaid / new users (zero fake year-in-review stats) */
     if (!ev.qualified) {
@@ -808,7 +899,7 @@ function _renderNyModal(animateOpen = false) {
             <div class="ny-dialog-backdrop" id="nyDialogBackdrop">
                 <div class="ny-story-sheet" role="dialog" aria-modal="true" aria-label="Новогодний подарок к заказу">
                     <div class="ny-sheet-top">
-                        <span class="chip ny-chip-ruby">До 10 января</span>
+                        <span class="chip ny-chip-ruby">${endLabel}</span>
                         <button type="button" id="nyModalCloseBtn" class="ny-modal-close-x" aria-label="Закрыть">×</button>
                     </div>
                     <div class="ny-slide-stage">
@@ -849,12 +940,12 @@ function _renderNyModal(animateOpen = false) {
     const nextYear = Number(ev.next_year || year + 1);
     const passDays = Number(ev.friend_pass_days || 7);
     const passDevices = Number(ev.friend_pass_devices || 2);
-    const segs = [0, 1, 2, 3].map((idx) => `
-        <button type="button" class="ny-progress-seg ${idx <= _modal.slide ? "is-done" : ""}" data-slide="${idx}" aria-label="Слайд ${idx + 1}"></button>
-    `).join("");
+    const hasRecap = Boolean(ev.has_year_recap);
 
     let bodyHtml = "";
-    if (_modal.slide === 0) {
+    if (!hasRecap) {
+        bodyHtml = _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices);
+    } else if (_modal.slide === 0) {
         const days = Math.max(1, Number(st.days_with_us || 1));
         const pct = Math.max(5, Math.min(99, Number(st.percentile || 50)));
         const filledSlots = Math.max(1, Math.min(10, Math.round((100 - pct) / 10)));
@@ -883,7 +974,7 @@ function _renderNyModal(animateOpen = false) {
         const trafficGb = Number(st.traffic_gb || 0);
         const devicesCount = Number(st.devices_count || 0);
         if (trafficGb > 0 || devicesCount > 0) {
-            const stdShare = Math.max(0, Math.min(100, Number(st.std_share_pct ?? 78)));
+            const stdShare = Math.max(0, Math.min(100, Number(st.std_share_pct ?? 100)));
             const biShare = 100 - stdShare;
             const visibleDevices = _modal.devices.slice(0, 3);
             bodyHtml = `
@@ -915,11 +1006,12 @@ function _renderNyModal(animateOpen = false) {
         } else {
             const clubGb = Number(st.club_traffic_gb || 0);
             const clubDevs = Number(st.club_devices_count || 0);
+            const clubStdShare = Math.max(0, Math.min(100, Number(st.club_std_share_pct ?? 100)));
             const mainNum = clubGb >= 1000 ? (clubGb / 1000).toFixed(1) : clubGb.toFixed(0);
             const unitTxt = clubGb >= 1000 ? "ТБ" : "ГБ";
             bodyHtml = `
                 <div class="ny-data-hero-row">
-                    ${_buildDonutSvg(78, mainNum, unitTxt, "Диаграмма общего объёма клуба")}
+                    ${_buildDonutSvg(clubStdShare, mainNum, unitTxt, "Диаграмма общего объёма клуба")}
                     <div class="ny-story-hero-block">
                         <div class="ny-story-hero-num">${clubGb.toFixed(1)} ГБ</div>
                         <p class="meta-text">Общий трафик участников клуба в ${year} году</p>
@@ -964,104 +1056,45 @@ function _renderNyModal(animateOpen = false) {
             </div>
         `;
     } else {
-        let boxHtml = "";
-        if (_modal.isRolling && _modal.pendingPrize) {
-            const { cards } = _buildReelCards(ev.prize_table || [], _modal.pendingPrize);
-            const cardsHtml = cards.map((c) => {
-                const tCls = c.tier === "rare" ? "is-tier-rare" : (c.tier === "mid" ? "is-tier-mid" : "");
-                return `
-                    <div class="ny-reel-card ${tCls}">
-                        <span class="ny-reel-card-val">+${Number(c.rub)}&nbsp;₽</span>
-                        <span class="ny-reel-card-lbl">${escapeHtml(c.label || "Бонус")}</span>
-                    </div>
-                `;
-            }).join("");
-            boxHtml = `
-                <div class="ny-box-open-stage">
-                    <div class="ny-reel-shell">
-                        <div class="ny-reel-status-row">
-                            <span id="nyReelStatus" class="meta-text">Открываем новогоднюю коробку...</span>
-                            <button type="button" id="nySkipRollBtn" class="btn btn-ghost btn-ghost-inline">Пропустить</button>
-                        </div>
-                        <div id="nyReelViewport" class="ny-reel-viewport" aria-live="polite">
-                            <div id="nyReelNeedle" class="ny-reel-needle" aria-hidden="true"></div>
-                            <div id="nyReelTrack" class="ny-reel-track">${cardsHtml}</div>
-                        </div>
-                    </div>
-                </div>
-            `;
-        } else if (ev.box_opened && ev.box_prize) {
-            const popCls = _modal.shouldAnimateReveal ? "is-pop" : "";
-            boxHtml = `
-                <div id="nyRevealBox" class="ny-box-open-stage">
-                    ${_modal.shouldAnimateReveal ? `<div class="ny-win-burst-ring" aria-hidden="true"></div>` : ""}
-                    <div class="ny-story-hero-num ny-story-prize-num ${popCls}" id="nyCountPrize">+${Number(ev.box_prize.rub)}&nbsp;₽</div>
-                    <span class="chip chip-ok">Бонус зачислен на баланс</span>
-                    <p class="meta-text">${escapeHtml(ev.box_prize.note || "")}. Бонусами можно оплатить до 100% заказа.</p>
-                </div>
-            `;
-        } else {
-            boxHtml = `
-                <div class="ny-box-open-stage">
-                    <div class="ny-gift-render-wrap"><img src="${GIFT_ASSET_URL}" alt="Новогодняя коробка"></div>
-                    <div class="ny-box-heading">Новогодняя коробка</div>
-                    <p class="meta-text">Гарантированный бонус на счёт без пустых ячеек</p>
-                    ${_buildPrizeScaleHtml(ev.prize_table)}
-                    <button type="button" id="nyOpenBoxBtn" class="btn btn-primary btn-lg">Открыть подарок</button>
-                </div>
-            `;
-        }
-
-        const giftLink = ev.gift_link || "";
-        const giftChipText = ev.gift_claimed ? "Активирован" : (giftLink ? "Готово" : "1 пропуск");
-        const giftChipCls = (ev.gift_claimed || giftLink) ? "chip-ok" : "ny-chip-ruby";
-        const friendHtml = `
-            <div class="ny-story-divider-zone">
-                <div class="row">
-                    <span style="font-weight:600;">Подарок другу на ${passDays} дней</span>
-                    <span class="chip ${giftChipCls}">${giftChipText}</span>
-                </div>
-                ${giftLink ? `
-                    <button type="button" class="sub-url-box clickable" style="width:100%; text-align:left;" id="nyGiftUrlBox" aria-label="Скопировать ссылку приглашения">${escapeHtml(giftLink)}</button>
-                    <div class="connect-pair">
-                        <button type="button" id="nyShareGiftBtn" class="btn btn-secondary btn-sm">${_ICONS.share} Поделиться</button>
-                        <button type="button" id="nyCopyGiftBtn" class="btn btn-secondary btn-sm">${_ICONS.copy} Копировать</button>
-                    </div>
-                    <span class="meta-text">Тариф «Стандарт» на ${passDevices} устройства для нового участника</span>
-                ` : `
-                    <p class="meta-text">Подарите близкому человеку ${passDays} дней тарифа «Стандарт», ссылка работает для нового участника</p>
-                    <button type="button" id="nyCreateGiftBtn" class="btn btn-secondary btn-sm" ${_modal.isRolling ? "disabled" : ""}>${_ICONS.gift} Создать приглашение</button>
-                `}
-            </div>
-        `;
-
-        bodyHtml = `
-            <div class="ny-story-hero-block">
-                <h2 class="ny-story-hero-num ny-story-hero-title">С наступающим ${nextYear} годом</h2>
-            </div>
-            ${boxHtml}
-            ${friendHtml}
-        `;
+        bodyHtml = _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices);
     }
 
-    const dirClass = _modal.slideDir > 0 ? "is-entering" : (_modal.slideDir < 0 ? "is-entering-back" : "");
+    const segs = [0, 1, 2, 3].map((idx) => `
+        <button type="button" class="ny-progress-seg ${idx <= _modal.slide ? "is-done" : ""}" data-slide="${idx}" aria-label="Слайд ${idx + 1}"></button>
+    `).join("");
+    const topLeftHtml = hasRecap
+        ? `<div class="ny-progress-row">${segs}</div>`
+        : `<span class="chip ny-chip-ruby">${endLabel}</span>`;
+    const footHtml = hasRecap
+        ? `
+            <div class="connect-pair ny-sheet-foot">
+                <button type="button" id="nyPrevBtn" class="btn btn-secondary btn-sm" ${_modal.slide === 0 || _modal.isRolling ? "disabled" : ""}>${_ICONS.chevronLeft} Назад</button>
+                ${_modal.slide < 3
+                    ? `<button type="button" id="nyNextBtn" class="btn btn-primary btn-sm">Далее ${_ICONS.chevronRight}</button>`
+                    : `<button type="button" id="nyDoneBtn" class="btn btn-secondary btn-sm">Готово</button>`}
+            </div>
+        `
+        : `
+            <div class="ny-sheet-foot">
+                <button type="button" id="nyDoneBtn" class="btn btn-secondary btn-sm" style="width:100%;">Готово</button>
+            </div>
+        `;
+
+    const dirClass = hasRecap && _modal.slideDir > 0
+        ? "is-entering"
+        : (hasRecap && _modal.slideDir < 0 ? "is-entering-back" : "");
     layer.innerHTML = `
         <div class="ny-dialog-backdrop" id="nyDialogBackdrop">
-            <div class="ny-story-sheet" role="dialog" aria-modal="true" aria-label="Ваш ${year} год в Just1k">
+            <div class="ny-story-sheet" role="dialog" aria-modal="true" aria-label="${hasRecap ? `Ваш ${year} год в Just1k` : "Новогодний подарок Just1k"}">
                 <canvas id="nyConfettiCanvas" class="ny-confetti-canvas" aria-hidden="true"></canvas>
                 <div class="ny-sheet-top">
-                    <div class="ny-progress-row">${segs}</div>
+                    ${topLeftHtml}
                     <button type="button" id="nyModalCloseBtn" class="ny-modal-close-x" aria-label="Закрыть">×</button>
                 </div>
                 <div id="nySlideStage" class="ny-slide-stage ${dirClass}">
                     ${bodyHtml}
                 </div>
-                <div class="connect-pair ny-sheet-foot">
-                    <button type="button" id="nyPrevBtn" class="btn btn-secondary btn-sm" ${_modal.slide === 0 || _modal.isRolling ? "disabled" : ""}>${_ICONS.chevronLeft} Назад</button>
-                    ${_modal.slide < 3
-                        ? `<button type="button" id="nyNextBtn" class="btn btn-primary btn-sm">Далее ${_ICONS.chevronRight}</button>`
-                        : `<button type="button" id="nyDoneBtn" class="btn btn-secondary btn-sm">Готово</button>`}
-                </div>
+                ${footHtml}
             </div>
         </div>
     `;
@@ -1075,14 +1108,14 @@ function _renderNyModal(animateOpen = false) {
         });
     }
 
-    if (_modal.slide === 0) {
+    if (hasRecap && _modal.slide === 0) {
         _animateCounter(
             document.getElementById("nyCountDays"),
             Math.max(1, Number(st.days_with_us || 1)),
             (v) => pluralRu(v, ["день", "дня", "дней"]),
             0
         );
-    } else if (_modal.slide === 1 && Number(st.traffic_gb || 0) > 0) {
+    } else if (hasRecap && _modal.slide === 1 && Number(st.traffic_gb || 0) > 0) {
         _animateCounter(document.getElementById("nyCountTraffic"), Number(st.traffic_gb), "ГБ", 1);
     }
 

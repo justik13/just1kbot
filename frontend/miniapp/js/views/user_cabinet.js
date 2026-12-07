@@ -1984,25 +1984,29 @@ function _renderProfileTab(body, d, reload, onBack, root) {
     const showNyProfileCard = Boolean(
         nyEv && nyEv.enabled && nyEv.qualified && (nyEv.box_opened || nyEv.gift_link)
     );
+    const nyEndLabel = escapeHtml((nyEv && nyEv.end_label) || "До 1 января");
+    const nyOpenLabel = nyEv && nyEv.has_year_recap
+        ? `Итоги ${Number(nyEv.event_year || 2026)}`
+        : `Подарок ${Number((nyEv && nyEv.event_year) || 2026)}`;
     const nyProfileCardHtml = showNyProfileCard ? `
         <section class="profile-event-card">
             <div class="row">
                 <span style="font-weight:600;">Новогодний подарок ${Number(nyEv.event_year || 2026)}</span>
                 ${nyEv.box_opened && nyEv.box_prize
                     ? `<span class="chip chip-ok">+${Number(nyEv.box_prize.rub)}&nbsp;₽</span>`
-                    : `<span class="chip ny-chip-ruby">До 10 января</span>`}
+                    : `<span class="chip ny-chip-ruby">${nyEndLabel}</span>`}
             </div>
             ${nyEv.gift_link ? `
                 <p class="meta-text">Гостевой пропуск для друга на ${Number(nyEv.friend_pass_days || 7)} дней готов к отправке</p>
                 <div class="connect-pair">
                     <button type="button" id="profileCopyGiftBtn" class="btn btn-secondary btn-sm">${_ICONS.copy} Ссылка другу</button>
-                    <button type="button" id="profileOpenWrappedBtn" class="btn btn-ghost btn-sm">Итоги ${Number(nyEv.event_year || 2026)}</button>
+                    <button type="button" id="profileOpenWrappedBtn" class="btn btn-ghost btn-sm">${nyOpenLabel}</button>
                 </div>
             ` : `
                 <p class="meta-text">Вы можете создать 1 бесплатный пропуск на ${Number(nyEv.friend_pass_days || 7)} дней для друга</p>
                 <div class="connect-pair">
                     <button type="button" id="profileCreateGiftBtn" class="btn btn-secondary btn-sm">Создать пропуск</button>
-                    <button type="button" id="profileOpenWrappedBtn" class="btn btn-ghost btn-sm">Итоги ${Number(nyEv.event_year || 2026)}</button>
+                    <button type="button" id="profileOpenWrappedBtn" class="btn btn-ghost btn-sm">${nyOpenLabel}</button>
                 </div>
             `}
         </section>

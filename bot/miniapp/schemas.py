@@ -415,5 +415,12 @@ class PaymentsMaintenancePayload(BaseModel):
 
 
 class NyEventTogglePayload(BaseModel):
-    enabled: bool
+    mode: Literal["auto", "force_on", "force_off"] | None = None
+    enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def require_mode_or_enabled(self) -> "NyEventTogglePayload":
+        if self.mode is None and self.enabled is None:
+            raise ValueError("Укажите mode ('auto' | 'force_on' | 'force_off') или enabled")
+        return self
 

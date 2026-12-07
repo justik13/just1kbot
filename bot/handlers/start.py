@@ -15,7 +15,10 @@ from aiogram.types import CallbackQuery, Message
 from cachetools import TTLCache
 
 from bot import texts
-from bot.keyboards.notifications import get_referral_onboarding_keyboard
+from bot.keyboards.notifications import (
+    get_action_notification_keyboard,
+    get_referral_onboarding_keyboard,
+)
 from bot.keyboards.start import build_start_inline_keyboard
 from config.constants import DEFAULT_FALLBACK_BOT_USERNAME, REFERRAL_WELCOME_DISCOUNT_PERCENT
 from config.enums import WhiteInternetStatus
@@ -253,7 +256,59 @@ async def cmd_start(message: Message) -> None:
         await safe_send_message(message.bot, message.chat.id, texts.START_TECHNICAL_ERROR)
         return
 
-    if getattr(db_user, "is_newly_referred", False) and db_user.referred_by:
+    sender_notified_by_gift = False
+    if (
+        gift_result is not None
+        and gift_result.status == "claimed"
+        and gift_result.sender_telegram_id
+    ):
+        bot_inst = message.bot
+        sender_tg_id = gift_result.sender_telegram_id
+        friend_label = (
+            f"@{safe(db_user.username)}"
+            if db_user.username
+            else safe(db_user.first_name or f"ID {db_user.telegram_id}")
+        )
+        ref_extra = (
+            f"\nОн также закреплён за вами в партнёрской программе ({referrer_rate_pct or 15}% с оплат)."
+            if gift_result.referrer_attached
+            else ""
+        )
+        gift_push_text = (
+            "<b>Новогодний пропуск активирован</b>\n"
+            f"Ваш друг ({friend_label}) активировал подарочный доступ на <b>{gift_result.days} дней</b>.{ref_extra}"
+        )
+        sender_notified_by_gift = bool(
+            gift_result.referrer_attached and db_user.referred_by == sender_tg_id
+        )
+
+        async def _send_gift_claimed_push() -> None:
+            try:
+                await safe_send_message(
+                    bot_inst,
+                    sender_tg_id,
+                    gift_push_text,
+                    reply_markup=get_action_notification_keyboard(
+                        texts.BTN_OPEN_CABINET, tab="profile"
+                    ),
+                    message_effect_id=EFFECT_LIKE,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to send NY gift claimed push to %s: %s",
+                    sender_tg_id,
+                    exc,
+                )
+
+        gift_task = asyncio.create_task(_send_gift_claimed_push())
+        _background_tasks.add(gift_task)
+        gift_task.add_done_callback(_background_tasks.discard)
+
+    if (
+        not sender_notified_by_gift
+        and getattr(db_user, "is_newly_referred", False)
+        and db_user.referred_by
+    ):
         bot_inst = message.bot
         ref_tg_id = db_user.referred_by
         referred_label = (

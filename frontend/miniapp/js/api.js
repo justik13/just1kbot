@@ -188,10 +188,10 @@ export const api = {
             method: "POST",
             body: JSON.stringify({ enabled }),
         }),
-    setNyEventEnabled: (enabled) =>
+    setNyEventMode: (mode) =>
         requestJson("/api/app/admin/settings/ny-event", {
             method: "POST",
-            body: JSON.stringify({ enabled }),
+            body: JSON.stringify({ mode }),
         }),
 
     // User cabinet
