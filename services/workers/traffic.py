@@ -479,20 +479,32 @@ async def _traffic_sync_once(bot: Bot | None = None):
 
                 matching_uuids = list(norm_vless_stats.keys())
                 if matching_uuids:
-                    # 1. Process VLESS Subscriptions (read candidates first, then per-sub atomic tx)
+                    query_uuids = list({
+                        cand
+                        for raw_k in vless_stats
+                        if isinstance(raw_k, str) and raw_k.strip()
+                        for cand in (raw_k.strip(), raw_k.strip().lower())
+                    })
+                    # 1. Process VLESS Subscriptions (read candidates + snapshots first, then per-sub atomic tx)
                     candidate_subs = []
                     async with session_scope() as session:
                         from database.models import UserDevice
 
                         dev_stmt = (
-                            select(VlessSubscription.id, UserDevice.device_uuid, VlessSubscription.user_id)
+                            select(
+                                VlessSubscription.id,
+                                UserDevice.device_uuid,
+                                VlessSubscription.user_id,
+                                VlessSubscription.node_traffic_snapshots,
+                            )
                             .join(UserDevice, UserDevice.user_id == VlessSubscription.user_id)
-                            .where(func.lower(UserDevice.device_uuid).in_(matching_uuids))
+                            .where(UserDevice.device_uuid.in_(query_uuids))
                             .order_by(VlessSubscription.user_id, VlessSubscription.id)
                         )
                         candidate_subs = list((await session.execute(dev_stmt)).all())
 
-                    for sub_id, sub_uuid, _sub_uid in candidate_subs:
+                    str_epoch = str(node_epoch)
+                    for sub_id, sub_uuid, _sub_uid, row_snapshots in candidate_subs:
                         norm_sub_uuid = str(sub_uuid or "").strip().lower()
                         stats = norm_vless_stats.get(norm_sub_uuid)
                         if not isinstance(stats, dict):
@@ -503,6 +515,16 @@ async def _traffic_sync_once(bot: Bot | None = None):
                             uplink = max(0, int(raw_up) if raw_up is not None else 0)
                             downlink = max(0, int(raw_down) if raw_down is not None else 0)
                         except (ValueError, TypeError):
+                            continue
+                        snapshots = row_snapshots if isinstance(row_snapshots, dict) else {}
+                        snap_key = f"{server_id}:{sub_uuid}"
+                        prev_snap = snapshots.get(snap_key)
+                        if (
+                            isinstance(prev_snap, dict)
+                            and prev_snap.get("epoch") == str_epoch
+                            and int(prev_snap.get("up", 0) or 0) == uplink
+                            and int(prev_snap.get("down", 0) or 0) == downlink
+                        ):
                             continue
                         try:
                             async with session_scope() as session:
@@ -535,7 +557,18 @@ async def _traffic_sync_once(bot: Bot | None = None):
                     # 2. Process White Internet Subscriptions across all active WI ru_hubs
                     async with session_scope() as session:
                         wi_stmt = (
-                            select(WhiteInternetSubscription.id, WhiteInternetSubscription.uuid, WhiteInternetSubscription.user_id)
+                            select(
+                                WhiteInternetSubscription.id,
+                                WhiteInternetSubscription.uuid,
+                                WhiteInternetSubscription.user_id,
+                                WhiteInternetSubscription.node_traffic_snapshots,
+                                WhiteInternetSubscription.status,
+                                WhiteInternetSubscription.base_traffic_bytes,
+                                WhiteInternetSubscription.extra_traffic_bytes,
+                                WhiteInternetSubscription.traffic_used_bytes,
+                                WhiteInternetSubscription.traffic_overage_bytes,
+                                WhiteInternetSubscription.notified_90p,
+                            )
                             .where(
                                 WhiteInternetSubscription.status.in_([
                                     WhiteInternetStatus.ACTIVE,
@@ -546,7 +579,7 @@ async def _traffic_sync_once(bot: Bot | None = None):
                             .order_by(WhiteInternetSubscription.user_id, WhiteInternetSubscription.id)
                         )
                         candidate_wi_subs = list((await session.execute(wi_stmt)).all())
-                        wi_user_ids = [uid for _sid, _suuid, uid in candidate_wi_subs if uid]
+                        wi_user_ids = [row[2] for row in candidate_wi_subs if row[2]]
                         wi_dev_map: dict[int, list[str]] = {}
                         if wi_user_ids:
                             from database.models import UserDevice
@@ -566,7 +599,19 @@ async def _traffic_sync_once(bot: Bot | None = None):
                         str(k).lower(): v for k, v in wi_stats.items() if isinstance(k, str)
                     }
                     wi_matching_norm = {str(u).lower() for u in wi_matching_uuids}
-                    for wi_sub_id, wi_sub_uuid, wi_sub_uid in candidate_wi_subs:
+                    str_wi_epoch = str(node_epoch or "")
+                    for (
+                        wi_sub_id,
+                        wi_sub_uuid,
+                        wi_sub_uid,
+                        row_snapshots,
+                        row_status,
+                        row_base_bytes,
+                        row_extra_bytes,
+                        row_used_bytes,
+                        row_overage_bytes,
+                        row_notified_90p,
+                    ) in candidate_wi_subs:
                         tracked_uuids = [
                             u
                             for u in ({wi_sub_uuid, *wi_dev_map.get(wi_sub_uid, [])})
@@ -589,6 +634,32 @@ async def _traffic_sync_once(bot: Bot | None = None):
                             except (ValueError, TypeError):
                                 continue
                         if not per_uuid_stats:
+                            continue
+
+                        snapshots = row_snapshots if isinstance(row_snapshots, dict) else {}
+                        has_stats_change = False
+                        for t_uuid, up_val, down_val in per_uuid_stats:
+                            prev_snap = snapshots.get(f"{server_id}:{t_uuid}")
+                            if (
+                                not isinstance(prev_snap, dict)
+                                or str(prev_snap.get("epoch") or "") != str_wi_epoch
+                                or int(prev_snap.get("up", 0) or 0) != up_val
+                                or int(prev_snap.get("down", 0) or 0) != down_val
+                            ):
+                                has_stats_change = True
+                                break
+
+                        total_quota_pre = (row_base_bytes or 0) + (row_extra_bytes or 0)
+                        used_pre = max(0, (row_used_bytes or 0) - (row_overage_bytes or 0))
+                        needs_90p_check = bool(
+                            bot is not None
+                            and wi_sub_id not in _in_flight_90p_subs
+                            and not row_notified_90p
+                            and row_status == WhiteInternetStatus.ACTIVE
+                            and total_quota_pre > 0
+                            and used_pre >= (0.90 * total_quota_pre)
+                        )
+                        if not has_stats_change and not needs_90p_check:
                             continue
 
                         try:

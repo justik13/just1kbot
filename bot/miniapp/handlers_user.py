@@ -50,7 +50,6 @@ from config.tariffs import (
 from database.connection import session_scope
 from database.models import Order, User
 from database.repositories import (
-    servers_repo,
     user_devices_repo,
     vless_subscription_repo,
     white_internet_repo,
@@ -1196,48 +1195,12 @@ async def api_user_device_priority_handler(request: web.Request) -> web.Response
             wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
             wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
             await session.flush()
-            wi_hubs = await servers_repo.get_wi_capable_ru_hubs(session)
-            targets = [
-                (h.api_url, h.api_key, h.xray_instance_epoch)
-                for h in wi_hubs
-                if h.api_url and h.api_key
-            ]
-            ver_snap = int(wi_sub.desired_version or 1)
-            if targets:
-                from database.connection import queue_post_commit_task
-                from services.xray_node_client import XrayNodeClient
-
-                async def _sync_bi_priority_devices() -> None:
-                    async with XrayNodeClient(timeout=5.0) as client:
-                        for srv_url, srv_key, epoch in targets:
-                            for u_on in assigned_uuids:
-                                try:
-                                    await client.sync_client(
-                                        srv_url,
-                                        srv_key,
-                                        client_uuid=u_on,
-                                        is_active=True,
-                                        version=ver_snap,
-                                        expected_node_epoch=epoch,
-                                        service="white_internet",
-                                    )
-                                except Exception as exc:
-                                    logger.debug("BI priority provision %s failed: %s", u_on, exc)
-                            for u_off in displaced_uuids:
-                                try:
-                                    await client.sync_client(
-                                        srv_url,
-                                        srv_key,
-                                        client_uuid=u_off,
-                                        is_active=False,
-                                        version=ver_snap,
-                                        expected_node_epoch=epoch,
-                                        service="white_internet",
-                                    )
-                                except Exception as exc:
-                                    logger.debug("BI priority deprovision %s failed: %s", u_off, exc)
-
-                queue_post_commit_task(session, _sync_bi_priority_devices)
+            await WhiteInternetService.queue_inline_sync(
+                session,
+                wi_sub,
+                reason="bi_priority",
+                force=True,
+            )
 
         return web.json_response({"ok": True, "priority": payload.priority})
 

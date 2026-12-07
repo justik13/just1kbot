@@ -152,20 +152,43 @@ class WhiteInternetService:
         idem_key = f"{reason}:{sub_id_snap}:{ver_snap}:{force}"
 
         async def _post_commit_sync() -> None:
-            async with session_scope() as bg_sess:
-                bg_sub = await white_internet_repo.get_subscription_by_id(bg_sess, sub_id_snap)
+            async with session_scope() as read_sess:
+                bg_sub = await white_internet_repo.get_subscription_by_id(read_sess, sub_id_snap)
                 if bg_sub is None or bg_sub.status not in (
                     WhiteInternetStatus.ACTIVE,
                     WhiteInternetStatus.PENDING,
                 ):
                     return
-                if force or bg_sub.provisioning_status in pending_statuses:
-                    await cls._try_inline_sync_multi(
-                        bg_sess,
-                        bg_sub,
-                        target_hubs,
-                        idempotency_key=idem_key,
-                    )
+                if not force and bg_sub.provisioning_status not in pending_statuses:
+                    return
+                sync_inputs = await cls._collect_inline_sync_inputs(read_sess, bg_sub)
+                if sync_inputs is None:
+                    return
+                target_version, all_uuids, displaced_dev_uuids = sync_inputs
+
+            synced_states, all_ok = await cls._sync_hubs_http(
+                target_hubs,
+                all_uuids,
+                displaced_dev_uuids,
+                target_version,
+                idempotency_key=idem_key,
+            )
+
+            async with session_scope() as write_sess:
+                locked_sub = await white_internet_repo.get_subscription_with_lock(
+                    write_sess, sub_id_snap
+                )
+                if locked_sub is None:
+                    return
+                active_hubs = await cls.get_hub_nodes(write_sess)
+                await cls._apply_inline_sync_results(
+                    write_sess,
+                    locked_sub,
+                    target_version,
+                    synced_states,
+                    all_ok,
+                    active_hubs=active_hubs,
+                )
 
         queue_post_commit_task(session, _post_commit_sync)
 
@@ -534,17 +557,12 @@ class WhiteInternetService:
         return await white_internet_repo.apply_due_downgrades(session, now=now)
 
     @classmethod
-    async def _try_inline_sync_multi(
+    async def _collect_inline_sync_inputs(
         cls,
         session: AsyncSession,
         sub: WhiteInternetSubscription,
-        target_hubs: list[tuple[int, str, str, str | None]],
-        *,
-        idempotency_key: str,
-    ) -> bool:
-        """Best-effort inline sync across all active WI ru_hub nodes."""
-        if not target_hubs:
-            return False
+    ) -> tuple[int, list[str], list[str]] | None:
+        """Validate subscription state and gather active/displaced UUIDs for node sync."""
         now = now_utc()
         sub_exp = sub.expires_at
         if sub_exp is not None and sub_exp.tzinfo is None:
@@ -553,9 +571,8 @@ class WhiteInternetService:
             sub.status not in (WhiteInternetStatus.PENDING, WhiteInternetStatus.ACTIVE)
             or (sub_exp is not None and sub_exp <= now)
         ):
-            return False
+            return None
         from database.repositories import user_devices_repo
-        from sqlalchemy.orm.attributes import flag_modified
 
         wi_limit = _effective_device_limit(sub)
         devices = await user_devices_repo.list_user_devices(
@@ -573,74 +590,176 @@ class WhiteInternetService:
         ]
         all_uuids = list(dict.fromkeys([sub.uuid, *assigned_dev_uuids]))
         target_version = sub.desired_version or 1
-        node_sync_state = dict(getattr(sub, "node_sync_state", None) or {})
+        return target_version, all_uuids, displaced_dev_uuids
+
+    @classmethod
+    async def _sync_hubs_http(
+        cls,
+        target_hubs: list[tuple[int, str, str, str | None]],
+        all_uuids: list[str],
+        displaced_dev_uuids: list[str],
+        target_version: int,
+        *,
+        idempotency_key: str,
+    ) -> tuple[dict[str, dict[str, Any]], bool]:
+        """Execute concurrent HTTP client sync across target WI ru_hub nodes outside DB transactions."""
+        synced_states: dict[str, dict[str, Any]] = {}
         all_ok = True
+
+        async def _sync_one_hub(
+            xray_client: XrayNodeClient,
+            srv_id: int,
+            api_url: str,
+            api_key: str,
+            node_epoch: str | None,
+        ) -> tuple[int, bool, str]:
+            hub_ok = True
+            for c_uuid in all_uuids:
+                try:
+                    resp = await xray_client.sync_client(
+                        api_url,
+                        api_key,
+                        client_uuid=c_uuid,
+                        is_active=True,
+                        version=target_version,
+                        expected_node_epoch=node_epoch,
+                        idempotency_key=f"{idempotency_key}:{srv_id}:{c_uuid}",
+                        service="white_internet",
+                    )
+                    sync_res = resp.result if hasattr(resp, "result") else resp[0]
+                    if sync_res == SyncResult.ALREADY_NEWER:
+                        inv_ok, inv_data, _ = await xray_client.get_inventory(
+                            api_url, api_key, client_ids=[c_uuid], service="white_internet"
+                        )
+                        client_inv = (inv_data or {}).get("inventory", {}).get(c_uuid) if inv_ok else None
+                        if not client_inv or client_inv.get("observed_state") != "active":
+                            hub_ok = False
+                    elif sync_res != SyncResult.APPLIED:
+                        hub_ok = False
+                except Exception as exc:
+                    logger.warning("Inline WI sync failed for %s on hub %s: %s", c_uuid, srv_id, exc)
+                    hub_ok = False
+
+            for disp_uuid in displaced_dev_uuids:
+                if disp_uuid and disp_uuid not in all_uuids:
+                    try:
+                        await xray_client.sync_client(
+                            api_url,
+                            api_key,
+                            client_uuid=disp_uuid,
+                            is_active=False,
+                            version=target_version,
+                            expected_node_epoch=node_epoch,
+                            service="white_internet",
+                        )
+                    except Exception as exc:
+                        logger.debug("Inline WI deprovision failed for displaced %s: %s", disp_uuid, exc)
+
+            return srv_id, hub_ok, (node_epoch or "")
 
         try:
             async with XrayNodeClient(timeout=4.0) as xray_client:
-                for srv_id, api_url, api_key, node_epoch in target_hubs:
-                    hub_ok = True
-                    for c_uuid in all_uuids:
-                        try:
-                            resp = await xray_client.sync_client(
-                                api_url,
-                                api_key,
-                                client_uuid=c_uuid,
-                                is_active=True,
-                                version=target_version,
-                                expected_node_epoch=node_epoch,
-                                idempotency_key=f"{idempotency_key}:{srv_id}:{c_uuid}",
-                                service="white_internet",
-                            )
-                            sync_res = resp.result if hasattr(resp, "result") else resp[0]
-                            if sync_res == SyncResult.ALREADY_NEWER:
-                                inv_ok, inv_data, _ = await xray_client.get_inventory(
-                                    api_url, api_key, client_ids=[c_uuid], service="white_internet"
-                                )
-                                client_inv = (inv_data or {}).get("inventory", {}).get(c_uuid) if inv_ok else None
-                                if not client_inv or client_inv.get("observed_state") != "active":
-                                    hub_ok = False
-                            elif sync_res != SyncResult.APPLIED:
-                                hub_ok = False
-                        except Exception as exc:
-                            logger.warning("Inline WI sync failed for %s on hub %s: %s", c_uuid, srv_id, exc)
-                            hub_ok = False
-                    for disp_uuid in displaced_dev_uuids:
-                        if disp_uuid and disp_uuid != sub.uuid:
-                            try:
-                                await xray_client.sync_client(
-                                    api_url,
-                                    api_key,
-                                    client_uuid=disp_uuid,
-                                    is_active=False,
-                                    version=target_version,
-                                    expected_node_epoch=node_epoch,
-                                    service="white_internet",
-                                )
-                            except Exception as exc:
-                                logger.debug("Inline WI deprovision failed for displaced %s: %s", disp_uuid, exc)
-                    if hub_ok:
-                        node_sync_state[str(srv_id)] = {
-                            "version": target_version,
-                            "epoch": node_epoch or "",
-                            "active": True,
-                        }
-                    else:
-                        all_ok = False
+                hub_results = await asyncio.gather(
+                    *(
+                        _sync_one_hub(xray_client, srv_id, api_url, api_key, node_epoch)
+                        for srv_id, api_url, api_key, node_epoch in target_hubs
+                    ),
+                    return_exceptions=False,
+                )
+            for srv_id, hub_ok, epoch_str in hub_results:
+                if hub_ok:
+                    synced_states[str(srv_id)] = {
+                        "version": target_version,
+                        "epoch": epoch_str,
+                        "active": True,
+                    }
+                else:
+                    all_ok = False
         except Exception as exc:
             logger.warning("Inline multi-hub WI sync error: %s", exc)
             all_ok = False
 
-        sub.node_sync_state = node_sync_state
-        flag_modified(sub, "node_sync_state")
-        if all_ok:
+        return synced_states, all_ok
+
+    @classmethod
+    async def _apply_inline_sync_results(
+        cls,
+        session: AsyncSession,
+        sub: WhiteInternetSubscription,
+        target_version: int,
+        synced_states: dict[str, dict[str, Any]],
+        all_ok: bool,
+        *,
+        active_hubs: list[Server] | None = None,
+    ) -> bool:
+        """Merge synced hub state onto the locked subscription and advance status if all hubs agree."""
+        from sqlalchemy.orm.attributes import flag_modified
+
+        node_sync_state = dict(getattr(sub, "node_sync_state", None) or {})
+        if synced_states:
+            node_sync_state.update(synced_states)
+            sub.node_sync_state = node_sync_state
+            flag_modified(sub, "node_sync_state")
+
+        version_current = (sub.desired_version or 1) == target_version
+        all_ready = bool(all_ok)
+        if all_ready and active_hubs is not None:
+            for hub in active_hubs:
+                if not (hub.api_url and hub.api_key):
+                    continue
+                entry = node_sync_state.get(str(hub.id))
+                if (
+                    not isinstance(entry, dict)
+                    or entry.get("active") is not True
+                    or (entry.get("version") or 0) < target_version
+                    or (bool(hub.xray_instance_epoch) and entry.get("epoch") != hub.xray_instance_epoch)
+                ):
+                    all_ready = False
+                    break
+
+        if (
+            all_ready
+            and version_current
+            and sub.status in (WhiteInternetStatus.PENDING, WhiteInternetStatus.ACTIVE)
+        ):
             sub.actual_version = target_version
-            if (sub.desired_version or 1) == target_version:
-                sub.status = WhiteInternetStatus.ACTIVE
-                sub.provisioning_status = WhiteInternetProvisioningStatus.ACTIVE
+            sub.status = WhiteInternetStatus.ACTIVE
+            sub.provisioning_status = WhiteInternetProvisioningStatus.ACTIVE
             sub.last_synced_at = now_utc()
+
         await session.flush()
-        return all_ok
+        return all_ready
+
+    @classmethod
+    async def _try_inline_sync_multi(
+        cls,
+        session: AsyncSession,
+        sub: WhiteInternetSubscription,
+        target_hubs: list[tuple[int, str, str, str | None]],
+        *,
+        idempotency_key: str,
+    ) -> bool:
+        """Best-effort inline sync across all target WI ru_hub nodes."""
+        if not target_hubs:
+            return False
+        sync_inputs = await cls._collect_inline_sync_inputs(session, sub)
+        if sync_inputs is None:
+            return False
+        target_version, all_uuids, displaced_dev_uuids = sync_inputs
+        synced_states, all_ok = await cls._sync_hubs_http(
+            target_hubs,
+            all_uuids,
+            displaced_dev_uuids,
+            target_version,
+            idempotency_key=idempotency_key,
+        )
+        return await cls._apply_inline_sync_results(
+            session,
+            sub,
+            target_version,
+            synced_states,
+            all_ok,
+        )
 
     @classmethod
     async def deactivate_user_subscriptions(

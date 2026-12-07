@@ -95,6 +95,10 @@ _ASSET_CACHE_HEADERS = {
     "Expires": "0",
 }
 
+_IMMUTABLE_ASSET_HEADERS = {
+    "Cache-Control": "public, max-age=31536000, immutable",
+}
+
 
 def _compute_miniapp_asset_version() -> str:
     """Compute startup content hash across Mini App frontend assets for cache-busting."""
@@ -181,16 +185,19 @@ async def miniapp_asset_handler(request: web.Request) -> web.Response:
     if not content_type:
         return web.Response(status=404, text="Not Found")
 
-    headers = (
-        {"Cache-Control": "public, max-age=604800"}
-        if rel_path.startswith("guides/")
-        else _ASSET_CACHE_HEADERS
-    )
+    version_matched = (request.query.get("v") or "").strip() == _MINIAPP_ASSET_VERSION
+    if rel_path.startswith("guides/"):
+        headers = {"Cache-Control": "public, max-age=604800"}
+    elif version_matched and rel_path != "index.html":
+        headers = _IMMUTABLE_ASSET_HEADERS
+    else:
+        headers = _ASSET_CACHE_HEADERS
+
     if not rel_path.startswith("guides/") and target.suffix.lower() in {".js", ".css", ".html"}:
         rewritten = _get_rewritten_text_asset(target)
         is_html = target.suffix.lower() == ".html"
         resp_headers = dict(_NO_CACHE_HEADERS if is_html else headers)
-        if not is_html:
+        if not is_html and not version_matched:
             etag = f'"{_MINIAPP_ASSET_VERSION}"'
             resp_headers["ETag"] = etag
             if_none_match = (request.headers.get("If-None-Match") or "").strip()
