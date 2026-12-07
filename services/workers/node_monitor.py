@@ -88,6 +88,7 @@ REQUIRED_BRIDGE_SUCCESSES = 5  # Требуется 5 циклов успеха 
 BRIDGE_BLOCK_COOLDOWN_SECONDS = 900.0  # Минимум 15 минут удержания блокировки моста перед возвратом
 BRIDGE_FLAP_WINDOW_SECONDS = 3600.0  # Окно (1 час) для эскалации cooldown при повторном флаппинге
 BRIDGE_MAX_FLAP_BACKOFF_EXP = 2  # Максимум x4 (15 -> 30 -> 60 мин) при повторном флаппинге
+BRIDGE_HEALTH_DB_HEARTBEAT_SECONDS = 3600.0  # Редкая фиксация healthy heartbeat в БД без ежеминутных записей
 INGRESS_RETRY_DELAY = 1.5  # Базовая задержка перед повторным запросом зонда при ошибке/таймауте
 INGRESS_PROBE_TOTAL_TIMEOUT = 30.0  # Максимальное время синтетического ingress-зонда
 INGRESS_PROBE_CONNECT_TIMEOUT = 25.0  # Запас на трансграничный TLS handshake при пиках нагрузки
@@ -209,6 +210,8 @@ class ServerMonitorState:
         self.consecutive_cdn_successes: int = 0
         self.cdn_problem_started_at: float | None = None
         self.last_cdn_reminder_at: float | None = None
+        # Per-eu_hub runtime state (bot wall clock): {"probe_ts": float | None, "db_sync_ts": float, "succs": int}
+        self.bridge_runtime: dict[int, dict[str, Any]] = {}
 
     def sync_from_db_server(self, db_server: Server):
         if db_server:
@@ -704,6 +707,7 @@ async def _evaluate_ru_hub_bridge_health(
                 )
             else:
                 ru_extra = dict(fresh_ru.extra_data or {})
+                st_ru = get_server_monitor_state(server.id, fresh_ru)
                 bh_state: dict[str, dict[str, Any]] = dict(ru_extra.get("bridge_health_state") or {})
                 manual_blocked = extract_extra_int_id_set(ru_extra, "manual_blocked_eu_ids")
                 live_online_eu_ids = {
@@ -721,6 +725,7 @@ async def _evaluate_ru_hub_bridge_health(
                 new_blocked = {eid for eid in prev_blocked if eid in active_auto_eu_ids}
                 bh_changed = new_blocked != prev_blocked
                 now_wall = time.time()
+                next_runtime: dict[int, dict[str, Any]] = {}
 
                 # Prune state entries only for deleted/disabled/manually-excluded eu_hubs (not transient WAITING_CONFIRMATION)
                 for stale_k in list(bh_state.keys()):
@@ -763,13 +768,17 @@ async def _evaluate_ru_hub_bridge_health(
                     eu_key = str(eu_srv.id)
                     entry = dict(bh_state.get(eu_key) or {})
                     was_blocked = bool(entry.get("blocked", False))
+                    prev_fails = int(entry.get("fails", 0) or 0)
+                    prev_succs = int(entry.get("successes", 0) or 0)
+                    prev_error = entry.get("last_error")
+                    rt = st_ru.bridge_runtime.get(eu_srv.id) or {}
                     probe_ok = bool(probe_info.get("ok", False))
                     err_detail = str(probe_info.get("error") or "probe failed")
                     raw_checked_at = probe_info.get("checked_at")
                     probe_checked_at = float(raw_checked_at) if isinstance(raw_checked_at, (int, float)) else None
-                    is_duplicate_sample = (
-                        probe_checked_at is not None
-                        and entry.get("last_checked_at") == probe_checked_at
+                    is_duplicate_sample = probe_checked_at is not None and (
+                        entry.get("last_checked_at") == probe_checked_at
+                        or rt.get("probe_ts") == probe_checked_at
                     )
 
                     if is_duplicate_sample:
@@ -788,15 +797,19 @@ async def _evaluate_ru_hub_bridge_health(
                                 _maybe_queue_reminder(entry, eu_key, eu_srv, eu_ip, err_detail)
                         continue
 
-                    if probe_checked_at is not None:
-                        entry["last_checked_at"] = probe_checked_at
-
                     if not probe_ok:
-                        fails = int(entry.get("fails", 0) or 0) + 1
+                        if probe_checked_at is not None:
+                            entry["last_checked_at"] = probe_checked_at
+                        fails = prev_fails + 1
                         entry["fails"] = fails
                         entry["successes"] = 0
                         entry["last_error"] = err_detail
                         bh_changed = True
+                        next_runtime[eu_srv.id] = {
+                            "probe_ts": probe_checked_at,
+                            "db_sync_ts": now_wall,
+                            "succs": 0,
+                        }
 
                         if not was_blocked and fails >= REQUIRED_BRIDGE_FAILS:
                             last_unblocked_at = entry.get("last_unblocked_at")
@@ -845,10 +858,9 @@ async def _evaluate_ru_hub_bridge_health(
                                 else:
                                     _maybe_queue_reminder(entry, eu_key, eu_srv, eu_ip, err_detail)
                     else:
-                        succs = int(entry.get("successes", 0) or 0) + 1
-                        entry["successes"] = succs
-                        entry["fails"] = 0
-                        entry["last_error"] = None
+                        steady_healthy = (not was_blocked) and prev_fails == 0 and not prev_error and prev_succs >= 1
+                        base_succs = max(prev_succs, int(rt.get("succs") or 0)) if steady_healthy else prev_succs
+                        succs = base_succs + 1
                         unblock_not_before = entry.get("unblock_not_before")
                         if isinstance(unblock_not_before, (int, float)):
                             cooldown_elapsed = now_wall >= float(unblock_not_before)
@@ -858,29 +870,51 @@ async def _evaluate_ru_hub_bridge_health(
                                 not isinstance(started, (int, float))
                                 or (now_wall - float(started)) >= BRIDGE_BLOCK_COOLDOWN_SECONDS
                             )
-                        if was_blocked and succs >= REQUIRED_BRIDGE_SUCCESSES and cooldown_elapsed:
-                            entry["blocked"] = False
-                            entry["started_at"] = None
-                            entry["last_reminder_at"] = None
-                            entry["last_unblocked_at"] = now_wall
-                            entry.pop("unblock_not_before", None)
-                            entry.pop("problem_alert_sent", None)
-                            new_blocked.discard(eu_srv.id)
-                            bridge_alerts_to_send.append((
-                                "restored",
-                                eu_key,
-                                ALERT_BRIDGE_TSPU_RESTORED.format(
-                                    ru_name=safe(server.name),
-                                    ru_id=server.id,
-                                    eu_name=safe(eu_srv.name),
-                                    eu_id=eu_srv.id,
-                                    eu_ip=safe(eu_ip),
-                                ),
-                                None,
-                            ))
-                        elif was_blocked:
-                            new_blocked.add(eu_srv.id)
-                        bh_changed = True
+                        last_db_sync = rt.get("db_sync_ts")
+                        heartbeat_due = (
+                            not isinstance(last_db_sync, (int, float))
+                            or (now_wall - float(last_db_sync)) >= BRIDGE_HEALTH_DB_HEARTBEAT_SECONDS
+                        )
+                        if not steady_healthy or heartbeat_due:
+                            if probe_checked_at is not None:
+                                entry["last_checked_at"] = probe_checked_at
+                            entry["successes"] = succs
+                            entry["fails"] = 0
+                            entry["last_error"] = None
+                            if was_blocked and succs >= REQUIRED_BRIDGE_SUCCESSES and cooldown_elapsed:
+                                entry["blocked"] = False
+                                entry["started_at"] = None
+                                entry["last_reminder_at"] = None
+                                entry["last_unblocked_at"] = now_wall
+                                entry.pop("unblock_not_before", None)
+                                entry.pop("problem_alert_sent", None)
+                                new_blocked.discard(eu_srv.id)
+                                bridge_alerts_to_send.append((
+                                    "restored",
+                                    eu_key,
+                                    ALERT_BRIDGE_TSPU_RESTORED.format(
+                                        ru_name=safe(server.name),
+                                        ru_id=server.id,
+                                        eu_name=safe(eu_srv.name),
+                                        eu_id=eu_srv.id,
+                                        eu_ip=safe(eu_ip),
+                                    ),
+                                    None,
+                                ))
+                            elif was_blocked:
+                                new_blocked.add(eu_srv.id)
+                            bh_changed = True
+                            next_runtime[eu_srv.id] = {
+                                "probe_ts": probe_checked_at,
+                                "db_sync_ts": now_wall,
+                                "succs": succs,
+                            }
+                        else:
+                            next_runtime[eu_srv.id] = {
+                                "probe_ts": probe_checked_at if probe_checked_at is not None else rt.get("probe_ts"),
+                                "db_sync_ts": last_db_sync,
+                                "succs": succs,
+                            }
 
                     bh_state[eu_key] = entry
 
@@ -910,6 +944,11 @@ async def _evaluate_ru_hub_bridge_health(
                         ru_extra.pop("bridge_problem", None)
                     await update_server(session, fresh_ru, extra_data=ru_extra)
                     server.extra_data = ru_extra
+                    for stale_eid in [eid for eid in st_ru.bridge_runtime if eid not in active_auto_eu_ids]:
+                        st_ru.bridge_runtime.pop(stale_eid, None)
+                    st_ru.bridge_runtime.update(next_runtime)
+                elif not (bh_changed or bridge_problem_changed) and next_runtime:
+                    st_ru.bridge_runtime.update(next_runtime)
 
     sent_bridge_timestamps: list[tuple[str, str, float]] = []
     for alert_kind, eu_key, b_alert, reminder_ts in bridge_alerts_to_send:
