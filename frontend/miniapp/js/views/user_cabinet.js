@@ -1996,7 +1996,10 @@ function _renderProfileTab(body, d, reload, onBack, root) {
                     ? `<span class="chip chip-ok">+${Number(nyEv.box_prize.rub)}&nbsp;₽</span>`
                     : `<span class="chip ny-chip-ruby">${nyEndLabel}</span>`}
             </div>
-            ${nyEv.gift_link ? `
+            ${nyEv.gift_claimed ? `
+                <p class="meta-text">Гостевой пропуск на ${Number(nyEv.friend_pass_days || 7)} дней активирован другом</p>
+                <button type="button" id="profileOpenWrappedBtn" class="btn btn-secondary btn-sm" style="width:100%;">${nyOpenLabel}</button>
+            ` : nyEv.gift_link ? `
                 <p class="meta-text">Гостевой пропуск для друга на ${Number(nyEv.friend_pass_days || 7)} дней готов к отправке</p>
                 <div class="connect-pair">
                     <button type="button" id="profileCopyGiftBtn" class="btn btn-secondary btn-sm">${_ICONS.copy} Ссылка другу</button>
@@ -2138,13 +2141,14 @@ function _renderProfileTab(body, d, reload, onBack, root) {
             profileCreateGiftBtn.disabled = true;
             try {
                 const res = await api.createNyFriendPass();
-                if (nyEv) {
-                    nyEv.gift_token = res.gift_token;
-                    nyEv.gift_link = res.gift_link;
-                    nyEv.gift_claimed = Boolean(res.gift_claimed);
+                const targetEv = (_state.data && _state.data.ny_event) || nyEv;
+                if (targetEv) {
+                    targetEv.gift_token = res.gift_token;
+                    targetEv.gift_link = res.gift_link;
+                    targetEv.gift_claimed = Boolean(res.gift_claimed);
                 }
-                showToast("Приглашение для друга готово");
-                _renderProfileTab(body, d, reload, onBack, root);
+                showToast("Пропуск для друга готов");
+                _renderProfileTab(body, _state.data || d, reload, onBack, root);
             } catch (err) {
                 profileCreateGiftBtn.disabled = false;
                 showToast(err.message || "Не удалось создать приглашение", "error");

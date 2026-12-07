@@ -803,6 +803,12 @@ body.ny-theme .progress-fill.wi {
     color: var(--accent-emerald);
 }
 
+.ny-story-metric-val.is-date {
+    font-size: 20px;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+
 .ny-box-open-stage {
     position: relative;
     padding: 8px 0;

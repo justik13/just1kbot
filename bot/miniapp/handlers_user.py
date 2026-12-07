@@ -435,6 +435,14 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
             now=now,
         )
 
+        current_cycle = now.strftime("%Y-%m")
+        monthly_traffic_bytes = (
+            max(0, int(user.monthly_vless_bytes or 0))
+            + max(0, int(user.monthly_wi_bytes or 0))
+            if getattr(user, "traffic_cycle", None) == current_cycle
+            else 0
+        )
+
         return web.json_response({
             "ok": True,
             "server_now": now.isoformat(),
@@ -442,8 +450,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                 "created_at": user.created_at.isoformat() if user.created_at else None,
                 "total_traffic_bytes": max(0, int(user.total_traffic_bytes or 0))
                 + max(0, int(user.total_wi_traffic_bytes or 0)),
-                "monthly_traffic_bytes": max(0, int(user.monthly_vless_bytes or 0))
-                + max(0, int(user.monthly_wi_bytes or 0)),
+                "monthly_traffic_bytes": monthly_traffic_bytes,
             },
             "ny_event": ny_event,
             "grace_hours": VPN_ACCESS_GRACE_HOURS,

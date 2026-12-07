@@ -8,7 +8,7 @@ from decimal import Decimal
 import logging
 import re
 import secrets
-from typing import Any, Literal
+from typing import Any
 
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -60,7 +60,6 @@ from utils.datetime_helpers import now_utc
 
 logger = logging.getLogger(__name__)
 
-NyEventMode = Literal["auto", "force_on", "force_off"]
 _NY_EVENT_LAUNCH_LOCK_KEY = 20261210
 
 _GIFT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,24}$")
@@ -149,13 +148,9 @@ def _draw_weighted_prize() -> int:
     return NY_EVENT_PRIZE_TABLE[0][0]
 
 
-def normalize_ny_event_mode(raw: str | None) -> NyEventMode:
+def _is_setting_allowed(raw: str | None) -> bool:
     val = str(raw or "").strip().lower()
-    if val in ("force_on", "true", "1", "yes", "on"):
-        return "force_on"
-    if val in ("force_off", "false", "0", "no", "off"):
-        return "force_off"
-    return "auto"
+    return val not in ("false", "0", "no", "off", "force_off")
 
 
 def is_within_ny_event_schedule(now: datetime | None = None) -> bool:
@@ -163,9 +158,9 @@ def is_within_ny_event_schedule(now: datetime | None = None) -> bool:
     return NY_EVENT_START_AT <= ref_now < NY_EVENT_END_AT
 
 
-async def get_ny_event_mode(session: AsyncSession) -> NyEventMode:
-    raw = await get_system_setting(session, NY_EVENT_SETTING_KEY, "auto")
-    return normalize_ny_event_mode(raw)
+async def is_ny_event_allowed(session: AsyncSession) -> bool:
+    raw = await get_system_setting(session, NY_EVENT_SETTING_KEY, "true")
+    return _is_setting_allowed(raw)
 
 
 async def is_ny_event_enabled(
@@ -173,12 +168,9 @@ async def is_ny_event_enabled(
     *,
     now: datetime | None = None,
 ) -> bool:
-    mode = await get_ny_event_mode(session)
-    if mode == "force_on":
-        return True
-    if mode == "force_off":
+    if not is_within_ny_event_schedule(now):
         return False
-    return is_within_ny_event_schedule(now)
+    return await is_ny_event_allowed(session)
 
 
 def user_has_year_recap(user: User, *, qualified: bool) -> bool:
@@ -520,8 +512,7 @@ async def claim_friend_gift_pass(
 ) -> FriendGiftClaimResult:
     """Atomically claim a 7-day Standard guest pass for a brand-new user via /start."""
     ref_now = now_utc()
-    mode = await get_ny_event_mode(session)
-    if mode == "force_off":
+    if ref_now < NY_EVENT_START_AT or not await is_ny_event_allowed(session):
         return FriendGiftClaimResult(status="event_disabled")
 
     claim = await session.scalar(
@@ -539,13 +530,12 @@ async def claim_friend_gift_pass(
     if claim.gift_claimed_by_user_id is not None:
         return FriendGiftClaimResult(status="already_claimed")
 
-    event_active = (mode == "force_on") or is_within_ny_event_schedule(ref_now)
     within_ttl = bool(
         claim.gift_created_at is not None
         and ref_now
         <= claim.gift_created_at + timedelta(days=NY_EVENT_FRIEND_PASS_CLAIM_TTL_DAYS)
     )
-    if not event_active and not within_ttl:
+    if not is_within_ny_event_schedule(ref_now) and not within_ttl:
         return FriendGiftClaimResult(status="event_disabled")
 
     locked_recipient = await lock_account_user(session, recipient.id)
@@ -636,20 +626,33 @@ async def claim_friend_gift_pass(
 
 
 async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
-    """Return live NY2026 counters, schedule mode, and launch-push state for Admin Overview."""
+    """Return live NY2026 counters, schedule status, and launch-push state for Admin Overview."""
     ref_now = now_utc()
-    mode = await get_ny_event_mode(session)
-    enabled = (mode == "force_on") or (
-        mode == "auto" and is_within_ny_event_schedule(ref_now)
-    )
+    allowed = await is_ny_event_allowed(session)
+    enabled = allowed and is_within_ny_event_schedule(ref_now)
+    if not allowed:
+        status_label = "Выключен"
+    elif enabled:
+        status_label = "Активен"
+    elif ref_now < NY_EVENT_START_AT:
+        status_label = "Ждёт 10 дек"
+    else:
+        status_label = "Завершён"
     min_paid = Decimal(str(REFERRAL_ACTIVE_MIN_TOPUP_RUB))
 
+    debt_subq = (
+        select(AccountLedgerEntry.user_id)
+        .where(AccountLedgerEntry.bucket == "real")
+        .group_by(AccountLedgerEntry.user_id)
+        .having(func.coalesce(func.sum(AccountLedgerEntry.amount), 0) < 0)
+    )
     qualified_subq = (
         select(Order.user_id)
         .join(User, User.id == Order.user_id)
         .where(
             User.is_deleted.is_(False),
             User.financial_hold.is_(False),
+            User.id.notin_(debt_subq),
             *_real_money_order_filter(),
         )
         .group_by(Order.user_id)
@@ -689,8 +692,9 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
         launch_notified_count = 0
 
     return {
-        "mode": mode,
+        "allowed": allowed,
         "enabled": enabled,
+        "status_label": status_label,
         "schedule_label": NY_EVENT_SCHEDULE_LABEL,
         "end_label": NY_EVENT_END_LABEL,
         "event_year": NY_EVENT_YEAR,
@@ -754,8 +758,12 @@ async def maybe_send_ny_event_launch_notifications(
 
     targets: list[tuple[int, int, str]] = []
     async with session_scope() as session:
-        mode = await get_ny_event_mode(session)
-        if mode == "force_off":
+        raw_allowed = await session.scalar(
+            select(SystemSetting.value).where(
+                SystemSetting.key == NY_EVENT_SETTING_KEY
+            )
+        )
+        if not _is_setting_allowed(raw_allowed):
             return 0
 
         locked = await session.scalar(

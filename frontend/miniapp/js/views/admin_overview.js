@@ -217,16 +217,8 @@ function _renderOverviewContent(root, state, data) {
     const mtprotoUrl = state.mtprotoProxyUrl ?? "";
     const settingsLoaded = Boolean(state.incySettingsLoaded);
     const nyEv = data.ny_event || null;
-    const nyMode = nyEv ? (nyEv.mode || (nyEv.enabled ? "force_on" : "force_off")) : "auto";
-    const nyStatusChip = nyEv
-        ? (nyMode === "force_off"
-            ? `<span class="chip chip-muted">Выключен</span>`
-            : nyMode === "force_on"
-                ? `<span class="chip chip-ok">Вкл вручную</span>`
-                : (nyEv.enabled
-                    ? `<span class="chip chip-ok">Авто · активен</span>`
-                    : `<span class="chip chip-muted">Авто · ждёт старта</span>`))
-        : "";
+    const nyAllowed = nyEv ? Boolean(nyEv.allowed) : true;
+    const nyStatusLabel = nyEv ? escapeHtml(nyEv.status_label || (nyEv.enabled ? "Активен" : "Выключен")) : "";
     const nyLaunchLine = nyEv
         ? (nyEv.launch_notified_at
             ? `Рассылка старта: отправлена (${Number(nyEv.launch_notified_count || 0)} чел.)`
@@ -236,17 +228,19 @@ function _renderOverviewContent(root, state, data) {
             <section class="card">
                 <div class="row">
                     <h2 class="card-title">Новогодний ивент ${Number(nyEv.event_year || 2026)}</h2>
-                    ${nyStatusChip}
+                    <span class="chip ${nyEv.enabled ? "chip-ok" : "chip-muted"}">${nyStatusLabel}</span>
                 </div>
-                <div class="seg-tabs" id="overviewNyEventModeGroup" role="group" aria-label="Режим новогоднего ивента">
-                    <button type="button" class="seg-tab-btn ${nyMode === "auto" ? "active" : ""}" data-ny-mode="auto">Авто</button>
-                    <button type="button" class="seg-tab-btn ${nyMode === "force_on" ? "active" : ""}" data-ny-mode="force_on">Вкл сейчас</button>
-                    <button type="button" class="seg-tab-btn ${nyMode === "force_off" ? "active" : ""}" data-ny-mode="force_off">Выкл</button>
-                </div>
-                <div class="meta-text">${escapeHtml(nyEv.schedule_label || "10 дек — 1 янв (МСК)")} · ${nyLaunchLine}</div>
+                <label class="toggle-row" for="overviewNyEventChk">
+                    <span>Автозапуск по расписанию: ${escapeHtml(nyEv.schedule_label || "10 дек — 1 янв (МСК)")}</span>
+                    <span class="switch">
+                        <input id="overviewNyEventChk" type="checkbox" ${nyAllowed ? "checked" : ""}>
+                        <span class="switch-track"></span>
+                    </span>
+                </label>
+                <div class="meta-text">${nyLaunchLine}</div>
                 <div class="overview-grid">
                     <div class="pulse-card">
-                        <span class="pulse-label">Открыли итоги</span>
+                        <span class="pulse-label">Открыли ивент</span>
                         <span class="pulse-val">${Number(nyEv.views || 0)} / ${Number(nyEv.qualified_total || 0)}</span>
                         <span class="pulse-sub">Оплата от ${Number(nyEv.min_paid_rub || 67)} ₽</span>
                     </div>
@@ -425,40 +419,30 @@ function _renderOverviewContent(root, state, data) {
         });
     }
 
-    const nyModeGroup = root.querySelector("#overviewNyEventModeGroup");
-    if (nyModeGroup) {
+    const nyChk = root.querySelector("#overviewNyEventChk");
+    if (nyChk) {
         let nyInFlight = false;
-        const modeLabels = {
-            auto: "Режим ивента: Авто (10 дек — 1 янв)",
-            force_on: "Новогодний ивент включён вручную",
-            force_off: "Новогодний ивент выключен",
-        };
-        nyModeGroup.querySelectorAll("[data-ny-mode]").forEach((btn) => {
-            btn.addEventListener("click", async () => {
-                if (nyInFlight) return;
-                const nextMode = btn.dataset.nyMode;
-                const curMode = state.overviewData?.ny_event?.mode;
-                if (!nextMode || nextMode === curMode) return;
-                nyInFlight = true;
-                nyModeGroup.querySelectorAll("button").forEach((b) => { b.disabled = true; });
-                try {
-                    const res = await api.setNyEventMode(nextMode);
-                    if (res && res.ny_event && state.overviewData) {
-                        state.overviewData.ny_event = res.ny_event;
-                    }
-                    showToast(modeLabels[nextMode] || "Режим ивента обновлён");
-                    if (root.isConnected && state.overviewData) {
-                        _renderOverviewContent(root, state, state.overviewData);
-                    }
-                } catch (err) {
-                    showToast(err.message || "Не удалось изменить режим ивента", "error");
-                } finally {
-                    nyInFlight = false;
-                    if (nyModeGroup.isConnected) {
-                        nyModeGroup.querySelectorAll("button").forEach((b) => { b.disabled = false; });
-                    }
+        nyChk.addEventListener("change", async () => {
+            if (nyInFlight) return;
+            const nextVal = nyChk.checked;
+            nyInFlight = true;
+            nyChk.disabled = true;
+            try {
+                const res = await api.setNyEventEnabled(nextVal);
+                if (res && res.ny_event && state.overviewData) {
+                    state.overviewData.ny_event = res.ny_event;
                 }
-            });
+                showToast(nextVal ? "Автозапуск ивента включён (10 дек — 1 янв)" : "Новогодний ивент выключен");
+                if (root.isConnected && state.overviewData) {
+                    _renderOverviewContent(root, state, state.overviewData);
+                }
+            } catch (err) {
+                nyChk.checked = !nextVal;
+                showToast(err.message || "Не удалось изменить состояние ивента", "error");
+            } finally {
+                nyInFlight = false;
+                if (nyChk.isConnected) nyChk.disabled = false;
+            }
         });
     }
 

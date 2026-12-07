@@ -301,7 +301,7 @@ async def api_admin_payments_maintenance_post_handler(request: web.Request) -> w
 
 
 async def api_admin_ny_event_post_handler(request: web.Request) -> web.Response:
-    """Update New Year 2026 event mode ('auto' | 'force_on' | 'force_off')."""
+    """Enable or disable the scheduled New Year 2026 event (Dec 10 — Jan 1 MSK)."""
     ctx, err_resp = await require_admin_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
@@ -310,16 +310,12 @@ async def api_admin_ny_event_post_handler(request: web.Request) -> web.Response:
     if parse_err is not None or payload is None:
         return parse_err  # type: ignore[return-value]
 
-    new_mode = (
-        payload.mode
-        if payload.mode is not None
-        else ("force_on" if payload.enabled else "force_off")
-    )
+    new_val = "true" if payload.enabled else "false"
     async with session_scope() as session:
         await set_system_setting(
             session,
             key=NY_EVENT_SETTING_KEY,
-            value=new_mode,
+            value=new_val,
             updated_by=ctx.telegram_id,
         )
         await AuditService.log_action(
@@ -328,11 +324,11 @@ async def api_admin_ny_event_post_handler(request: web.Request) -> web.Response:
             action=AdminAuditAction.TOGGLE_NY_EVENT,
             target_type="system_setting",
             target_id=None,
-            details={"key": NY_EVENT_SETTING_KEY, "mode": new_mode},
+            details={"key": NY_EVENT_SETTING_KEY, "enabled": payload.enabled},
         )
         stats = await ny_event_service.get_admin_ny_event_stats(session)
 
-    logger.info("NY2026 event mode set to %s by admin %s", new_mode, ctx.telegram_id)
+    logger.info("NY2026 event allowed set to %s by admin %s", payload.enabled, ctx.telegram_id)
     return web.json_response({"ok": True, "ny_event": stats})
 
 

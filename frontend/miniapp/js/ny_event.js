@@ -648,14 +648,19 @@ function _buildReelCards(prizeTable, winningPrize) {
 function _finalizePendingPrize() {
     if (!_modal.pendingPrize || !_modal.nyEvent) return;
     _cancelModalAnimations();
+    const prize = _modal.pendingPrize;
     _modal.nyEvent.box_opened = true;
-    _modal.nyEvent.box_prize = _modal.pendingPrize;
+    _modal.nyEvent.box_prize = prize;
     const balance = _modal.pendingBalance;
     _modal.pendingPrize = null;
     _modal.pendingBalance = null;
     _modal.isRolling = false;
     if (typeof _modal.onUpdated === "function") {
-        _modal.onUpdated({ balance, refreshBalance: true });
+        _modal.onUpdated({
+            balance,
+            refreshBalance: true,
+            nyEventPatch: { box_opened: true, box_prize: prize },
+        });
     }
 }
 
@@ -956,6 +961,7 @@ function _renderNyModal(animateOpen = false) {
         const firstPaid = st.first_paid_date || st.joined_date || "";
         const daysWord = pluralRu(days, ["день", "дня", "дней"]);
         const rightVal = paidDays > 0 ? String(paidDays) : escapeHtml(firstPaid || `${year}`);
+        const rightValCls = paidDays > 0 ? "is-emerald" : "is-emerald is-date";
         const rightLbl = paidDays > 0
             ? `${pluralRu(paidDays, ["день", "дня", "дней"])} доступа оформлено`
             : "первая оплата";
@@ -970,7 +976,7 @@ function _renderNyModal(animateOpen = false) {
                     <div class="meta-text">участник Just1k</div>
                 </div>
                 <div class="ny-story-metric-col">
-                    <div class="ny-story-metric-val is-emerald">${rightVal}</div>
+                    <div class="ny-story-metric-val ${rightValCls}">${rightVal}</div>
                     <div class="meta-text">${rightLbl}</div>
                 </div>
             </div>
@@ -1219,7 +1225,11 @@ function _renderNyModal(animateOpen = false) {
                 if (res.already_opened) {
                     ev.box_opened = true;
                     ev.box_prize = res.prize;
-                    _modal.onUpdated?.({ balance: res.balance, refreshBalance: true });
+                    _modal.onUpdated?.({
+                        balance: res.balance,
+                        refreshBalance: true,
+                        nyEventPatch: { box_opened: true, box_prize: res.prize },
+                    });
                     _renderNyModal(false);
                     return;
                 }
@@ -1246,7 +1256,7 @@ function _renderNyModal(animateOpen = false) {
                 ev.gift_token = res.gift_token;
                 ev.gift_link = res.gift_link;
                 ev.gift_claimed = Boolean(res.gift_claimed);
-                showToast("Приглашение для друга готово");
+                showToast("Пропуск для друга готов");
                 _modal.onUpdated?.({
                     refreshBalance: false,
                     nyEventPatch: {

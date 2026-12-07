@@ -388,6 +388,8 @@ async def cmd_start(message: Message) -> None:
             msg_text = gift_banner + msg_text
         elif gift_result.status == "already_claimed":
             msg_text = "<i>Этот пропуск уже активировали.</i>\n\n" + msg_text
+        elif gift_result.status == "self_claim":
+            msg_text = "<i>Это ваша подарочная ссылка. Отправьте её другу.</i>\n\n" + msg_text
         elif gift_result.status == "not_eligible":
             msg_text = (
                 "<i>Гостевой пропуск доступен только новым участникам.</i>\n\n"
