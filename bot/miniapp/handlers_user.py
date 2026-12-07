@@ -32,6 +32,7 @@ from config.constants import (
     DEFAULT_FALLBACK_BOT_USERNAME,
     MIN_TOPUP_RUB,
     REFERRAL_ACTIVE_MIN_TOPUP_RUB,
+    REFERRAL_TIERS,
     REFERRAL_WELCOME_DISCOUNT_PERCENT,
     STANDARD_PLANS,
     VPN_ACCESS_GRACE_HOURS,
@@ -60,6 +61,8 @@ from database.repositories.account_ledger_repo import (
 )
 from database.repositories.system_settings_repo import get_system_setting
 from database.repositories.users_repo import (
+    get_real_paid_totals_batch,
+    get_referral_bonus_totals_for_user,
     get_referral_leaderboard,
     get_user_active_referrals_count,
     get_user_referral_rank,
@@ -221,20 +224,14 @@ async def _get_referral_summary(
             invited_by_label = f"ID {user.referred_by}"
 
     invited_rows, _total, _page = await get_user_referrals_paginated(
-        session, user.telegram_id, page=1, per_page=20
+        session, user.telegram_id, page=1, per_page=50
     )
-    active_ids: set[int] = set()
-    if invited_rows:
-        from database.repositories.users_repo import _referral_paid_activity_condition
-
-        row_ids = [r.id for r in invited_rows]
-        active_result = await session.scalars(
-            select(User.id).where(
-                User.id.in_(row_ids),
-                _referral_paid_activity_condition(User),
-            )
-        )
-        active_ids = set(active_result.all())
+    total_earned_rub, earned_by_ref_uid = await get_referral_bonus_totals_for_user(
+        session, user.id
+    )
+    row_ids = [int(r.id) for r in invited_rows]
+    paid_by_uid = await get_real_paid_totals_batch(session, row_ids)
+    min_active_rub = int(REFERRAL_ACTIVE_MIN_TOPUP_RUB)
 
     invited_users = [
         {
@@ -244,7 +241,9 @@ async def _get_referral_summary(
                 else (r.first_name or f"ID {r.telegram_id}")
             ),
             "created_at": r.created_at.isoformat() if r.created_at else None,
-            "is_active": r.id in active_ids,
+            "paid_rub": paid_by_uid.get(int(r.id), 0),
+            "is_active": paid_by_uid.get(int(r.id), 0) >= min_active_rub,
+            "earned_rub": earned_by_ref_uid.get(int(r.id), 0),
         }
         for r in invited_rows
     ]
@@ -261,16 +260,27 @@ async def _get_referral_summary(
         for idx, (leader_tg, count) in enumerate(top_leaders, start=1)
     ]
 
+    tiers_list = [
+        {
+            "min_active": int(threshold),
+            "rate_pct": int(rate * 100),
+            "name": name,
+        }
+        for threshold, rate, name in sorted(REFERRAL_TIERS, key=lambda t: t[0])
+    ]
+
     return {
         "link": f"https://t.me/{resolved_bot}?start=ref_{user.telegram_id}",
         "invited_count": invited_count,
         "active_count": active_count,
+        "total_earned_rub": total_earned_rub,
         "tier_name": tier.name,
         "rate_pct": int(tier.rate * 100),
+        "tiers": tiers_list,
         "needed_for_next": tier.needed_for_next,
         "next_tier_name": tier.next_tier_name,
         "next_rate_pct": int(tier.next_rate * 100) if tier.next_rate is not None else None,
-        "active_min_topup_rub": int(REFERRAL_ACTIVE_MIN_TOPUP_RUB),
+        "active_min_topup_rub": min_active_rub,
         "welcome_discount_pct": int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100),
         "invited_by": invited_by_label,
         "invited_users": invited_users,

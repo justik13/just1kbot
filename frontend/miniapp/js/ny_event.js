@@ -923,7 +923,7 @@ export function openNyEventModal({ nyEvent, devices = [], onUpdated = null, onGo
         });
     }
 
-    if (nyEvent.qualified && !_modal.viewedSent) {
+    if (!_modal.viewedSent) {
         _modal.viewedSent = true;
         void api.markNyEventViewed().catch(() => {});
     }

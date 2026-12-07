@@ -375,7 +375,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
     const topupBlocked = Boolean(d.topup_blocked);
     const topupDisabled = Boolean(d.financial_hold || d.payments_maintenance || topupBlocked);
     const isPermanent = _isPermanentIso(std.expires_at);
-    const welcomeDiscountEligible = Boolean(mode === "buy" && ref.welcome_discount_eligible);
+    const welcomeDiscountEligible = Boolean((mode === "buy" || mode === "renew") && ref.welcome_discount_eligible);
     const welcomeDiscountPct = Number(ref.welcome_discount_pct || 25);
     const tariffDurations = d.standard_tariff_prices
         ? Object.keys(d.standard_tariff_prices).map(Number).filter(Number.isFinite).sort((a, b) => a - b)

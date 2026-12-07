@@ -342,6 +342,18 @@ async def api_admin_ny_event_post_handler(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "ny_event": stats})
 
 
+async def api_admin_ny_event_details_handler(request: web.Request) -> web.Response:
+    """Return full NY2026 event analytics: funnel, prizes, participants, gift passes, clicks, new users."""
+    ctx, err_resp = await require_admin_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    async with session_scope() as session:
+        details = await ny_event_service.get_admin_ny_event_details(session)
+
+    return web.json_response({"ok": True, **details})
+
+
 async def api_admin_overview_handler(request: web.Request) -> web.Response:
     """Return compact system pulse for admin overview dashboard."""
     ctx, err_resp = await require_admin_user(request)
@@ -408,6 +420,7 @@ async def api_admin_overview_handler(request: web.Request) -> web.Response:
         )
         active_broadcast = broadcast_service.serialize_broadcast(active_bp) if active_bp is not None else None
         ny_event_stats = await ny_event_service.get_admin_ny_event_stats(session)
+        referrals_overview = await users_repo.get_admin_referral_overview(session, top_limit=5)
 
     return web.json_response({
         "ok": True,
@@ -421,6 +434,7 @@ async def api_admin_overview_handler(request: web.Request) -> web.Response:
         },
         "payments_maintenance_enabled": payments_maintenance_enabled,
         "ny_event": ny_event_stats,
+        "referrals": referrals_overview,
         "finances": finances_summary,
         "users": {
             "total": user_counts.get("all", 0),

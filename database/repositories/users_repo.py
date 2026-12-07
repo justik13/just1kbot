@@ -14,6 +14,7 @@ from config.enums import (
     WhiteInternetStatus,
 )
 from database.models import (
+    AccountLedgerEntry,
     Order,
     User,
     VlessSubscription,
@@ -130,27 +131,208 @@ async def get_user_referrals_paginated(
 
 
 def _referral_paid_activity_condition(referral) -> object:
-    """Qualifying paid activity: real-money order >= REFERRAL_ACTIVE_MIN_TOPUP_RUB.
+    """Qualifying paid activity: cumulative real-money paid orders >= REFERRAL_ACTIVE_MIN_TOPUP_RUB.
 
-    Matches paid orders with `service_type == 'topup'` (standard balance top-up)
-    or `payment_method != 'wallet'` (direct external gateway purchase). Wallet
-    orders for non-topup services are excluded so gifted roubles cannot
-    activate referrals.
+    Matches paid orders with `service_type == 'topup'` (balance top-up) or
+    `payment_method != 'wallet'` (direct external gateway purchase, without
+    hardcoding any single gateway name). Wallet orders for non-topup services
+    are excluded so gifted roubles cannot activate referrals.
     """
-    qualifying_order = (
-        select(Order.id)
+    return (
+        select(func.coalesce(func.sum(Order.amount_rub), 0))
         .where(
             Order.user_id == referral.id,
             Order.status == "paid",
-            Order.amount_rub >= REFERRAL_ACTIVE_MIN_TOPUP_RUB,
             or_(
                 Order.service_type == "topup",
                 Order.payment_method != "wallet",
             ),
         )
-        .exists()
+        .scalar_subquery()
+        >= REFERRAL_ACTIVE_MIN_TOPUP_RUB
     )
-    return qualifying_order
+
+
+async def get_real_paid_totals_batch(
+    session: AsyncSession,
+    user_ids: list[int],
+) -> dict[int, int]:
+    """Return {user_id: total_real_paid_rub} for all real-money paid orders."""
+    clean_ids = sorted({int(uid) for uid in user_ids if uid})
+    if not clean_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(
+                Order.user_id,
+                func.coalesce(func.sum(Order.amount_rub), 0),
+            )
+            .where(
+                Order.user_id.in_(clean_ids),
+                Order.status == OrderStatus.PAID,
+                or_(
+                    Order.service_type == "topup",
+                    Order.payment_method != "wallet",
+                ),
+            )
+            .group_by(Order.user_id)
+        )
+    ).all()
+    return {int(r[0]): int(r[1] or 0) for r in rows}
+
+
+async def get_referral_bonus_totals_for_user(
+    session: AsyncSession,
+    user_id: int,
+) -> tuple[int, dict[int, int]]:
+    """Return (total_earned_rub, {referred_user_id: earned_rub}) for a referrer."""
+    ref_source_cond = or_(
+        AccountLedgerEntry.metadata_["source"].astext == "referral_bonus",
+        AccountLedgerEntry.metadata_["source_type"].astext == "referral_bonus",
+    )
+    rows = (
+        await session.execute(
+            select(
+                AccountLedgerEntry.metadata_["referred_user_id"].astext,
+                func.coalesce(func.sum(AccountLedgerEntry.amount), 0),
+            )
+            .where(
+                AccountLedgerEntry.user_id == user_id,
+                AccountLedgerEntry.bucket == "bonus",
+                AccountLedgerEntry.amount > 0,
+                ref_source_cond,
+            )
+            .group_by(AccountLedgerEntry.metadata_["referred_user_id"].astext)
+        )
+    ).all()
+    total = 0
+    by_referred: dict[int, int] = {}
+    for raw_ref_uid, amt in rows:
+        amt_int = int(amt or 0)
+        total += amt_int
+        if raw_ref_uid is not None:
+            try:
+                by_referred[int(raw_ref_uid)] = amt_int
+            except (TypeError, ValueError):
+                pass
+    return total, by_referred
+
+
+async def get_admin_referral_overview(session: AsyncSession, *, top_limit: int = 5) -> dict:
+    """Return compact club-wide referral program summary and top referrers for Admin Overview."""
+    from services.referral_bonus import get_referral_tier
+
+    ref_row = (
+        await session.execute(
+            select(
+                func.count(User.id).filter(User.referred_by.is_not(None)),
+                func.count(User.id).filter(
+                    User.referred_by.is_not(None),
+                    _referral_paid_activity_condition(User),
+                ),
+                func.count(func.distinct(User.referred_by)).filter(
+                    User.referred_by.is_not(None)
+                ),
+            ).where(User.is_deleted.is_(False))
+        )
+    ).one()
+
+    ref_source_cond = or_(
+        AccountLedgerEntry.metadata_["source"].astext == "referral_bonus",
+        AccountLedgerEntry.metadata_["source_type"].astext == "referral_bonus",
+    )
+    bonus_row = (
+        await session.execute(
+            select(
+                func.count(AccountLedgerEntry.id),
+                func.coalesce(func.sum(AccountLedgerEntry.amount), 0),
+            ).where(
+                AccountLedgerEntry.bucket == "bonus",
+                AccountLedgerEntry.amount > 0,
+                ref_source_cond,
+            )
+        )
+    ).one()
+
+    referrer = aliased(User)
+    referral = aliased(User)
+    top_rows = (
+        await session.execute(
+            select(
+                referrer.id,
+                referrer.telegram_id,
+                referrer.username,
+                referrer.first_name,
+                func.count(func.distinct(referral.id)).label("invited_count"),
+                func.count(func.distinct(referral.id))
+                .filter(_referral_paid_activity_condition(referral))
+                .label("active_count"),
+            )
+            .join(referral, referral.referred_by == referrer.telegram_id)
+            .where(
+                referrer.is_deleted.is_(False),
+                referral.is_deleted.is_(False),
+            )
+            .group_by(
+                referrer.id,
+                referrer.telegram_id,
+                referrer.username,
+                referrer.first_name,
+            )
+            .order_by(
+                text("active_count DESC"),
+                text("invited_count DESC"),
+                referrer.id.asc(),
+            )
+            .limit(max(1, min(top_limit, 20)))
+        )
+    ).all()
+
+    top_user_ids = [int(r.id) for r in top_rows]
+    earned_map: dict[int, int] = {}
+    if top_user_ids:
+        earned_rows = (
+            await session.execute(
+                select(
+                    AccountLedgerEntry.user_id,
+                    func.coalesce(func.sum(AccountLedgerEntry.amount), 0),
+                )
+                .where(
+                    AccountLedgerEntry.user_id.in_(top_user_ids),
+                    AccountLedgerEntry.bucket == "bonus",
+                    AccountLedgerEntry.amount > 0,
+                    ref_source_cond,
+                )
+                .group_by(AccountLedgerEntry.user_id)
+            )
+        ).all()
+        earned_map = {int(r[0]): int(r[1] or 0) for r in earned_rows}
+
+    top_referrers = []
+    for r in top_rows:
+        active_cnt = int(r.active_count or 0)
+        tier = get_referral_tier(active_cnt)
+        top_referrers.append({
+            "id": int(r.id),
+            "telegram_id": int(r.telegram_id),
+            "username": r.username,
+            "first_name": r.first_name,
+            "invited_count": int(r.invited_count or 0),
+            "active_count": active_cnt,
+            "earned_rub": earned_map.get(int(r.id), 0),
+            "tier_name": tier.name,
+            "rate_pct": int(tier.rate * 100),
+        })
+
+    return {
+        "total_referred_users": int(ref_row[0] or 0),
+        "active_referrals_total": int(ref_row[1] or 0),
+        "distinct_referrers": int(ref_row[2] or 0),
+        "bonus_entries_count": int(bonus_row[0] or 0),
+        "total_bonus_paid_rub": int(bonus_row[1] or 0),
+        "active_min_topup_rub": int(REFERRAL_ACTIVE_MIN_TOPUP_RUB),
+        "top_referrers": top_referrers,
+    }
 
 
 async def get_user_active_referrals_count(

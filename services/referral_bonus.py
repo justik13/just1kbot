@@ -7,7 +7,7 @@ import uuid
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.constants import (
@@ -129,31 +129,27 @@ def calculate_referral_bonus(
     )
 
 
-async def _has_other_qualifying_topup(
+async def _get_other_qualifying_paid_total(
     session: AsyncSession,
     *,
     user_id: int,
     exclude_order_id: str | uuid.UUID | None,
-) -> bool:
-    """True if the user has any qualifying paid activity besides the current operation.
+) -> Decimal:
+    """Return sum of user's real-money paid orders excluding the current operation.
 
-    Used to decide whether the current top-up newly activates the referral:
-    the tier rate must be computed from the active count *before* this
-    activation, so the very first qualifying activity must not boost its own rate.
+    Used to decide whether the current payment newly crosses
+    ``REFERRAL_ACTIVE_MIN_TOPUP_RUB``: the tier rate must be computed from the
+    active count *before* this activation, so the activation payment itself
+    does not boost its own rate.
 
-    Mirrors the exact same qualifying condition as
-    ``get_user_active_referrals_count`` / ``_referral_paid_activity_condition``
-    in users_repo: real-money paid order with amount ≥ threshold *and* either a
-    balance top-up (service_type == 'topup') or a direct external-gateway
-    purchase (payment_method != 'wallet').  Wallet-funded non-topup orders are
-    intentionally excluded because they may represent gifted balance.
+    Mirrors ``_referral_paid_activity_condition`` in users_repo: cumulative
+    real-money paid orders (`service_type == 'topup'` or `payment_method != 'wallet'`).
     """
     from database.models import Order
 
     order_conds = [
         Order.user_id == user_id,
         Order.status == "paid",
-        Order.amount_rub >= REFERRAL_ACTIVE_MIN_TOPUP_RUB,
         or_(
             Order.service_type == "topup",
             Order.payment_method != "wallet",
@@ -170,10 +166,10 @@ async def _has_other_qualifying_topup(
             excl = None
         if excl is not None:
             order_conds.append(Order.id != excl)
-    other_order = await session.scalar(
-        select(Order.id).where(*order_conds).limit(1)
+    total = await session.scalar(
+        select(func.coalesce(func.sum(Order.amount_rub), 0)).where(*order_conds)
     )
-    return other_order is not None
+    return Decimal(str(total or 0))
 
 
 async def grant_referral_bonus_for_topup(
@@ -234,6 +230,7 @@ async def grant_referral_bonus_for_topup(
     if (
         referrer is None
         or not hasattr(referrer, "id")
+        or getattr(referrer, "financial_hold", False)
     ):
         return ReferralBonusGrantResult(
             referrer_bonus=Decimal(0),
@@ -249,17 +246,20 @@ async def grant_referral_bonus_for_topup(
     from database.repositories.users_repo import get_user_active_referrals_count
 
     active_count = await get_user_active_referrals_count(session, referrer.telegram_id)
-    # Tier is earned by referrals activated BEFORE this top-up: the very
-    # first qualifying activity must not boost its own rate (0-2 -> 15% for
-    # the 3rd payer; 20% starts from their NEXT top-up). Repeat top-ups keep
-    # the full count. Dust top-ups (< threshold) never activate, so no decrement.
-    first_activation = not await _has_other_qualifying_topup(
+    # Tier is earned by referrals activated BEFORE this payment: if the
+    # cumulative real-money paid total crosses the threshold on THIS payment,
+    # it must not boost its own rate (0-2 -> 15% for the 3rd payer; 20% starts
+    # from their NEXT payment). Repeat payments keep the full count.
+    prev_paid_total = await _get_other_qualifying_paid_total(
         session,
         user_id=purchaser.id,
         exclude_order_id=order_id,
     )
-    current_qualifies = Decimal(str(topup_amount)) >= REFERRAL_ACTIVE_MIN_TOPUP_RUB
-    if first_activation and current_qualifies:
+    newly_activated = (
+        prev_paid_total < REFERRAL_ACTIVE_MIN_TOPUP_RUB
+        and (prev_paid_total + Decimal(str(topup_amount))) >= REFERRAL_ACTIVE_MIN_TOPUP_RUB
+    )
+    if newly_activated:
         effective_count = max(0, active_count - 1)
     else:
         effective_count = active_count
@@ -323,7 +323,7 @@ async def grant_referral_bonus_for_topup(
     await session.flush()
 
     new_tier_info = get_referral_tier(active_count)
-    tier_upgraded = bool(first_activation and current_qualifies and new_tier_info.rate > tier_info.rate)
+    tier_upgraded = bool(newly_activated and new_tier_info.rate > tier_info.rate)
     new_tier_name = new_tier_info.name if tier_upgraded else None
     new_rate_pct = int(new_tier_info.rate * 100) if tier_upgraded else None
 

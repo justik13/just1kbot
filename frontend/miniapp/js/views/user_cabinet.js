@@ -1180,6 +1180,11 @@ function _renderTariffsTab(body, d, reload, root) {
                 <li>Скидка при оплате на 90 дней</li>
             </ul>
             ${std.active ? `
+                ${welcomeDiscountEligible ? `
+                    <div class="notice-box notice-info notice-compact">
+                        <span>Скидка <strong>−${welcomeDiscountPct}%</strong> применится к вашему первому оплаченному заказу</span>
+                    </div>
+                ` : ""}
                 ${stdPendingLimit ? `
                     <div class="notice-box notice-info notice-compact">
                         <span>Со следующего периода: <strong style="color:var(--text-primary);">${stdPendingLimit} устр.</strong></span>
@@ -1790,22 +1795,31 @@ function _renderMoreTab(body, d, reload, root) {
             <div class="stat-box"><div class="stat-val">${ref.invited_count ?? 0}</div><div class="stat-lbl">Приглашено</div></div>
             <div class="stat-box"><div class="stat-val">${ref.active_count ?? 0}</div><div class="stat-lbl">Активных</div></div>
             <div class="stat-box"><div class="stat-val">${ref.rate_pct ?? 15}%</div><div class="stat-lbl">Ваш %</div></div>
-            <div class="stat-box stat-lead"><div class="stat-val">${bal.bonus ?? 0} ₽</div><div class="stat-lbl">Бонусы</div></div>
+            <div class="stat-box stat-lead"><div class="stat-val">${ref.total_earned_rub ?? 0} ₽</div><div class="stat-lbl">Заработано</div></div>
         </section>
 
         <section class="card">
             <div class="row">
                 <h2 class="card-title">Приглашения и бонусы</h2>
-                <span class="chip chip-ok">${escapeHtml(ref.tier_name || "Стандарт")}</span>
+                <span class="chip chip-ok">${escapeHtml(ref.tier_name || "Standard")}</span>
             </div>
             ${ref.invited_by ? `
                 <div class="muted" style="font-size:12px;">Вас пригласил: <strong style="color:var(--text-primary);">${escapeHtml(ref.invited_by)}</strong></div>
             ` : ""}
             <p class="muted">
                 Друг получает скидку <b>${ref.welcome_discount_pct ?? 25}%</b> на первый заказ.
-                Реферал считается активным после оплаты или пополнения от <b>${minActive} ₽</b>.
+                Реферал считается активным после суммарных оплат от <b>${minActive} ₽</b>.
                 Бонусами можно оплатить до 100% любого заказа.
             </p>
+            ${Array.isArray(ref.tiers) && ref.tiers.length ? `
+                <div class="filter-pills" style="gap:6px;" aria-label="Уровни партнёрской программы">
+                    ${ref.tiers.map((t) => {
+                        const isCur = t.name === ref.tier_name;
+                        const reqLbl = t.min_active > 0 ? ` от ${t.min_active}` : "";
+                        return `<span class="chip ${isCur ? "chip-ok" : "chip-muted"}">${escapeHtml(t.name)} ${t.rate_pct}%${reqLbl}</span>`;
+                    }).join("")}
+                </div>
+            ` : ""}
             ${ref.needed_for_next ? `
                 <div class="notice-box">
                     <span>До уровня <b>${escapeHtml(ref.next_tier_name)}</b> (${ref.next_rate_pct}%): ещё ${_formatFriendsCount(ref.needed_for_next)}</span>
@@ -1819,19 +1833,26 @@ function _renderMoreTab(body, d, reload, root) {
             ${invitedUsers.length ? `
                 <details id="moreRefInvitedDetails" class="guide-details" style="margin-top:4px;">
                     <summary class="guide-summary">
-                        <span>Приглашённые пользователи (${invitedUsers.length})</span>
+                        <span>Приглашённые пользователи (${ref.invited_count ?? invitedUsers.length})</span>
                         <span class="disclosure-pill"><span>Показать</span>${_ICONS.chevronDown}</span>
                     </summary>
                     <div class="guide-body" style="gap:8px;">
-                        ${invitedUsers.map((u) => `
-                            <div class="item-row">
-                                <div class="row">
-                                    <span style="font-size:13px; font-weight:500;">${escapeHtml(u.label)}</span>
-                                    <span class="chip ${u.is_active ? "chip-ok" : "chip-muted"}">${u.is_active ? "Активен" : "Ожидает"}</span>
+                        ${invitedUsers.map((u) => {
+                            const earned = Number(u.earned_rub || 0);
+                            const paid = Number(u.paid_rub || 0);
+                            const statusSub = u.is_active
+                                ? (earned > 0 ? `+${earned} ₽ бонусов` : "Активен")
+                                : (paid > 0 ? `Оплачено ${paid} из ${minActive} ₽` : "Ожидает оплаты");
+                            return `
+                                <div class="item-row">
+                                    <div class="row">
+                                        <span style="font-size:13px; font-weight:500;">${escapeHtml(u.label)}</span>
+                                        <span class="chip ${u.is_active ? "chip-ok" : "chip-muted"}">${u.is_active ? (earned > 0 ? `+${earned} ₽` : "Активен") : "Ожидает"}</span>
+                                    </div>
+                                    <div class="muted" style="font-size:12px;">${_safeFormatDate(u.created_at) || "—"} · ${escapeHtml(statusSub)}</div>
                                 </div>
-                                <div class="muted" style="font-size:12px;">${_safeFormatDate(u.created_at) || "—"}</div>
-                            </div>
-                        `).join("")}
+                            `;
+                        }).join("")}
                     </div>
                 </details>
             ` : ""}

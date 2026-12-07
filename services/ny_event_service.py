@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
+import json
 import logging
 import re
 import secrets
@@ -41,6 +42,7 @@ from config.constants import (
 from config.enums import AdminAuditAction, OrderStatus
 from database.models import (
     AccountLedgerEntry,
+    AuditLog,
     NyEventClaim,
     Order,
     SystemSetting,
@@ -507,10 +509,10 @@ async def get_user_ny_event_state(
 
 
 async def mark_wrapped_viewed(session: AsyncSession, user: User) -> bool:
+    """Record first click/open of NY2026 banner (both qualified and unpaid promo per 7A)."""
     if not await is_ny_event_enabled(session):
         return False
-    bal = await get_account_balance(session, user_id=user.id)
-    if not await _is_user_qualified(session, user, debt_rub=bal.debt):
+    if user.is_deleted or user.financial_hold:
         return False
     await lock_account_user(session, user.id)
     claim = await _get_or_create_claim(session, user.id, for_update=True)
@@ -613,6 +615,31 @@ async def create_friend_gift_pass(
     }
 
 
+async def _log_ny_gift_click(
+    session: AsyncSession,
+    *,
+    recipient_user_id: int,
+    token: str,
+    status: str,
+    sender_user_id: int | None = None,
+) -> None:
+    from services.audit_service import AuditService
+
+    await AuditService.log_action(
+        session,
+        admin_id=0,
+        action=AdminAuditAction.NY_GIFT_CLICK,
+        target_type="ny_event_gift",
+        target_id=recipient_user_id,
+        details={
+            "event_key": NY_EVENT_KEY,
+            "status": status,
+            "token_prefix": token[:6],
+            "sender_user_id": sender_user_id,
+        },
+    )
+
+
 async def claim_friend_gift_pass(
     session: AsyncSession,
     token: str,
@@ -621,6 +648,9 @@ async def claim_friend_gift_pass(
     """Atomically claim a 7-day Standard guest pass for a brand-new user via /start."""
     ref_now = now_utc()
     if ref_now < NY_EVENT_START_AT or not await is_ny_event_allowed(session):
+        await _log_ny_gift_click(
+            session, recipient_user_id=recipient.id, token=token, status="event_disabled"
+        )
         return FriendGiftClaimResult(status="event_disabled")
 
     claim = await session.scalar(
@@ -632,13 +662,29 @@ async def claim_friend_gift_pass(
         .with_for_update()
     )
     if claim is None:
+        await _log_ny_gift_click(
+            session, recipient_user_id=recipient.id, token=token, status="not_found"
+        )
         return FriendGiftClaimResult(status="not_found")
     if claim.user_id == recipient.id:
+        await _log_ny_gift_click(
+            session,
+            recipient_user_id=recipient.id,
+            token=token,
+            status="self_claim",
+            sender_user_id=claim.user_id,
+        )
         return FriendGiftClaimResult(status="self_claim")
     if _is_gift_claimed(claim):
-        if claim.gift_claimed_by_user_id == recipient.id:
-            return FriendGiftClaimResult(status="already_claimed_by_self")
-        return FriendGiftClaimResult(status="already_claimed")
+        st = "already_claimed_by_self" if claim.gift_claimed_by_user_id == recipient.id else "already_claimed"
+        await _log_ny_gift_click(
+            session,
+            recipient_user_id=recipient.id,
+            token=token,
+            status=st,
+            sender_user_id=claim.user_id,
+        )
+        return FriendGiftClaimResult(status=st)
 
     within_ttl = bool(
         claim.gift_created_at is not None
@@ -646,10 +692,24 @@ async def claim_friend_gift_pass(
         <= claim.gift_created_at + timedelta(days=NY_EVENT_FRIEND_PASS_CLAIM_TTL_DAYS)
     )
     if not is_within_ny_event_schedule(ref_now) and not within_ttl:
+        await _log_ny_gift_click(
+            session,
+            recipient_user_id=recipient.id,
+            token=token,
+            status="event_disabled",
+            sender_user_id=claim.user_id,
+        )
         return FriendGiftClaimResult(status="event_disabled")
 
     locked_recipient = await lock_account_user(session, recipient.id)
     if locked_recipient.financial_hold or locked_recipient.is_deleted:
+        await _log_ny_gift_click(
+            session,
+            recipient_user_id=recipient.id,
+            token=token,
+            status="not_eligible",
+            sender_user_id=claim.user_id,
+        )
         return FriendGiftClaimResult(status="not_eligible")
 
     already_claimed_any = await session.scalar(
@@ -659,6 +719,13 @@ async def claim_friend_gift_pass(
         )
     )
     if already_claimed_any is not None:
+        await _log_ny_gift_click(
+            session,
+            recipient_user_id=recipient.id,
+            token=token,
+            status="not_eligible",
+            sender_user_id=claim.user_id,
+        )
         return FriendGiftClaimResult(status="not_eligible")
 
     paid_count = int(
@@ -689,10 +756,24 @@ async def claim_friend_gift_pass(
         )
     )
     if paid_count > 0 or has_vless_history is not None or has_wi_history is not None:
+        await _log_ny_gift_click(
+            session,
+            recipient_user_id=recipient.id,
+            token=token,
+            status="not_eligible",
+            sender_user_id=claim.user_id,
+        )
         return FriendGiftClaimResult(status="not_eligible")
 
     sender = await session.get(User, claim.user_id)
     if sender is None or sender.is_deleted or sender.financial_hold:
+        await _log_ny_gift_click(
+            session,
+            recipient_user_id=recipient.id,
+            token=token,
+            status="event_disabled",
+            sender_user_id=claim.user_id,
+        )
         return FriendGiftClaimResult(status="event_disabled")
 
     from services.audit_service import AuditService
@@ -742,12 +823,41 @@ async def claim_friend_gift_pass(
             "device_limit": NY_EVENT_FRIEND_PASS_DEVICES,
         },
     )
+    await _log_ny_gift_click(
+        session,
+        recipient_user_id=locked_recipient.id,
+        token=token,
+        status="claimed",
+        sender_user_id=claim.user_id,
+    )
     return FriendGiftClaimResult(
         status="claimed",
         days=NY_EVENT_FRIEND_PASS_DAYS,
         device_limit=NY_EVENT_FRIEND_PASS_DEVICES,
         referrer_attached=referrer_attached,
         sender_telegram_id=sender.telegram_id if not sender.is_bot_blocked else None,
+    )
+
+
+def _qualified_user_ids_select():
+    min_paid = Decimal(str(REFERRAL_ACTIVE_MIN_TOPUP_RUB))
+    debt_subq = (
+        select(AccountLedgerEntry.user_id)
+        .where(AccountLedgerEntry.bucket == "real")
+        .group_by(AccountLedgerEntry.user_id)
+        .having(func.coalesce(func.sum(AccountLedgerEntry.amount), 0) < 0)
+    )
+    return (
+        select(Order.user_id)
+        .join(User, User.id == Order.user_id)
+        .where(
+            User.is_deleted.is_(False),
+            User.financial_hold.is_(False),
+            User.id.notin_(debt_subq),
+            *_real_money_order_filter(),
+        )
+        .group_by(Order.user_id)
+        .having(func.coalesce(func.sum(Order.amount_rub), 0) >= min_paid)
     )
 
 
@@ -773,39 +883,28 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
     else:
         theme_status_label = "Ждёт 10 дек"
 
+    qual_ids_stmt = _qualified_user_ids_select()
     cached_qual = _QUALIFIED_TOTAL_CACHE.get(NY_EVENT_KEY)
     if cached_qual is not None:
         qualified_total = cached_qual
     else:
-        min_paid = Decimal(str(REFERRAL_ACTIVE_MIN_TOPUP_RUB))
-        debt_subq = (
-            select(AccountLedgerEntry.user_id)
-            .where(AccountLedgerEntry.bucket == "real")
-            .group_by(AccountLedgerEntry.user_id)
-            .having(func.coalesce(func.sum(AccountLedgerEntry.amount), 0) < 0)
-        )
-        qualified_subq = (
-            select(Order.user_id)
-            .join(User, User.id == Order.user_id)
-            .where(
-                User.is_deleted.is_(False),
-                User.financial_hold.is_(False),
-                User.id.notin_(debt_subq),
-                *_real_money_order_filter(),
-            )
-            .group_by(Order.user_id)
-            .having(func.coalesce(func.sum(Order.amount_rub), 0) >= min_paid)
-            .subquery()
-        )
         qualified_total = int(
-            await session.scalar(select(func.count()).select_from(qualified_subq)) or 0
+            await session.scalar(select(func.count()).select_from(qual_ids_stmt.subquery())) or 0
         )
         _QUALIFIED_TOTAL_CACHE[NY_EVENT_KEY] = qualified_total
 
+    is_qual_claim = NyEventClaim.user_id.in_(qual_ids_stmt)
     row = (
         await session.execute(
             select(
-                func.count(NyEventClaim.id).filter(NyEventClaim.wrapped_viewed_at.is_not(None)),
+                func.count(NyEventClaim.id).filter(
+                    NyEventClaim.wrapped_viewed_at.is_not(None),
+                    is_qual_claim,
+                ),
+                func.count(NyEventClaim.id).filter(
+                    NyEventClaim.wrapped_viewed_at.is_not(None),
+                    ~is_qual_claim,
+                ),
                 func.count(NyEventClaim.id).filter(NyEventClaim.box_opened_at.is_not(None)),
                 func.coalesce(func.sum(NyEventClaim.box_prize_rub), 0),
                 func.count(NyEventClaim.id).filter(NyEventClaim.gift_token.is_not(None)),
@@ -813,6 +912,16 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
             ).where(NyEventClaim.event_key == NY_EVENT_KEY)
         )
     ).one()
+
+    gift_clicks_total = int(
+        await session.scalar(
+            select(func.count(AuditLog.id)).where(
+                AuditLog.action == AdminAuditAction.NY_GIFT_CLICK,
+                AuditLog.target_type == "ny_event_gift",
+            )
+        )
+        or 0
+    )
 
     launch_rows = (
         await session.execute(
@@ -854,13 +963,370 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
         "min_paid_rub": int(REFERRAL_ACTIVE_MIN_TOPUP_RUB),
         "qualified_total": qualified_total,
         "views": int(row[0] or 0),
-        "boxes_opened": int(row[1] or 0),
-        "bonus_total_rub": int(row[2] or 0),
-        "gifts_created": int(row[3] or 0),
-        "gifts_claimed": int(row[4] or 0),
+        "unpaid_views": int(row[1] or 0),
+        "boxes_opened": int(row[2] or 0),
+        "bonus_total_rub": int(row[3] or 0),
+        "gifts_created": int(row[4] or 0),
+        "gifts_claimed": int(row[5] or 0),
+        "gift_clicks_total": gift_clicks_total,
         "launch_notified_at": launch_notified_at,
         "launch_notified_count": launch_notified_count,
         "launch_status_label": launch_status_label,
+    }
+
+
+def _user_brief(user: User | None) -> dict[str, Any] | None:
+    if user is None:
+        return None
+    return {
+        "id": int(user.id),
+        "telegram_id": int(user.telegram_id),
+        "username": user.username,
+        "first_name": user.first_name,
+    }
+
+
+async def get_admin_ny_event_details(session: AsyncSession) -> dict[str, Any]:
+    """Return full NY2026 event analytics: funnel, prizes, participants, gift passes, clicks, new users."""
+    from database.repositories.users_repo import get_real_paid_totals_batch
+
+    summary = await get_admin_ny_event_stats(session)
+    qual_ids = set(
+        int(uid) for uid in (await session.scalars(_qualified_user_ids_select())).all()
+    )
+
+    claims = (
+        await session.scalars(
+            select(NyEventClaim)
+            .where(NyEventClaim.event_key == NY_EVENT_KEY)
+            .order_by(
+                func.coalesce(
+                    NyEventClaim.box_opened_at,
+                    NyEventClaim.gift_claimed_at,
+                    NyEventClaim.gift_created_at,
+                    NyEventClaim.wrapped_viewed_at,
+                    NyEventClaim.created_at,
+                ).desc()
+            )
+        )
+    ).all()
+    claims_by_uid = {int(c.user_id): c for c in claims}
+
+    # New users who entered the bot since NY event start
+    new_users = (
+        await session.scalars(
+            select(User)
+            .where(
+                User.is_deleted.is_(False),
+                User.created_at >= NY_EVENT_START_AT,
+            )
+            .order_by(User.created_at.desc(), User.id.desc())
+            .limit(200)
+        )
+    ).all()
+
+    # Recent /start nygift_<token> clicks (including failed/already_claimed/not_eligible)
+    click_logs = (
+        await session.scalars(
+            select(AuditLog)
+            .where(
+                AuditLog.action == AdminAuditAction.NY_GIFT_CLICK,
+                AuditLog.target_type == "ny_event_gift",
+            )
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .limit(80)
+        )
+    ).all()
+
+    parsed_clicks: list[tuple[AuditLog, dict[str, Any]]] = []
+    click_user_ids: set[int] = set()
+    for log in click_logs:
+        meta: dict[str, Any] = {}
+        if log.details:
+            try:
+                raw = json.loads(log.details)
+                if isinstance(raw, dict):
+                    meta = raw
+            except (TypeError, ValueError):
+                meta = {}
+        parsed_clicks.append((log, meta))
+        if log.target_id:
+            click_user_ids.add(int(log.target_id))
+        if meta.get("sender_user_id"):
+            try:
+                click_user_ids.add(int(meta["sender_user_id"]))
+            except (TypeError, ValueError):
+                pass
+
+    all_user_ids: set[int] = set(qual_ids) | set(claims_by_uid.keys()) | click_user_ids
+    for c in claims:
+        if c.gift_claimed_by_user_id:
+            all_user_ids.add(int(c.gift_claimed_by_user_id))
+    for u in new_users:
+        all_user_ids.add(int(u.id))
+
+    users_map: dict[int, User] = {}
+    if all_user_ids:
+        user_rows = (
+            await session.scalars(select(User).where(User.id.in_(sorted(all_user_ids))))
+        ).all()
+        users_map = {int(u.id): u for u in user_rows}
+
+    inviter_tg_ids = {
+        int(u.referred_by) for u in new_users if u.referred_by is not None
+    }
+    inviter_by_tg: dict[int, User] = {}
+    if inviter_tg_ids:
+        inv_rows = (
+            await session.scalars(
+                select(User).where(User.telegram_id.in_(sorted(inviter_tg_ids)))
+            )
+        ).all()
+        inviter_by_tg = {int(u.telegram_id): u for u in inv_rows}
+
+    paid_totals = await get_real_paid_totals_batch(session, list(all_user_ids))
+
+    # Prize denomination breakdown
+    prize_counts: dict[int, int] = {rub: 0 for rub, _w, _t, _l in NY_EVENT_PRIZE_TABLE}
+    extra_prizes: dict[int, int] = {}
+    opened_total_rub = 0
+    opened_cnt = 0
+    for c in claims:
+        if c.box_prize_rub is not None:
+            rub = int(c.box_prize_rub)
+            opened_cnt += 1
+            opened_total_rub += rub
+            if rub in prize_counts:
+                prize_counts[rub] += 1
+            else:
+                extra_prizes[rub] = extra_prizes.get(rub, 0) + 1
+    prize_breakdown = [
+        {
+            "rub": rub,
+            "tier": tier,
+            "label": label,
+            "count": prize_counts[rub],
+            "total_rub": rub * prize_counts[rub],
+        }
+        for rub, _w, tier, label in NY_EVENT_PRIZE_TABLE
+    ]
+    for rub, cnt in sorted(extra_prizes.items()):
+        prize_breakdown.append({
+            "rub": rub,
+            "tier": "ice",
+            "label": "Бонус",
+            "count": cnt,
+            "total_rub": rub * cnt,
+        })
+    avg_prize_rub = round(opened_total_rub / opened_cnt, 1) if opened_cnt > 0 else 0.0
+
+    # Participants list (all claims + all qualified who haven't opened yet)
+    participant_uids = sorted(set(claims_by_uid.keys()) | qual_ids)
+    participants: list[dict[str, Any]] = []
+    for uid in participant_uids:
+        u = users_map.get(uid)
+        if u is None or u.is_deleted:
+            continue
+        c = claims_by_uid.get(uid)
+        is_qual = uid in qual_ids
+        if is_qual and u.created_at is not None and u.created_at < NY_EVENT_START_AT:
+            cohort = "recap"
+        elif is_qual:
+            cohort = "box"
+        else:
+            cohort = "unpaid"
+        claimed_by_user = (
+            users_map.get(int(c.gift_claimed_by_user_id))
+            if (c is not None and c.gift_claimed_by_user_id)
+            else None
+        )
+        participants.append({
+            "user": _user_brief(u),
+            "cohort": cohort,
+            "qualified": is_qual,
+            "real_paid_rub": paid_totals.get(uid, 0),
+            "wrapped_viewed_at": (
+                c.wrapped_viewed_at.isoformat() if c and c.wrapped_viewed_at else None
+            ),
+            "box_prize_rub": int(c.box_prize_rub) if c and c.box_prize_rub is not None else None,
+            "box_opened_at": c.box_opened_at.isoformat() if c and c.box_opened_at else None,
+            "gift_created_at": c.gift_created_at.isoformat() if c and c.gift_created_at else None,
+            "gift_claimed": _is_gift_claimed(c),
+            "gift_claimed_at": c.gift_claimed_at.isoformat() if c and c.gift_claimed_at else None,
+            "gift_claimed_by": _user_brief(claimed_by_user),
+        })
+    participants.sort(
+        key=lambda p: (
+            p["box_opened_at"]
+            or p["gift_claimed_at"]
+            or p["gift_created_at"]
+            or p["wrapped_viewed_at"]
+            or ""
+        ),
+        reverse=True,
+    )
+
+    # Gift passes list + conversion to real payment
+    claimed_recipient_ids: set[int] = set()
+    gift_passes: list[dict[str, Any]] = []
+    gifts_converted_paid_count = 0
+    gifts_converted_paid_rub = 0
+    min_active_rub = int(REFERRAL_ACTIVE_MIN_TOPUP_RUB)
+    for c in claims:
+        if not c.gift_token:
+            continue
+        sender_u = users_map.get(int(c.user_id))
+        recip_u = (
+            users_map.get(int(c.gift_claimed_by_user_id))
+            if c.gift_claimed_by_user_id
+            else None
+        )
+        recip_paid = paid_totals.get(int(recip_u.id), 0) if recip_u is not None else 0
+        if recip_u is not None:
+            claimed_recipient_ids.add(int(recip_u.id))
+            if recip_paid > 0:
+                gifts_converted_paid_count += 1
+                gifts_converted_paid_rub += recip_paid
+        referrer_attached = bool(
+            sender_u is not None
+            and recip_u is not None
+            and recip_u.referred_by == sender_u.telegram_id
+        )
+        gift_passes.append({
+            "sender": _user_brief(sender_u),
+            "recipient": _user_brief(recip_u),
+            "gift_created_at": c.gift_created_at.isoformat() if c.gift_created_at else None,
+            "gift_claimed": _is_gift_claimed(c),
+            "gift_claimed_at": c.gift_claimed_at.isoformat() if c.gift_claimed_at else None,
+            "referrer_attached": referrer_attached,
+            "recipient_paid_rub": recip_paid,
+            "recipient_is_active": recip_paid >= min_active_rub,
+        })
+
+    # Gift clicks log (all attempts including rejected)
+    gift_clicks: list[dict[str, Any]] = []
+    for log, meta in parsed_clicks:
+        uid = int(log.target_id) if log.target_id else None
+        sender_uid = None
+        if meta.get("sender_user_id"):
+            try:
+                sender_uid = int(meta["sender_user_id"])
+            except (TypeError, ValueError):
+                sender_uid = None
+        gift_clicks.append({
+            "created_at": log.created_at.isoformat() if log.created_at else None,
+            "status": str(meta.get("status") or "unknown"),
+            "user": _user_brief(users_map.get(uid)) if uid else None,
+            "sender": _user_brief(users_map.get(sender_uid)) if sender_uid else None,
+        })
+
+    # New users registered during NY event window
+    new_via_gift = 0
+    new_via_ref = 0
+    new_direct = 0
+    new_event_users: list[dict[str, Any]] = []
+    for u in new_users:
+        uid = int(u.id)
+        if uid in claimed_recipient_ids:
+            src = "ny_gift"
+            new_via_gift += 1
+        elif u.referred_by is not None:
+            src = "referral"
+            new_via_ref += 1
+        else:
+            src = "direct"
+            new_direct += 1
+        inv_u = inviter_by_tg.get(int(u.referred_by)) if u.referred_by else None
+        new_event_users.append({
+            "user": _user_brief(u),
+            "created_at": u.created_at.isoformat() if u.created_at else None,
+            "source": src,
+            "inviter": _user_brief(inv_u),
+            "real_paid_rub": paid_totals.get(uid, 0),
+        })
+
+    summary["avg_prize_rub"] = avg_prize_rub
+    summary["gifts_converted_paid_count"] = gifts_converted_paid_count
+    summary["gifts_converted_paid_rub"] = gifts_converted_paid_rub
+    summary["new_users_total"] = len(new_event_users)
+    summary["new_users_via_gift"] = new_via_gift
+    summary["new_users_via_referral"] = new_via_ref
+    summary["new_users_direct"] = new_direct
+
+    return {
+        "summary": summary,
+        "prize_breakdown": prize_breakdown,
+        "participants": participants,
+        "gift_passes": gift_passes,
+        "gift_clicks": gift_clicks,
+        "new_event_users": new_event_users,
+    }
+
+
+async def get_user_ny_event_admin_summary(
+    session: AsyncSession,
+    user_id: int,
+) -> dict[str, Any] | None:
+    """Compact NY2026 summary for admin user_detail view."""
+    own_claim = await session.scalar(
+        select(NyEventClaim).where(
+            NyEventClaim.user_id == user_id,
+            NyEventClaim.event_key == NY_EVENT_KEY,
+        )
+    )
+    received_claim = await session.scalar(
+        select(NyEventClaim).where(
+            NyEventClaim.gift_claimed_by_user_id == user_id,
+            NyEventClaim.event_key == NY_EVENT_KEY,
+        )
+    )
+    if own_claim is None and received_claim is None:
+        return None
+
+    claimed_by_u = (
+        await session.get(User, own_claim.gift_claimed_by_user_id)
+        if (own_claim is not None and own_claim.gift_claimed_by_user_id)
+        else None
+    )
+    received_from_u = (
+        await session.get(User, received_claim.user_id)
+        if received_claim is not None
+        else None
+    )
+    return {
+        "wrapped_viewed_at": (
+            own_claim.wrapped_viewed_at.isoformat()
+            if own_claim and own_claim.wrapped_viewed_at
+            else None
+        ),
+        "box_prize_rub": (
+            int(own_claim.box_prize_rub)
+            if own_claim and own_claim.box_prize_rub is not None
+            else None
+        ),
+        "box_opened_at": (
+            own_claim.box_opened_at.isoformat()
+            if own_claim and own_claim.box_opened_at
+            else None
+        ),
+        "gift_created_at": (
+            own_claim.gift_created_at.isoformat()
+            if own_claim and own_claim.gift_created_at
+            else None
+        ),
+        "gift_claimed": _is_gift_claimed(own_claim),
+        "gift_claimed_at": (
+            own_claim.gift_claimed_at.isoformat()
+            if own_claim and own_claim.gift_claimed_at
+            else None
+        ),
+        "gift_claimed_by": _user_brief(claimed_by_u),
+        "received_gift_from": _user_brief(received_from_u),
+        "received_gift_at": (
+            received_claim.gift_claimed_at.isoformat()
+            if received_claim and received_claim.gift_claimed_at
+            else None
+        ),
     }
 
 

@@ -191,6 +191,12 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
     const inviterStr = details.inviter
         ? (details.inviter.username ? `@${details.inviter.username}` : `ID ${details.inviter.telegram_id}`)
         : "—";
+    const inviterHtml = (details.inviter && details.inviter.id)
+        ? `<button type="button" class="btn btn-sm btn-ghost btn-ghost-inline" data-open-user="${details.inviter.id}" style="padding:0; font-weight:600;">${escapeHtml(inviterStr)}</button>`
+        : `<span>${escapeHtml(inviterStr)}</span>`;
+    const refStats = details.referral_stats || null;
+    const nyClaim = details.ny_event_claim || null;
+    const _fmtBriefUser = (u) => (!u ? "—" : (u.username ? `@${u.username}` : (u.first_name || `ID ${u.telegram_id}`)));
     const wi = details.wi;
     const wiTotalGb = wi ? (((wi.base_traffic_bytes || 0) + (wi.extra_traffic_bytes || 0)) / (1024 ** 3)).toFixed(1) : "0";
     const wiUsedGb = wi ? ((wi.traffic_used_bytes || 0) / (1024 ** 3)).toFixed(2) : "0";
@@ -270,7 +276,7 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
             <div class="detail-grid" style="margin-top:4px;">
                 <div class="detail-item"><span class="detail-label">Регистрация</span><span>${formatDate(details.created_at || userSummary.created_at)}</span></div>
                 <div class="detail-item"><span class="detail-label">Последняя оплата</span><span>${details.last_payment_at ? formatDate(details.last_payment_at) : "—"}</span></div>
-                <div class="detail-item"><span class="detail-label">Пригласил</span><span>${escapeHtml(inviterStr)}</span></div>
+                <div class="detail-item"><span class="detail-label">Пригласил</span>${inviterHtml}</div>
             </div>
         </section>
 
@@ -474,6 +480,58 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
             </div>` : ""}
         </section>` : ""}
 
+        ${refStats ? `
+        <section class="card">
+            <div class="row">
+                <h2 class="card-title">Рефералы</h2>
+                <span class="chip chip-ok">${escapeHtml(refStats.tier_name || "Standard")} ${Number(refStats.rate_pct || 15)}%</span>
+            </div>
+            <div class="detail-grid">
+                <div class="detail-item"><span class="detail-label">Приглашено</span><span>${Number(refStats.invited_count || 0)}</span></div>
+                <div class="detail-item"><span class="detail-label">Активных</span><span>${Number(refStats.active_count || 0)}</span></div>
+                <div class="detail-item"><span class="detail-label">Заработано</span><span>+${Number(refStats.total_earned_rub || 0)} ₽</span></div>
+            </div>
+            ${refStats.welcome_discount_eligible ? `<div class="meta-text">Скидка −25% на первый оплаченный заказ активна</div>` : ""}
+            ${Array.isArray(refStats.invited_users) && refStats.invited_users.length ? `
+                <details class="guide-details" style="margin-top:4px;">
+                    <summary class="guide-summary">
+                        <span>Приглашённые (${refStats.invited_users.length})</span>
+                        <span class="meta-text">Показать</span>
+                    </summary>
+                    <div class="history-list" style="margin-top:8px;">
+                        ${refStats.invited_users.map((u) => `
+                            <div class="history-row">
+                                <div class="row">
+                                    <button type="button" class="btn btn-sm btn-ghost btn-ghost-inline" data-open-user="${u.id}" style="padding:0; font-weight:600;">${escapeHtml(_fmtBriefUser(u))}</button>
+                                    <span class="chip ${u.is_active ? "chip-ok" : "chip-muted"}">${u.is_active ? `+${Number(u.earned_rub || 0)} ₽` : "Ожидает"}</span>
+                                </div>
+                                <div class="history-row-meta">
+                                    <span>${u.created_at ? formatDate(u.created_at) : "—"}</span>
+                                    <span>Оплат: ${Number(u.paid_rub || 0)} ₽</span>
+                                </div>
+                            </div>
+                        `).join("")}
+                    </div>
+                </details>
+            ` : ""}
+        </section>` : ""}
+
+        ${nyClaim ? `
+        <section class="card">
+            <div class="row">
+                <h2 class="card-title">Новогодний ивент 2026</h2>
+                ${nyClaim.box_prize_rub != null ? `<span class="chip chip-ok">+${nyClaim.box_prize_rub} ₽</span>` : `<span class="chip chip-muted">Участник</span>`}
+            </div>
+            <div class="detail-grid">
+                <div class="detail-item"><span class="detail-label">Вход в ивент</span><span>${nyClaim.wrapped_viewed_at ? formatDate(nyClaim.wrapped_viewed_at) : "—"}</span></div>
+                <div class="detail-item"><span class="detail-label">Коробка</span><span>${nyClaim.box_opened_at ? `+${nyClaim.box_prize_rub} ₽ (${formatDate(nyClaim.box_opened_at)})` : "Не открыта"}</span></div>
+                <div class="detail-item"><span class="detail-label">Свой пропуск</span><span>${nyClaim.gift_claimed ? `Активир. (${escapeHtml(_fmtBriefUser(nyClaim.gift_claimed_by))})` : (nyClaim.gift_created_at ? "Создан, ждёт друга" : "Не создан")}</span></div>
+            </div>
+            ${nyClaim.received_gift_from ? `
+                <div class="meta-text">Получил новогодний пропуск от <button type="button" class="btn btn-sm btn-ghost btn-ghost-inline" data-open-user="${nyClaim.received_gift_from.id}" style="padding:0; font-weight:600;">${escapeHtml(_fmtBriefUser(nyClaim.received_gift_from))}</button>${nyClaim.received_gift_at ? ` (${formatDate(nyClaim.received_gift_at)})` : ""}</div>
+            ` : ""}
+        </section>` : ""}
+
         <section class="card">
             <div class="row">
                 <h2 class="card-title">Устройства (${devices.length})</h2>
@@ -541,6 +599,13 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
             </div>
         </section>
     `;
+
+    root.querySelectorAll("[data-open-user]").forEach((el) => {
+        el.addEventListener("click", () => {
+            const uid = Number(el.dataset.openUser);
+            if (Number.isFinite(uid)) state?.onOpenUser?.(uid);
+        });
+    });
 
     const bonusForm = root.querySelector("#userBonusForm");
     const stdForm = root.querySelector("#stdEditForm");
