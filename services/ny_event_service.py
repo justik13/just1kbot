@@ -26,7 +26,7 @@ from config.constants import (
     WHITE_INTERNET_BASE_PRICE_RUB,
     WHITE_INTERNET_TOPUP_PACKS,
 )
-from config.enums import OrderStatus
+from config.enums import AdminAuditAction, OrderStatus
 from database.models import (
     NyEventClaim,
     Order,
@@ -181,7 +181,7 @@ def _real_money_order_filter():
 
 async def _get_real_paid_total_rub(session: AsyncSession, user_id: int) -> Decimal:
     total = await session.scalar(
-        select(func.coalesce(func.sum(Order.amount), 0)).where(
+        select(func.coalesce(func.sum(Order.amount_rub), 0)).where(
             Order.user_id == user_id,
             *_real_money_order_filter(),
         )
@@ -337,7 +337,11 @@ async def get_user_ny_event_state(
             await session.scalar(
                 select(
                     func.coalesce(
-                        func.sum(User.total_traffic_bytes + User.total_wi_traffic_bytes), 0
+                        func.sum(
+                            func.coalesce(User.total_traffic_bytes, 0)
+                            + func.coalesce(User.total_wi_traffic_bytes, 0)
+                        ),
+                        0,
                     )
                 ).where(User.is_deleted.is_(False))
             )
@@ -550,6 +554,19 @@ async def claim_friend_gift_pass(
             locked_recipient.referred_by = sender.telegram_id
             locked_recipient.is_newly_referred = True
             referrer_attached = True
+            from services.audit_service import AuditService
+
+            await AuditService.log_action(
+                session,
+                admin_id=0,
+                action=AdminAuditAction.REFERRAL_ATTACHED,
+                target_type="user",
+                target_id=locked_recipient.id,
+                details={
+                    "referrer_telegram_id": sender.telegram_id,
+                    "source": "ny2026_friend_pass",
+                },
+            )
 
     claim.gift_claimed_by_user_id = locked_recipient.id
     claim.gift_claimed_at = now_utc()
@@ -584,7 +601,7 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
             *_real_money_order_filter(),
         )
         .group_by(Order.user_id)
-        .having(func.coalesce(func.sum(Order.amount), 0) >= min_paid)
+        .having(func.coalesce(func.sum(Order.amount_rub), 0) >= min_paid)
         .subquery()
     )
     qualified_total = int(

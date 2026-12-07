@@ -1162,7 +1162,14 @@ function _renderNyModal(animateOpen = false) {
                 ev.gift_link = res.gift_link;
                 ev.gift_claimed = Boolean(res.gift_claimed);
                 showToast("Приглашение для друга готово");
-                _modal.onUpdated?.({ refreshBalance: false });
+                _modal.onUpdated?.({
+                    refreshBalance: false,
+                    nyEventPatch: {
+                        gift_token: res.gift_token,
+                        gift_link: res.gift_link,
+                        gift_claimed: Boolean(res.gift_claimed),
+                    },
+                });
                 _renderNyModal(false);
             } catch (err) {
                 createGiftBtn.disabled = false;

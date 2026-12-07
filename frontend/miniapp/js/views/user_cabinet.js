@@ -578,7 +578,10 @@ function _makeNyModalOptions(d, reload, root) {
     return {
         nyEvent: d.ny_event,
         devices: d.devices || [],
-        onUpdated: ({ balance, refreshBalance } = {}) => {
+        onUpdated: ({ balance, refreshBalance, nyEventPatch } = {}) => {
+            if (nyEventPatch && _state.data && _state.data.ny_event) {
+                Object.assign(_state.data.ny_event, nyEventPatch);
+            }
             if (balance && _state.data) {
                 _state.data.balance = balance;
                 _syncTopbarProfile(_state.data);
