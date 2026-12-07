@@ -348,12 +348,14 @@ function _initSnowCanvas() {
         ctx.globalAlpha = 1;
     };
 
+    const shouldClearSnow = () => !_snow.festiveActive || !_snow.enabled || _prefersReducedMotion();
+
     const tick = (now) => {
         _snow.rafId = null;
         const w = lastW || 390;
         const h = lastH || 760;
         if (!_snowIsRunning()) {
-            ctx.clearRect(0, 0, w, h);
+            if (shouldClearSnow()) ctx.clearRect(0, 0, w, h);
             return;
         }
         if (_snow.lastDraw && (now - _snow.lastDraw) < 32) {
@@ -390,7 +392,9 @@ function _initSnowCanvas() {
                 cancelAnimationFrame(_snow.rafId);
                 _snow.rafId = null;
             }
-            ctx.clearRect(0, 0, lastW || 390, lastH || 760);
+            if (shouldClearSnow()) {
+                ctx.clearRect(0, 0, lastW || 390, lastH || 760);
+            }
         }
     };
 
@@ -1144,10 +1148,11 @@ function _renderNyModal(animateOpen = false) {
                     : (stdShare === 100
                         ? `По тарифу «Стандарт» за ${year} год`
                         : `Трафик по тарифам за ${year} год`));
+            const donutVal = trafficGb >= 10 ? trafficGb.toFixed(0) : trafficGb.toFixed(1);
             const heroSection = hasBothChannels
                 ? `
                     <div class="ny-data-hero-row">
-                        ${_buildDonutSvg(stdShare, trafficGb.toFixed(0), "ГБ", "Диаграмма распределения трафика по тарифам")}
+                        ${_buildDonutSvg(stdShare, donutVal, "ГБ", "Диаграмма распределения трафика по тарифам")}
                         <div class="ny-story-hero-block">
                             <div class="ny-story-hero-num" id="nyCountTraffic">${trafficDisplay}</div>
                             <p class="meta-text">${trafficSub}</p>
