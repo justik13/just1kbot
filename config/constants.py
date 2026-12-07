@@ -286,7 +286,7 @@ NY_EVENT_LAUNCH_COUNT_KEY = "ny2026_launch_notified_count"
 NY_EVENT_START_AT = datetime(2026, 12, 10, 0, 0, 0, tzinfo=NY_EVENT_MSK_TZ)
 NY_EVENT_LAUNCH_PUSH_AT = datetime(2026, 12, 10, 10, 0, 0, tzinfo=NY_EVENT_MSK_TZ)
 NY_EVENT_END_AT = datetime(2027, 1, 2, 0, 0, 0, tzinfo=NY_EVENT_MSK_TZ)
-NY_EVENT_END_LABEL = "До 1 января"
+NY_EVENT_END_LABEL = "По 1 января"
 NY_EVENT_SCHEDULE_LABEL = "10 дек — 1 янв (МСК)"
 NY_EVENT_FRIEND_PASS_DAYS = 7
 NY_EVENT_FRIEND_PASS_CLAIM_TTL_DAYS = 7

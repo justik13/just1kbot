@@ -1220,22 +1220,43 @@ async def get_admin_ny_event_details(session: AsyncSession) -> dict[str, Any]:
             "sender": _user_brief(users_map.get(sender_uid)) if sender_uid else None,
         })
 
-    # New users registered during NY event window
-    new_via_gift = 0
-    new_via_ref = 0
-    new_direct = 0
+    # Unbounded aggregate counts for new users registered during NY event window
+    gift_recipient_sq = select(NyEventClaim.gift_claimed_by_user_id).where(
+        NyEventClaim.event_key == NY_EVENT_KEY,
+        NyEventClaim.gift_token.is_not(None),
+        NyEventClaim.gift_claimed_by_user_id.is_not(None),
+    )
+    is_gift_recipient = User.id.in_(gift_recipient_sq)
+    new_users_agg = (
+        await session.execute(
+            select(
+                func.count(User.id),
+                func.count(User.id).filter(is_gift_recipient),
+                func.count(User.id).filter(
+                    ~is_gift_recipient,
+                    User.referred_by.is_not(None),
+                ),
+                func.count(User.id).filter(
+                    ~is_gift_recipient,
+                    User.referred_by.is_(None),
+                ),
+            ).where(
+                User.is_deleted.is_(False),
+                User.created_at >= NY_EVENT_START_AT,
+            )
+        )
+    ).one()
+
+    # Recent new users registered during NY event window (UI preview capped at 200)
     new_event_users: list[dict[str, Any]] = []
     for u in new_users:
         uid = int(u.id)
         if uid in claimed_recipient_ids:
             src = "ny_gift"
-            new_via_gift += 1
         elif u.referred_by is not None:
             src = "referral"
-            new_via_ref += 1
         else:
             src = "direct"
-            new_direct += 1
         inv_u = inviter_by_tg.get(int(u.referred_by)) if u.referred_by else None
         new_event_users.append({
             "user": _user_brief(u),
@@ -1248,10 +1269,10 @@ async def get_admin_ny_event_details(session: AsyncSession) -> dict[str, Any]:
     summary["avg_prize_rub"] = avg_prize_rub
     summary["gifts_converted_paid_count"] = gifts_converted_paid_count
     summary["gifts_converted_paid_rub"] = gifts_converted_paid_rub
-    summary["new_users_total"] = len(new_event_users)
-    summary["new_users_via_gift"] = new_via_gift
-    summary["new_users_via_referral"] = new_via_ref
-    summary["new_users_direct"] = new_direct
+    summary["new_users_total"] = int(new_users_agg[0] or 0)
+    summary["new_users_via_gift"] = int(new_users_agg[1] or 0)
+    summary["new_users_via_referral"] = int(new_users_agg[2] or 0)
+    summary["new_users_direct"] = int(new_users_agg[3] or 0)
 
     return {
         "summary": summary,
@@ -1355,9 +1376,10 @@ def _build_launch_push_payload(cohort: str) -> tuple[str, str, str]:
         )
     return (
         "<b>Новогодний подарок к заказу в Just1k</b>\n\n"
-        f"Оформите тариф или пополните баланс от {min_rub} ₽ {end_lower}. "
-        f"Откроется новогодняя коробка с бонусом от {min_prize} до {max_prize} ₽ на баланс "
-        f"и гостевой пропуск на {NY_EVENT_FRIEND_PASS_DAYS} дней для друга.",
+        f"Оформите тариф или пополните баланс от {min_rub} ₽ — "
+        f"откроется новогодняя коробка с бонусом от {min_prize} до {max_prize} ₽ на баланс "
+        f"и гостевой пропуск на {NY_EVENT_FRIEND_PASS_DAYS} дней для друга.\n\n"
+        f"Акция действует {end_lower}.",
         "Выбрать тариф",
         "tariffs",
     )
