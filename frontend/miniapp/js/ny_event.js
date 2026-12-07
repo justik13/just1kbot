@@ -376,12 +376,13 @@ export function renderNyEventBannerHtml(nyEvent) {
 
     const openedPrize = nyEvent.box_opened && nyEvent.box_prize ? nyEvent.box_prize : null;
     const hasRecap = Boolean(nyEvent.has_year_recap);
-    const badgeText = openedPrize ? `+${openedPrize.rub} ₽ на счёте` : endLabel;
+    const passDays = Number(nyEvent.friend_pass_days || 7);
+    const badgeText = openedPrize ? `+${openedPrize.rub} ₽ на балансе` : endLabel;
     const badgeCls = openedPrize ? "ny-banner-badge is-reward" : "ny-banner-badge";
     const title = hasRecap ? `Ваш ${year} год в Just1k` : "Новогодний подарок";
     const desc = hasRecap
-        ? (openedPrize ? "Итоги года и ссылка для друга" : "Итоги года, бонус на счёт и пропуск другу")
-        : (openedPrize ? "Бонус зачислен и ссылка для друга" : "Бонус на счёт и пропуск другу на 7 дней");
+        ? (openedPrize ? "Итоги года и пропуск для друга" : "Итоги года, бонус на баланс и пропуск другу")
+        : (openedPrize ? "Бонус на балансе и пропуск для друга" : `Бонус на баланс и пропуск другу на ${passDays} дней`);
 
     return `
         <button type="button" id="nyBannerTriggerBtn" class="ny-banner-card">
@@ -839,11 +840,14 @@ function _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices) {
             </div>
         `;
     } else {
+        const prices = (ev.prize_table || []).map((x) => Number(x.rub || 0)).filter((n) => n > 0);
+        const minPrize = prices.length ? Math.min(...prices) : 30;
+        const maxPrize = prices.length ? Math.max(...prices) : 250;
         boxHtml = `
             <div class="ny-box-open-stage">
                 <div class="ny-gift-render-wrap"><img src="${GIFT_ASSET_URL}" alt="Новогодняя коробка"></div>
                 <div class="ny-box-heading">Новогодняя коробка</div>
-                <p class="meta-text">Гарантированный бонус на счёт без пустых ячеек</p>
+                <p class="meta-text">Бонус от ${minPrize} до ${maxPrize}&nbsp;₽ сразу на баланс</p>
                 ${_buildPrizeScaleHtml(ev.prize_table)}
                 <button type="button" id="nyOpenBoxBtn" class="btn btn-primary btn-lg">Открыть подарок</button>
             </div>
@@ -856,19 +860,19 @@ function _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices) {
     const friendHtml = `
         <div class="ny-story-divider-zone">
             <div class="row">
-                <span style="font-weight:600;">Подарок другу на ${passDays} дней</span>
+                <span style="font-weight:600;">Пропуск для друга на ${passDays} дней</span>
                 <span class="chip ${giftChipCls}">${giftChipText}</span>
             </div>
             ${giftLink ? `
-                <button type="button" class="sub-url-box clickable" style="width:100%; text-align:left;" id="nyGiftUrlBox" aria-label="Скопировать ссылку приглашения">${escapeHtml(giftLink)}</button>
+                <button type="button" class="sub-url-box clickable" style="width:100%; text-align:left;" id="nyGiftUrlBox" aria-label="Скопировать ссылку пропуска">${escapeHtml(giftLink)}</button>
                 <div class="connect-pair">
                     <button type="button" id="nyShareGiftBtn" class="btn btn-secondary btn-sm">${_ICONS.share} Поделиться</button>
                     <button type="button" id="nyCopyGiftBtn" class="btn btn-secondary btn-sm">${_ICONS.copy} Копировать</button>
                 </div>
                 <span class="meta-text">Тариф «Стандарт» на ${passDevices} устройства для нового участника</span>
             ` : `
-                <p class="meta-text">Подарите близкому человеку ${passDays} дней тарифа «Стандарт», ссылка работает для нового участника</p>
-                <button type="button" id="nyCreateGiftBtn" class="btn btn-secondary btn-sm" ${_modal.isRolling ? "disabled" : ""}>${_ICONS.gift} Создать приглашение</button>
+                <p class="meta-text">Подарите другу ${passDays} дней «Стандарта». Ссылка сработает один раз для нового участника.</p>
+                <button type="button" id="nyCreateGiftBtn" class="btn btn-secondary btn-sm" ${_modal.isRolling ? "disabled" : ""}>${_ICONS.gift} Создать пропуск</button>
             `}
         </div>
     `;
@@ -906,7 +910,7 @@ function _renderNyModal(animateOpen = false) {
                         <div class="ny-box-open-stage">
                             <div class="ny-gift-render-wrap"><img src="${GIFT_ASSET_URL}" alt="Новогодний подарок Just1k"></div>
                             <h2 class="ny-story-hero-num ny-story-hero-title">Новогодний подарок к заказу</h2>
-                            <p class="meta-text">Оформите любой тариф или пополните баланс от ${minPaid}&nbsp;₽, и коробка с гарантированным бонусом на счёт откроется автоматически</p>
+                            <p class="meta-text">Оформите тариф или пополните баланс от ${minPaid}&nbsp;₽, и откроется коробка с бонусом на баланс</p>
                             ${_buildPrizeScaleHtml(ev.prize_table)}
                         </div>
                         <div class="ny-story-divider-zone">
@@ -947,13 +951,14 @@ function _renderNyModal(animateOpen = false) {
         bodyHtml = _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices);
     } else if (_modal.slide === 0) {
         const days = Math.max(1, Number(st.days_with_us || 1));
-        const pct = Math.max(5, Math.min(99, Number(st.percentile || 50)));
-        const filledSlots = Math.max(1, Math.min(10, Math.round((100 - pct) / 10)));
-        const cohortCells = Array.from({ length: 10 }, (_, idx) => {
-            const cls = idx === filledSlots - 1 ? "is-you" : (idx >= filledSlots ? "is-filled" : "");
-            return `<div class="ny-cohort-pill ${cls}"></div>`;
-        }).join("");
+        const memberNum = Math.max(1, Number(st.member_number || 1));
+        const paidDays = Math.max(0, Number(st.paid_days || 0));
+        const firstPaid = st.first_paid_date || st.joined_date || "";
         const daysWord = pluralRu(days, ["день", "дня", "дней"]);
+        const rightVal = paidDays > 0 ? String(paidDays) : escapeHtml(firstPaid || `${year}`);
+        const rightLbl = paidDays > 0
+            ? `${pluralRu(paidDays, ["день", "дня", "дней"])} доступа оформлено`
+            : "первая оплата";
         bodyHtml = `
             <div class="ny-story-hero-block">
                 <div class="ny-story-hero-num" id="nyCountDays">${days} ${daysWord}</div>
@@ -965,57 +970,94 @@ function _renderNyModal(animateOpen = false) {
                     <span class="ny-timeline-track" aria-hidden="true"></span>
                     <span class="ny-timeline-label">Декабрь ${year}</span>
                 </div>
-                <div class="ny-cohort-grid" role="img" aria-label="Диаграмма активности когорт клуба">${cohortCells}</div>
-                <div class="ny-box-heading">Раньше ${pct}% участников клуба</div>
-                <p class="meta-text">Вы вошли в число ранних подписчиков сервиса в ${year} году</p>
+            </div>
+            <div class="ny-story-metric-pair">
+                <div class="ny-story-metric-col">
+                    <div class="ny-story-metric-val">№${memberNum}</div>
+                    <div class="meta-text">участник Just1k</div>
+                </div>
+                <div class="ny-story-metric-col">
+                    <div class="ny-story-metric-val is-emerald">${rightVal}</div>
+                    <div class="meta-text">${rightLbl}</div>
+                </div>
             </div>
         `;
     } else if (_modal.slide === 1) {
         const trafficGb = Number(st.traffic_gb || 0);
+        const stdGb = Number(st.std_traffic_gb ?? trafficGb);
+        const wiGb = Number(st.wi_traffic_gb || 0);
         const devicesCount = Number(st.devices_count || 0);
-        if (trafficGb > 0 || devicesCount > 0) {
+        const visibleDevices = _modal.devices.slice(0, 3);
+        const devicesRowsHtml = visibleDevices.map((dev) => {
+            const label = dev.device_name || dev.platform || "Устройство";
+            const isDesk = /win|mac|linux|desktop|amd64|x86_64/i.test(`${label} ${dev.platform || ""}`);
+            const isBi = Boolean(dev.is_bi_assigned);
+            return `
+                <div class="ny-device-visual-row">
+                    <div class="ny-device-visual-left">
+                        <span class="device-icon-box">${isDesk ? _ICONS.desktop : _ICONS.phone}</span>
+                        <span style="font-weight:500;">${escapeHtml(label)}</span>
+                    </div>
+                    <span class="chip ${isBi ? "chip-wi" : "chip-ok"}">${isBi ? "Стандарт и БИ" : "Стандарт"}</span>
+                </div>
+            `;
+        }).join("");
+
+        if (trafficGb > 0) {
+            const hasBothChannels = stdGb > 0 && wiGb > 0;
             const stdShare = Math.max(0, Math.min(100, Number(st.std_share_pct ?? 100)));
-            const biShare = 100 - stdShare;
-            const visibleDevices = _modal.devices.slice(0, 3);
-            bodyHtml = `
-                <div class="ny-data-hero-row">
-                    ${_buildDonutSvg(stdShare, trafficGb.toFixed(0), "ГБ", "Диаграмма распределения трафика по каналам")}
+            const trafficSub = hasBothChannels
+                ? `Стандарт: ${stdGb.toFixed(1)} ГБ · Белый интернет: ${wiGb.toFixed(1)} ГБ`
+                : (wiGb > 0
+                    ? `По тарифу «Белый интернет» за ${year} год`
+                    : `По тарифу «Стандарт» за ${year} год`);
+            const heroSection = hasBothChannels
+                ? `
+                    <div class="ny-data-hero-row">
+                        ${_buildDonutSvg(stdShare, trafficGb.toFixed(0), "ГБ", "Диаграмма распределения трафика по тарифам")}
+                        <div class="ny-story-hero-block">
+                            <div class="ny-story-hero-num" id="nyCountTraffic">${trafficGb.toFixed(1)} ГБ</div>
+                            <p class="meta-text">${trafficSub}</p>
+                        </div>
+                    </div>
+                `
+                : `
                     <div class="ny-story-hero-block">
                         <div class="ny-story-hero-num" id="nyCountTraffic">${trafficGb.toFixed(1)} ГБ</div>
-                        <p class="meta-text">Передано за год: Стандарт (${stdShare}%), БИ (${biShare}%)</p>
+                        <p class="meta-text">${trafficSub}</p>
                     </div>
+                `;
+            bodyHtml = `
+                ${heroSection}
+                ${devicesCount > 0 ? `
+                    <div class="ny-device-visual-list">
+                        ${devicesRowsHtml}
+                        <span class="meta-text">Привязано устройств: ${devicesCount}</span>
+                    </div>
+                ` : ""}
+            `;
+        } else if (devicesCount > 0) {
+            bodyHtml = `
+                <div class="ny-story-hero-block">
+                    <div class="ny-story-hero-num">${devicesCount} ${pluralRu(devicesCount, ["устройство", "устройства", "устройств"])}</div>
+                    <p class="meta-text">Привязано к вашему аккаунту в ${year} году</p>
                 </div>
                 <div class="ny-device-visual-list">
-                    ${visibleDevices.map((dev) => {
-                        const label = dev.device_name || dev.platform || "Устройство";
-                        const isDesk = /win|mac|linux|desktop|amd64|x86_64/i.test(`${label} ${dev.platform || ""}`);
-                        const isBi = Boolean(dev.is_bi_assigned);
-                        return `
-                            <div class="ny-device-visual-row">
-                                <div class="ny-device-visual-left">
-                                    <span class="device-icon-box">${isDesk ? _ICONS.desktop : _ICONS.phone}</span>
-                                    <span style="font-weight:500;">${escapeHtml(label)}</span>
-                                </div>
-                                <span class="chip ${isBi ? "chip-wi" : "chip-ok"}">${isBi ? "Стандарт и БИ" : "Стандарт"}</span>
-                            </div>
-                        `;
-                    }).join("")}
-                    <span class="meta-text">Всего привязано устройств: ${devicesCount}</span>
+                    ${devicesRowsHtml}
                 </div>
             `;
         } else {
             const clubGb = Number(st.club_traffic_gb || 0);
+            const clubStdGb = Number(st.club_std_gb || 0);
+            const clubWiGb = Number(st.club_wi_gb || 0);
             const clubDevs = Number(st.club_devices_count || 0);
-            const clubStdShare = Math.max(0, Math.min(100, Number(st.club_std_share_pct ?? 100)));
-            const mainNum = clubGb >= 1000 ? (clubGb / 1000).toFixed(1) : clubGb.toFixed(0);
-            const unitTxt = clubGb >= 1000 ? "ТБ" : "ГБ";
+            const clubSplitSub = clubStdGb > 0 && clubWiGb > 0
+                ? `Стандарт: ${clubStdGb.toFixed(1)} ГБ · Белый интернет: ${clubWiGb.toFixed(1)} ГБ`
+                : `Общий трафик участников Just1k в ${year} году`;
             bodyHtml = `
-                <div class="ny-data-hero-row">
-                    ${_buildDonutSvg(clubStdShare, mainNum, unitTxt, "Диаграмма общего объёма клуба")}
-                    <div class="ny-story-hero-block">
-                        <div class="ny-story-hero-num">${clubGb.toFixed(1)} ГБ</div>
-                        <p class="meta-text">Общий трафик участников клуба в ${year} году</p>
-                    </div>
+                <div class="ny-story-hero-block">
+                    <div class="ny-story-hero-num">${clubGb.toFixed(1)} ГБ</div>
+                    <p class="meta-text">${clubSplitSub}</p>
                 </div>
                 <div class="ny-device-visual-list">
                     <div class="ny-device-visual-row">
@@ -1023,35 +1065,52 @@ function _renderNyModal(animateOpen = false) {
                             <span class="device-icon-box">${_ICONS.phone}</span>
                             <span style="font-weight:500;">${clubDevs} ${pluralRu(clubDevs, ["активное устройство", "активных устройства", "активных устройств"])}</span>
                         </div>
-                        <span class="chip chip-wi">Статистика клуба</span>
+                        <span class="chip chip-wi">Итоги Just1k</span>
                     </div>
-                    <span class="meta-text">Смартфоны, ноутбуки и планшеты всех участников сервиса</span>
+                    <span class="meta-text">Смартфоны, ноутбуки и планшеты всех участников за ${year} год</span>
                 </div>
             `;
         }
     } else if (_modal.slide === 2) {
         const orders = Number(st.paid_orders || 0);
         const friends = Number(st.active_friends || 0);
-        const ordersPctCls = orders >= 5 ? "is-pct-100" : (orders >= 3 ? "is-pct-64" : (orders >= 1 ? "is-pct-20" : "is-pct-0"));
-        const friendsPctCls = friends >= 3 ? "is-pct-100" : (friends >= 2 ? "is-pct-64" : (friends === 1 ? "is-pct-45" : "is-pct-0"));
+        const bonusEarned = Number(st.bonus_earned_rub || 0);
+        const devicesCount = Number(st.devices_count || 0);
+        const paidDays = Number(st.paid_days || 0);
+        let rightMetricVal = "";
+        let rightMetricLbl = "";
+        if (friends > 0) {
+            rightMetricVal = String(friends);
+            rightMetricLbl = pluralRu(friends, ["активный друг", "активных друга", "активных друзей"]);
+        } else if (bonusEarned > 0) {
+            rightMetricVal = `+${bonusEarned}\u00a0₽`;
+            rightMetricLbl = "получено бонусами";
+        } else if (devicesCount > 0) {
+            rightMetricVal = String(devicesCount);
+            rightMetricLbl = pluralRu(devicesCount, ["активное устройство", "активных устройства", "активных устройств"]);
+        } else {
+            const fallbackDays = paidDays > 0 ? paidDays : Math.max(1, Number(st.days_with_us || 1));
+            rightMetricVal = String(fallbackDays);
+            rightMetricLbl = paidDays > 0
+                ? `${pluralRu(fallbackDays, ["день", "дня", "дней"])} доступа`
+                : `${pluralRu(fallbackDays, ["день", "дня", "дней"])} в сервисе`;
+        }
         bodyHtml = `
             <div class="ny-crest-wrap">
                 ${_ICONS.crest}
                 <div class="ny-story-hero-block">
                     <h2 class="ny-story-hero-num ny-story-hero-title">${escapeHtml(st.title || "Участник клуба")}</h2>
-                    <p class="meta-text">Ваш вклад в развитие сообщества в ${year} году</p>
+                    <p class="meta-text">Ваши итоги за ${year} год</p>
                 </div>
             </div>
             <div class="ny-story-metric-pair">
                 <div class="ny-story-metric-col">
                     <div class="ny-story-metric-val">${orders}</div>
                     <div class="meta-text">${pluralRu(orders, ["оплаченный заказ", "оплаченных заказа", "оплаченных заказов"])}</div>
-                    <div class="ny-mini-meter"><div class="ny-mini-meter-fill ${ordersPctCls}"></div></div>
                 </div>
                 <div class="ny-story-metric-col">
-                    <div class="ny-story-metric-val is-emerald">${friends}</div>
-                    <div class="meta-text">${pluralRu(friends, ["активный друг", "активных друга", "активных друзей"])}</div>
-                    <div class="ny-mini-meter"><div class="ny-mini-meter-fill is-emerald ${friendsPctCls}"></div></div>
+                    <div class="ny-story-metric-val is-emerald">${rightMetricVal}</div>
+                    <div class="meta-text">${rightMetricLbl}</div>
                 </div>
             </div>
         `;

@@ -733,29 +733,6 @@ body.ny-theme .progress-fill.wi {
     background: linear-gradient(90deg, var(--ny-ruby-fill-solid) 0%, var(--accent-emerald) 100%);
 }
 
-.ny-cohort-grid {
-    display: grid;
-    grid-template-columns: repeat(10, 1fr);
-    gap: 6px;
-}
-
-.ny-cohort-pill {
-    height: 18px;
-    border-radius: 6px;
-    background: var(--ny-profile-hover);
-    border: 1px solid var(--border-subtle);
-}
-
-.ny-cohort-pill.is-filled {
-    background: var(--ny-ruby-fill-solid);
-    border-color: var(--ny-border-ruby-hover);
-}
-
-.ny-cohort-pill.is-you {
-    background: var(--accent-emerald);
-    border-color: var(--accent-emerald);
-}
-
 .ny-data-hero-row {
     display: flex;
     align-items: center;
@@ -852,31 +829,6 @@ body.ny-theme .progress-fill.wi {
 .ny-story-metric-val.is-emerald {
     color: var(--accent-emerald);
 }
-
-.ny-mini-meter {
-    width: 100%;
-    height: 4px;
-    border-radius: var(--radius-pill);
-    background: var(--border-subtle);
-    overflow: hidden;
-    margin-top: 2px;
-}
-
-.ny-mini-meter-fill {
-    height: 100%;
-    border-radius: var(--radius-pill);
-    background: var(--ny-ruby-fill-solid);
-}
-
-.ny-mini-meter-fill.is-emerald {
-    background: var(--accent-emerald);
-}
-
-.ny-mini-meter-fill.is-pct-0 { width: 0%; }
-.ny-mini-meter-fill.is-pct-20 { width: 22%; }
-.ny-mini-meter-fill.is-pct-45 { width: 45%; }
-.ny-mini-meter-fill.is-pct-64 { width: 64%; }
-.ny-mini-meter-fill.is-pct-100 { width: 100%; }
 
 .ny-box-open-stage {
     position: relative;

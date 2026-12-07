@@ -2003,7 +2003,7 @@ function _renderProfileTab(body, d, reload, onBack, root) {
                     <button type="button" id="profileOpenWrappedBtn" class="btn btn-ghost btn-sm">${nyOpenLabel}</button>
                 </div>
             ` : `
-                <p class="meta-text">Вы можете создать 1 бесплатный пропуск на ${Number(nyEv.friend_pass_days || 7)} дней для друга</p>
+                <p class="meta-text">Доступен 1 бесплатный пропуск на ${Number(nyEv.friend_pass_days || 7)} дней для друга</p>
                 <div class="connect-pair">
                     <button type="button" id="profileCreateGiftBtn" class="btn btn-secondary btn-sm">Создать пропуск</button>
                     <button type="button" id="profileOpenWrappedBtn" class="btn btn-ghost btn-sm">${nyOpenLabel}</button>

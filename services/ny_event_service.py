@@ -10,7 +10,7 @@ import re
 import secrets
 from typing import Any, Literal
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.constants import (
@@ -35,6 +35,7 @@ from config.constants import (
 )
 from config.enums import AdminAuditAction, OrderStatus
 from database.models import (
+    AccountLedgerEntry,
     NyEventClaim,
     Order,
     SystemSetting,
@@ -272,10 +273,10 @@ def _resolve_user_title(days_with_us: int, paid_orders: int, active_friends: int
     if active_friends >= 2:
         return "Амбассадор клуба"
     if days_with_us >= 150 or paid_orders >= 4:
-        return "Хранитель стабильности"
+        return "Давний участник"
     if paid_orders >= 2:
         return "Постоянный участник"
-    return "Надёжный старт"
+    return "Участник клуба"
 
 
 def _format_joined_labels(created_at: datetime | None, fallback_now: datetime) -> tuple[str, str, str]:
@@ -351,42 +352,59 @@ async def get_user_ny_event_state(
     days_with_us = max(1, (ref_now - created_at).days)
     joined_date, joined_month, joined_since = _format_joined_labels(created_at, ref_now)
 
-    total_users = int(
-        await session.scalar(
-            select(func.count(User.id)).where(User.is_deleted.is_(False))
-        )
-        or 1
-    )
-    later_users = int(
+    member_number = int(
         await session.scalar(
             select(func.count(User.id)).where(
                 User.is_deleted.is_(False),
-                User.created_at > created_at,
+                or_(
+                    User.created_at < created_at,
+                    and_(User.created_at == created_at, User.id <= user.id),
+                ),
             )
         )
-        or 0
+        or 1
     )
-    percentile = max(5, min(99, round((later_users / max(1, total_users)) * 100)))
 
     std_bytes = max(0, int(user.total_traffic_bytes or 0))
     wi_bytes = max(0, int(user.total_wi_traffic_bytes or 0))
     total_bytes = std_bytes + wi_bytes
+    std_traffic_gb = round(std_bytes / (1024 ** 3), 1)
+    wi_traffic_gb = round(wi_bytes / (1024 ** 3), 1)
     traffic_gb = round(total_bytes / (1024 ** 3), 1)
     std_share_pct = round((std_bytes / total_bytes) * 100) if total_bytes > 0 else 100
 
-    paid_orders = int(
-        await session.scalar(
-            select(func.count(Order.id)).where(
+    order_row = (
+        await session.execute(
+            select(
+                func.count(Order.id),
+                func.coalesce(func.sum(func.coalesce(Order.duration_days, 0)), 0),
+                func.min(func.coalesce(Order.paid_at, Order.created_at)),
+            ).where(
                 Order.user_id == user.id,
                 Order.status == OrderStatus.PAID,
             )
         )
+    ).one()
+    paid_orders = int(order_row[0] or 0)
+    paid_days = int(order_row[1] or 0)
+    first_paid_dt = order_row[2]
+    first_paid_date = first_paid_dt.strftime("%d.%m.%Y") if first_paid_dt else joined_date
+
+    active_friends = await get_user_active_referrals_count(session, user.telegram_id)
+    bonus_earned_rub = int(
+        await session.scalar(
+            select(func.coalesce(func.sum(AccountLedgerEntry.amount), 0)).where(
+                AccountLedgerEntry.user_id == user.id,
+                AccountLedgerEntry.bucket == "bonus",
+                AccountLedgerEntry.amount > 0,
+            )
+        )
         or 0
     )
-    active_friends = await get_user_active_referrals_count(session, user.telegram_id)
 
     club_traffic_gb = 0.0
-    club_std_share_pct = 100
+    club_std_gb = 0.0
+    club_wi_gb = 0.0
     club_devices_count = 0
     if traffic_gb <= 0 and devices_count == 0:
         club_row = (
@@ -400,12 +418,9 @@ async def get_user_ny_event_state(
         club_std_bytes = max(0, int(club_row[0] or 0))
         club_wi_bytes = max(0, int(club_row[1] or 0))
         club_total_bytes = club_std_bytes + club_wi_bytes
+        club_std_gb = round(club_std_bytes / (1024 ** 3), 1)
+        club_wi_gb = round(club_wi_bytes / (1024 ** 3), 1)
         club_traffic_gb = round(club_total_bytes / (1024 ** 3), 1)
-        club_std_share_pct = (
-            round((club_std_bytes / club_total_bytes) * 100)
-            if club_total_bytes > 0
-            else 100
-        )
         club_devices_count = int(
             await session.scalar(select(func.count(UserDevice.id))) or 0
         )
@@ -415,15 +430,21 @@ async def get_user_ny_event_state(
         "joined_date": joined_date,
         "joined_month": joined_month,
         "joined_since": joined_since,
-        "percentile": percentile,
+        "member_number": member_number,
+        "paid_days": paid_days,
+        "first_paid_date": first_paid_date,
         "traffic_gb": traffic_gb,
+        "std_traffic_gb": std_traffic_gb,
+        "wi_traffic_gb": wi_traffic_gb,
         "std_share_pct": std_share_pct,
         "devices_count": devices_count,
         "paid_orders": paid_orders,
         "active_friends": active_friends,
+        "bonus_earned_rub": bonus_earned_rub,
         "title": _resolve_user_title(days_with_us, paid_orders, active_friends),
         "club_traffic_gb": club_traffic_gb,
-        "club_std_share_pct": club_std_share_pct,
+        "club_std_gb": club_std_gb,
+        "club_wi_gb": club_wi_gb,
         "club_devices_count": club_devices_count,
     }
     return payload
@@ -737,8 +758,8 @@ def _build_launch_push_payload(cohort: str) -> tuple[str, str, str]:
     if cohort == "recap":
         return (
             f"<b>Новогодние итоги {NY_EVENT_YEAR} и подарок уже доступны</b>\n\n"
-            f"Собрали вашу статистику за год в Just1k, подготовили новогоднюю коробку "
-            f"с гарантированным бонусом на баланс и гостевой пропуск на {NY_EVENT_FRIEND_PASS_DAYS} дней для друга.\n\n"
+            f"В кабинете ждут ваши итоги года в Just1k, новогодняя коробка с бонусом "
+            f"от {min_prize} до {max_prize} ₽ на баланс и гостевой пропуск на {NY_EVENT_FRIEND_PASS_DAYS} дней для друга.\n\n"
             f"Акция действует {end_lower}.",
             f"Открыть итоги {NY_EVENT_YEAR}",
             "connect",
@@ -746,7 +767,7 @@ def _build_launch_push_payload(cohort: str) -> tuple[str, str, str]:
     if cohort == "box":
         return (
             "<b>Новогодняя коробка уже ждёт вас</b>\n\n"
-            f"Откройте подарок в кабинете: внутри гарантированный бонус на баланс "
+            f"Откройте подарок в кабинете. Внутри бонус от {min_prize} до {max_prize} ₽ на баланс "
             f"и гостевой пропуск на {NY_EVENT_FRIEND_PASS_DAYS} дней для друга.\n\n"
             f"Акция действует {end_lower}.",
             "Открыть подарок",
@@ -754,8 +775,8 @@ def _build_launch_push_payload(cohort: str) -> tuple[str, str, str]:
         )
     return (
         "<b>Новогодний подарок к заказу в Just1k</b>\n\n"
-        f"Оформите любой тариф от {min_rub} ₽ {end_lower} — откроется новогодняя коробка "
-        f"с гарантированным бонусом на баланс (от {min_prize} до {max_prize} ₽) "
+        f"Оформите тариф или пополните баланс от {min_rub} ₽ {end_lower}. "
+        f"Откроется новогодняя коробка с бонусом от {min_prize} до {max_prize} ₽ на баланс "
         f"и гостевой пропуск на {NY_EVENT_FRIEND_PASS_DAYS} дней для друга.",
         "Выбрать тариф",
         "tariffs",

@@ -270,7 +270,7 @@ async def cmd_start(message: Message) -> None:
             else safe(db_user.first_name or f"ID {db_user.telegram_id}")
         )
         ref_extra = (
-            f"\nОн также закреплён за вами в партнёрской программе ({referrer_rate_pct or 15}% с оплат)."
+            f"\nС его оплат вам придёт {referrer_rate_pct or 15}% бонусами."
             if gift_result.referrer_attached
             else ""
         )
@@ -387,14 +387,14 @@ async def cmd_start(message: Message) -> None:
             )
             msg_text = gift_banner + msg_text
         elif gift_result.status == "already_claimed":
-            msg_text = "<i>Это подарочное приглашение уже было использовано.</i>\n\n" + msg_text
+            msg_text = "<i>Этот пропуск уже активировали.</i>\n\n" + msg_text
         elif gift_result.status == "not_eligible":
             msg_text = (
-                "<i>Гостевой новогодний пропуск доступен только новым участникам сервиса.</i>\n\n"
+                "<i>Гостевой пропуск доступен только новым участникам.</i>\n\n"
                 + msg_text
             )
         elif gift_result.status == "event_disabled":
-            msg_text = "<i>Новогодняя акция с гостевыми пропусками уже завершена.</i>\n\n" + msg_text
+            msg_text = "<i>Срок действия этого новогоднего пропуска истёк.</i>\n\n" + msg_text
 
     sent = await safe_send_message(
         message.bot,
