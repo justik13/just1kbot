@@ -25,6 +25,7 @@ from config.constants import (
     NY_EVENT_KEY,
     NY_EVENT_LAUNCH_COUNT_KEY,
     NY_EVENT_LAUNCH_NOTIFIED_KEY,
+    NY_EVENT_LAUNCH_PUSH_AT,
     NY_EVENT_MSK_TZ,
     NY_EVENT_PRIZE_TABLE,
     NY_EVENT_SCHEDULE_LABEL,
@@ -275,6 +276,13 @@ def _build_gift_link(bot_username: str, token: str | None) -> str | None:
     return f"https://t.me/{clean_bot}?start={NY_EVENT_GIFT_PREFIX}{token}"
 
 
+def _is_gift_claimed(claim: NyEventClaim | None) -> bool:
+    return bool(
+        claim is not None
+        and (claim.gift_claimed_at is not None or claim.gift_claimed_by_user_id is not None)
+    )
+
+
 async def get_user_ny_event_state(
     session: AsyncSession,
     user: User,
@@ -308,7 +316,7 @@ async def get_user_ny_event_state(
             if (
                 claim is not None
                 and claim.gift_token
-                and claim.gift_claimed_by_user_id is None
+                and not _is_gift_claimed(claim)
                 and claim.gift_created_at is not None
             ):
                 expires_at = claim.gift_created_at + timedelta(
@@ -377,7 +385,7 @@ async def get_user_ny_event_state(
         "box_prize": _prize_meta(box_prize_rub) if box_prize_rub is not None else None,
         "gift_token": gift_token,
         "gift_link": _build_gift_link(bot_username, gift_token),
-        "gift_claimed": bool(claim and claim.gift_claimed_by_user_id is not None),
+        "gift_claimed": _is_gift_claimed(claim),
         "stats": None,
     }
 
@@ -601,7 +609,7 @@ async def create_friend_gift_pass(
         "created": created,
         "gift_token": claim.gift_token,
         "gift_link": _build_gift_link(bot_username, claim.gift_token),
-        "gift_claimed": claim.gift_claimed_by_user_id is not None,
+        "gift_claimed": _is_gift_claimed(claim),
     }
 
 
@@ -627,7 +635,7 @@ async def claim_friend_gift_pass(
         return FriendGiftClaimResult(status="not_found")
     if claim.user_id == recipient.id:
         return FriendGiftClaimResult(status="self_claim")
-    if claim.gift_claimed_by_user_id is not None:
+    if _is_gift_claimed(claim):
         if claim.gift_claimed_by_user_id == recipient.id:
             return FriendGiftClaimResult(status="already_claimed_by_self")
         return FriendGiftClaimResult(status="already_claimed")
@@ -826,8 +834,8 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
         launch_status_label = f"отправлена ({launch_notified_count} чел.)"
     elif not allowed:
         launch_status_label = "отключена (ивент выключен)"
-    elif ref_now < NY_EVENT_START_AT:
-        launch_status_label = "ждёт 10 дек"
+    elif ref_now < NY_EVENT_LAUNCH_PUSH_AT:
+        launch_status_label = "ждёт 10 дек 10:00 МСК"
     elif enabled:
         launch_status_label = "готова к отправке"
     else:
@@ -895,8 +903,12 @@ async def maybe_send_ny_event_launch_notifications(
     *,
     shutdown_event: asyncio.Event | None = None,
 ) -> int:
-    """Send a one-time launch notification when the NY2026 window opens (Dec 10 — Jan 1 MSK)."""
-    if bot is None or not is_within_ny_event_schedule(current_time):
+    """Send a one-time launch notification starting Dec 10 10:00 MSK while the event is active."""
+    if (
+        bot is None
+        or current_time < NY_EVENT_LAUNCH_PUSH_AT
+        or not is_within_ny_event_schedule(current_time)
+    ):
         return 0
     if shutdown_event is not None and shutdown_event.is_set():
         return 0

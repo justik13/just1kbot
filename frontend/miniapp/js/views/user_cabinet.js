@@ -1160,7 +1160,7 @@ function _renderTariffsTab(body, d, reload, root) {
             </div>
         ` : ""}
 
-        ${(showBalanceBelowPlans || (d.ny_event && d.ny_event.enabled && !d.ny_event.qualified)) ? renderNyEventBannerHtml(d.ny_event) : ""}
+        ${(neitherActive || (d.ny_event && d.ny_event.enabled && !d.ny_event.qualified)) ? renderNyEventBannerHtml(d.ny_event) : ""}
         ${showBalanceBelowPlans ? "" : balanceCardHtml}
 
         <section class="plan-card ${std.active && !isStdGrace ? "plan-active" : ""} ${isStdGrace ? "plan-warn" : ""}">

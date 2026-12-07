@@ -256,7 +256,11 @@ async def cmd_start(message: Message) -> None:
         await safe_send_message(message.bot, message.chat.id, texts.START_TECHNICAL_ERROR)
         return
 
-    sender_notified_by_gift = False
+    sender_notified_by_gift = bool(
+        gift_result is not None
+        and gift_result.status == "claimed"
+        and gift_result.referrer_attached
+    )
     if (
         gift_result is not None
         and gift_result.status == "claimed"
@@ -277,9 +281,6 @@ async def cmd_start(message: Message) -> None:
         gift_push_text = (
             "<b>Новогодний пропуск активирован</b>\n"
             f"Ваш друг ({friend_label}) активировал подарочный доступ на <b>{gift_result.days} дней</b>.{ref_extra}"
-        )
-        sender_notified_by_gift = bool(
-            gift_result.referrer_attached and db_user.referred_by == sender_tg_id
         )
 
         async def _send_gift_claimed_push() -> None:
