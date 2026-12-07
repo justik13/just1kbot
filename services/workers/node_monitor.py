@@ -1156,7 +1156,7 @@ async def check_node_resources_and_alerts(bot: Bot):
         if not sub_prefix.startswith("/"):
             sub_prefix = f"/{sub_prefix}"
 
-        if is_xray_node:
+        if is_xray_node and is_healthy:
             try:
                 node_role = get_server_role(server)
                 extra_dict = server.extra_data if isinstance(getattr(server, "extra_data", None), dict) else {}
@@ -1868,8 +1868,23 @@ async def check_node_resources_and_alerts(bot: Bot):
                             topology_dirty = True
                             eu_bridge_cfg_changed = True
                 if applied and expected_health_state != st.health_state:
+                    changed_role = get_server_role(db_server or server)
                     topology_states = (ServerHealthState.PROBLEM, ServerHealthState.MANUAL_DISABLED)
-                    if (
+                    if changed_role == "ru_hub":
+                        # UFW allowed_ru_ips on eu_hubs tracks configured (is_active) ru_hubs,
+                        # so transient ru_hub PROBLEM/ONLINE transitions only need a topology sync
+                        # when the ru_hub returns to ONLINE (to receive any missed links updates)
+                        # or is manually disabled.
+                        if (
+                            expected_health_state == ServerHealthState.MANUAL_DISABLED
+                            or st.health_state == ServerHealthState.MANUAL_DISABLED
+                            or (
+                                expected_health_state == ServerHealthState.PROBLEM
+                                and st.health_state == ServerHealthState.ONLINE
+                            )
+                        ):
+                            topology_dirty = True
+                    elif (
                         expected_health_state in topology_states
                         or st.health_state in topology_states
                         or (

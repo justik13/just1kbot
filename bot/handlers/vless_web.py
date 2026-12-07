@@ -1258,9 +1258,21 @@ async def serve_unified_subscription_feed(
         ordered_items: list[Any] = [*stub_links, *sorted_items]
 
         if no_servers_mode:
-            empty_key = "inline_pending_setup" if (wi_active and not std_active) else "inline_no_locations"
-            s_title, s_desc, _ = _resolve_stub_entry(stubs_map, empty_key)
-            ordered_items = [_make_inline_stub(s_title, s_desc)]
+            # Active subscription with zero ONLINE nodes (e.g. bot network outage or recovery warmup):
+            # return 503 so clients keep their cached working server list instead of overwriting it
+            # with a 127.0.0.1 stub.
+            logger.warning(
+                "Unified subscription feed returning 503 (no online servers) for user_id=%s",
+                user.id,
+            )
+            return web.Response(
+                status=503,
+                text="Service temporarily unavailable",
+                headers={
+                    **common_headers,
+                    "Retry-After": "60",
+                },
+            )
 
         has_any_auto_card = any(isinstance(item, dict) for item in ordered_items)
         if has_any_auto_card:
@@ -1333,34 +1345,27 @@ async def serve_unified_subscription_feed(
             response_headers["Channel-Url"] = sanitized_channel
 
         raw_announce = await get_system_setting(session, "vless_announce", None)
-        if no_servers_mode:
-            announce_summary = (
-                "Идёт настройка подключения — обновите подписку через минуту."
-                if (wi_active and not std_active)
-                else "Локации временно недоступны — ведутся работы. Попробуйте обновить позже или напишите в поддержку."
-            )
-        else:
-            std_devices_active = sum(1 for d in devices_list if d.get("is_std_assigned")) if std_active else 0
-            wi_devices_active = sum(1 for d in devices_list if d.get("is_bi_assigned")) if wi_active else 0
-            auto_summary = _format_announce_summary(
-                std_active=std_active,
-                std_end=std_end,
-                wi_active=wi_active,
-                wi_end=wi_end,
-                wi_available_bytes=wi_available_bytes,
-                wi_total_bytes=wi_total_quota,
-                show_devices=show_devices,
-                std_devices_active=std_devices_active,
-                std_devices_limit=std_limit,
-                wi_devices_active=wi_devices_active,
-                wi_devices_limit=wi_limit,
-                now_dt=now,
-            )
-            announce_summary = compose_announce_text(
-                auto_summary=auto_summary,
-                custom_text=raw_announce if isinstance(raw_announce, str) else "",
-                mode=str(ui_settings.get("announce_mode") or DEFAULT_ANNOUNCE_MODE),
-            )
+        std_devices_active = sum(1 for d in devices_list if d.get("is_std_assigned")) if std_active else 0
+        wi_devices_active = sum(1 for d in devices_list if d.get("is_bi_assigned")) if wi_active else 0
+        auto_summary = _format_announce_summary(
+            std_active=std_active,
+            std_end=std_end,
+            wi_active=wi_active,
+            wi_end=wi_end,
+            wi_available_bytes=wi_available_bytes,
+            wi_total_bytes=wi_total_quota,
+            show_devices=show_devices,
+            std_devices_active=std_devices_active,
+            std_devices_limit=std_limit,
+            wi_devices_active=wi_devices_active,
+            wi_devices_limit=wi_limit,
+            now_dt=now,
+        )
+        announce_summary = compose_announce_text(
+            auto_summary=auto_summary,
+            custom_text=raw_announce if isinstance(raw_announce, str) else "",
+            mode=str(ui_settings.get("announce_mode") or DEFAULT_ANNOUNCE_MODE),
+        )
         if announce_summary:
             b64_ann = base64.b64encode(announce_summary.encode("utf-8")).decode("ascii")
             response_headers["Announce"] = f"base64:{b64_ann}"
