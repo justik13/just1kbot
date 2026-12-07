@@ -278,12 +278,14 @@ function _initSnowCanvas() {
         ctx.globalAlpha = 1;
         for (const f of _snow.flakes) {
             if (f.kind === "crystal") {
+                ctx.globalAlpha = 1;
                 drawCrystal(f.x, f.y, f.r, f.angle, f.alpha);
             } else if (f.kind === "bokeh") {
                 if (flakeBokehSprite) {
                     ctx.globalAlpha = f.alpha;
                     ctx.drawImage(flakeBokehSprite, f.x - f.r, f.y - f.r, f.r * 2, f.r * 2);
                 } else {
+                    ctx.globalAlpha = 1;
                     const g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r);
                     g.addColorStop(0, `rgba(${rgbF[0]}, ${rgbF[1]}, ${rgbF[2]}, ${f.alpha})`);
                     g.addColorStop(1, `rgba(${rgbF[0]}, ${rgbF[1]}, ${rgbF[2]}, 0)`);
@@ -1192,7 +1194,7 @@ function _renderNyModal(animateOpen = false) {
     const footHtml = hasRecap
         ? `
             <div class="connect-pair ny-sheet-foot">
-                <button type="button" id="nyPrevBtn" class="btn btn-secondary btn-sm" ${_modal.slide === 0 || _modal.isRolling ? "disabled" : ""}>${_ICONS.chevronLeft} Назад</button>
+                <button type="button" id="nyPrevBtn" class="btn btn-secondary btn-sm" ${_modal.slide === 0 || _modal.isRolling || _modal.openBoxInFlight ? "disabled" : ""}>${_ICONS.chevronLeft} Назад</button>
                 ${_modal.slide < 3
                     ? `<button type="button" id="nyNextBtn" class="btn btn-primary btn-sm">Далее ${_ICONS.chevronRight}</button>`
                     : `<button type="button" id="nyDoneBtn" class="btn btn-secondary btn-sm">Готово</button>`}
@@ -1266,7 +1268,7 @@ function _renderNyModal(animateOpen = false) {
         });
     });
     layer.querySelector("#nyPrevBtn")?.addEventListener("click", () => {
-        if (_modal.slide > 0 && !_modal.isRolling) {
+        if (_modal.slide > 0 && !_modal.isRolling && !_modal.openBoxInFlight) {
             _modal.slideDir = -1;
             _modal.slide -= 1;
             _renderNyModal(false);
@@ -1307,6 +1309,7 @@ function _renderNyModal(animateOpen = false) {
                 _modal.pendingPrize = res.prize;
                 _modal.pendingBalance = res.balance || null;
                 _modal.isRolling = true;
+                _modal.slide = 3;
                 _modal.slideDir = 0;
                 _renderNyModal(false);
             } catch (err) {
