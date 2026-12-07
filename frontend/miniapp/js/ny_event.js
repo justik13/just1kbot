@@ -964,13 +964,6 @@ function _renderNyModal(animateOpen = false) {
                 <div class="ny-story-hero-num" id="nyCountDays">${days} ${daysWord}</div>
                 <p class="meta-text">Вы с Just1k с ${escapeHtml(st.joined_date || `${year} года`)}</p>
             </div>
-            <div class="ny-cohort-viz">
-                <div class="ny-timeline-strip">
-                    <span class="ny-timeline-label">${escapeHtml(st.joined_month || `${year}`)}</span>
-                    <span class="ny-timeline-track" aria-hidden="true"></span>
-                    <span class="ny-timeline-label">Декабрь ${year}</span>
-                </div>
-            </div>
             <div class="ny-story-metric-pair">
                 <div class="ny-story-metric-col">
                     <div class="ny-story-metric-val">№${memberNum}</div>

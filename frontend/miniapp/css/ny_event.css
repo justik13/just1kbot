@@ -706,33 +706,6 @@ body.ny-theme .progress-fill.wi {
     }
 }
 
-.ny-cohort-viz {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding-top: 10px;
-    border-top: 1px solid var(--border-subtle);
-}
-
-.ny-timeline-strip {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-
-.ny-timeline-label {
-    font-size: 12px;
-    color: var(--text-muted);
-    white-space: nowrap;
-}
-
-.ny-timeline-track {
-    flex: 1;
-    height: 2px;
-    border-radius: var(--radius-pill);
-    background: linear-gradient(90deg, var(--ny-ruby-fill-solid) 0%, var(--accent-emerald) 100%);
-}
-
 .ny-data-hero-row {
     display: flex;
     align-items: center;

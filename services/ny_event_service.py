@@ -65,38 +65,6 @@ _NY_EVENT_LAUNCH_LOCK_KEY = 20261210
 
 _GIFT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,24}$")
 
-_MONTHS_NOM: tuple[str, ...] = (
-    "",
-    "Январь",
-    "Февраль",
-    "Март",
-    "Апрель",
-    "Май",
-    "Июнь",
-    "Июль",
-    "Август",
-    "Сентябрь",
-    "Октябрь",
-    "Ноябрь",
-    "Декабрь",
-)
-
-_MONTHS_GEN: tuple[str, ...] = (
-    "",
-    "января",
-    "февраля",
-    "марта",
-    "апреля",
-    "мая",
-    "июня",
-    "июля",
-    "августа",
-    "сентября",
-    "октября",
-    "ноября",
-    "декабря",
-)
-
 
 @dataclass(frozen=True)
 class FriendGiftClaimResult:
@@ -279,16 +247,6 @@ def _resolve_user_title(days_with_us: int, paid_orders: int, active_friends: int
     return "Участник клуба"
 
 
-def _format_joined_labels(created_at: datetime | None, fallback_now: datetime) -> tuple[str, str, str]:
-    dt = created_at or fallback_now
-    month_idx = max(1, min(12, dt.month))
-    return (
-        dt.strftime("%d.%m.%Y"),
-        f"{_MONTHS_NOM[month_idx]} {dt.year}",
-        f"{_MONTHS_GEN[month_idx]} {dt.year}",
-    )
-
-
 def _build_gift_link(bot_username: str, token: str | None) -> str | None:
     if not token:
         return None
@@ -350,7 +308,7 @@ async def get_user_ny_event_state(
 
     created_at = user.created_at or ref_now
     days_with_us = max(1, (ref_now - created_at).days)
-    joined_date, joined_month, joined_since = _format_joined_labels(created_at, ref_now)
+    joined_date = created_at.strftime("%d.%m.%Y")
 
     member_number = int(
         await session.scalar(
@@ -428,8 +386,6 @@ async def get_user_ny_event_state(
     payload["stats"] = {
         "days_with_us": days_with_us,
         "joined_date": joined_date,
-        "joined_month": joined_month,
-        "joined_since": joined_since,
         "member_number": member_number,
         "paid_days": paid_days,
         "first_paid_date": first_paid_date,
