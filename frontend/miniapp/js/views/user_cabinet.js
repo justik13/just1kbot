@@ -203,16 +203,38 @@ export function syncTopbarProfilePreview(d = _state.data) {
     pill.setAttribute("aria-label", `Профиль: ${meta.displayName}`);
 }
 
+let _inflightDashboardPromise = null;
+let _lastBundleFetchedAt = 0;
+const _BUNDLE_COALESCE_MS = 1500;
+
+function _fetchDashboardBundle({ force = false } = {}) {
+    if (!force && !_inflightDashboardPromise && _state.data && (Date.now() - _lastBundleFetchedAt) < _BUNDLE_COALESCE_MS) {
+        return Promise.resolve([_state.data, null]);
+    }
+    if (force || !_inflightDashboardPromise) {
+        const reqPromise = Promise.all([
+            api.getUserDashboard(),
+            loadGuidesData().catch(() => null),
+        ]).then((res) => {
+            _lastBundleFetchedAt = Date.now();
+            return res;
+        }).finally(() => {
+            if (_inflightDashboardPromise === reqPromise) {
+                _inflightDashboardPromise = null;
+            }
+        });
+        _inflightDashboardPromise = reqPromise;
+    }
+    return _inflightDashboardPromise;
+}
+
 export async function prefetchCabinetBalance() {
     if (_state.data) {
         syncTopbarProfilePreview(_state.data);
         return;
     }
     try {
-        const [data] = await Promise.all([
-            api.getUserDashboard(),
-            loadGuidesData().catch(() => null),
-        ]);
+        const [data] = await _fetchDashboardBundle();
         if (!data) return;
         _state.data = data;
         _syncServerClock(data);
@@ -271,10 +293,7 @@ export async function loadAndRenderUserCabinet(initialRoot, options = {}) {
     }
 
     try {
-        const [data] = await Promise.all([
-            api.getUserDashboard(),
-            loadGuidesData().catch(() => null),
-        ]);
+        const [data] = await _fetchDashboardBundle({ force: Boolean(options.forceFetch) });
         const liveRoot = document.getElementById("appRoot");
         if (reqId !== _dashReqId || !isActive() || !liveRoot || !liveRoot.isConnected) return;
         _state.data = data;

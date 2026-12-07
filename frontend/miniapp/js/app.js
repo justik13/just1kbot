@@ -1,18 +1,40 @@
 import { api, setOnInitDataExpired } from "./api.js?v=2.8.0";
 import { closeAllModals, escapeHtml, remountAppRoot, setCabinetNavVisible, setPageBackButton, showToast } from "./ui.js?v=2.8.0";
-import { clearBroadcastPollTimer, renderAdminBroadcastsView } from "./views/admin_broadcasts.js?v=2.8.0";
-import { renderAdminFinancesView } from "./views/admin_finances.js?v=2.8.0";
-import { renderAdminOverviewView } from "./views/admin_overview.js?v=2.8.0";
-import { renderAdminUsersView } from "./views/admin_users.js?v=2.8.0";
-import { renderNodeDetailView } from "./views/node_detail.js?v=2.8.0";
-import { renderNodesView, renderSubscriptionSettingsView } from "./views/nodes.js?v=2.8.0";
 import {
     getCabinetTab,
     loadAndRenderUserCabinet,
     prefetchCabinetBalance,
     syncTopbarProfilePreview,
 } from "./views/user_cabinet.js?v=2.8.0";
-import { renderUserDetailView } from "./views/user_detail.js?v=2.8.0";
+
+const _ADMIN_MODULE_LOADERS = {
+    broadcasts: () => import("./views/admin_broadcasts.js?v=2.8.0"),
+    finances: () => import("./views/admin_finances.js?v=2.8.0"),
+    overview: () => import("./views/admin_overview.js?v=2.8.0"),
+    users: () => import("./views/admin_users.js?v=2.8.0"),
+    nodeDetail: () => import("./views/node_detail.js?v=2.8.0"),
+    nodes: () => import("./views/nodes.js?v=2.8.0"),
+    userDetail: () => import("./views/user_detail.js?v=2.8.0"),
+};
+const _adminModuleCache = {};
+
+function _loadAdminModule(key) {
+    if (!_adminModuleCache[key]) {
+        _adminModuleCache[key] = _ADMIN_MODULE_LOADERS[key]().catch((err) => {
+            delete _adminModuleCache[key];
+            throw err;
+        });
+    }
+    return _adminModuleCache[key];
+}
+
+function _clearBroadcastPollTimerIfLoaded() {
+    if (_adminModuleCache.broadcasts) {
+        void _adminModuleCache.broadcasts
+            .then((mod) => mod.clearBroadcastPollTimer?.())
+            .catch(() => {});
+    }
+}
 
 const _ADMIN_TABS = [
     { id: "overview", label: "Обзор" },
@@ -276,7 +298,7 @@ async function _renderAdminView(options = {}) {
     _syncModeSwitch();
 
     if (appState.mode === "cabinet") {
-        clearBroadcastPollTimer();
+        _clearBroadcastPollTimerIfLoaded();
         appState.selectedNodeId = null;
         appState.selectedUserId = null;
         _updateTelegramBackButton(null);
@@ -290,7 +312,7 @@ async function _renderAdminView(options = {}) {
     }
 
     if (appState.adminTab !== "broadcasts") {
-        clearBroadcastPollTimer();
+        _clearBroadcastPollTimerIfLoaded();
     }
 
     let nodesFetchedThisRender = false;
@@ -344,6 +366,8 @@ async function _renderAdminView(options = {}) {
                 _renderAdminView();
             };
             _updateTelegramBackButton(onBack);
+            const { renderNodeDetailView } = await _loadAdminModule("nodeDetail");
+            if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
             renderNodeDetailView(root, node, onBack, _reloadNodesAndRender, appState.nodes || [], appState.onOpenSubscription);
             window.scrollTo(0, 0);
             return;
@@ -388,6 +412,8 @@ async function _renderAdminView(options = {}) {
         };
         _updateTelegramBackButton(onBack);
         window.scrollTo(0, 0);
+        const { renderUserDetailView } = await _loadAdminModule("userDetail");
+        if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
         const detailPromise = renderUserDetailView(root, userSummary, onBack, onReloadUser, appState, {
             isActive: () => seq === _tabSwitchSeq && appState.mode === "admin",
         });
@@ -424,7 +450,7 @@ async function _renderAdminView(options = {}) {
                 if (!nextTab || nextTab === appState.adminTab) return;
                 closeAllModals();
                 if (appState.adminTab === "broadcasts" && nextTab !== "broadcasts") {
-                    clearBroadcastPollTimer();
+                    _clearBroadcastPollTimerIfLoaded();
                 }
                 appState.adminTab = nextTab;
                 appState.selectedNodeId = null;
@@ -462,12 +488,16 @@ async function _renderAdminView(options = {}) {
 
     try {
         if (appState.adminTab === "overview") {
+            const { renderAdminOverviewView } = await _loadAdminModule("overview");
+            if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
             await renderAdminOverviewView(body, appState);
         } else if (appState.adminTab === "nodes") {
+            const nodesModPromise = _loadAdminModule("nodes");
             if (!appState.nodesLoaded && !nodesFetchedThisRender) {
                 renderLoadingCard("Загрузка нод...");
+                const nodesReq = api.listNodes();
                 try {
-                    const res = await api.listNodes();
+                    const res = await nodesReq;
                     if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
                     appState.nodes = res.nodes || [];
                     appState.nodesLoaded = true;
@@ -478,6 +508,8 @@ async function _renderAdminView(options = {}) {
                     showToast(err.message || "Не удалось загрузить ноды", "error");
                 }
             }
+            const { renderNodesView } = await nodesModPromise;
+            if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
             if (nodesFetchError && !appState.nodesLoaded) {
                 _renderTabErrorCard(
                     body,
@@ -492,11 +524,13 @@ async function _renderAdminView(options = {}) {
                 _renderAdminView();
             });
         } else if (appState.adminTab === "subscription") {
+            const nodesModPromise = _loadAdminModule("nodes");
             let subNodesErr = null;
             if (!appState.nodesLoaded) {
                 renderLoadingCard("Загрузка нод...");
+                const subNodesReq = api.listNodes();
                 try {
-                    const res = await api.listNodes();
+                    const res = await subNodesReq;
                     if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
                     appState.nodes = res.nodes || [];
                     appState.nodesLoaded = true;
@@ -505,6 +539,7 @@ async function _renderAdminView(options = {}) {
                     subNodesErr = err;
                 }
             }
+            const { renderSubscriptionSettingsView } = await nodesModPromise;
             if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
             if (subNodesErr && !appState.nodesLoaded) {
                 showToast(subNodesErr.message || "Не удалось загрузить ноды", "error");
@@ -518,16 +553,18 @@ async function _renderAdminView(options = {}) {
             }
             await renderSubscriptionSettingsView(body, appState, _reloadNodesAndRender);
         } else if (appState.adminTab === "users") {
+            const usersModPromise = _loadAdminModule("users");
             let usersErr = null;
             if (!appState.usersData) {
                 renderLoadingCard("Загрузка пользователей...");
+                const usersReq = api.listUsers(
+                    appState.usersQuery || "",
+                    appState.usersOffset || 0,
+                    25,
+                    appState.usersFilter || "all"
+                );
                 try {
-                    const res = await api.listUsers(
-                        appState.usersQuery || "",
-                        appState.usersOffset || 0,
-                        25,
-                        appState.usersFilter || "all"
-                    );
+                    const res = await usersReq;
                     if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
                     appState.usersData = res;
                 } catch (err) {
@@ -535,6 +572,7 @@ async function _renderAdminView(options = {}) {
                     usersErr = err;
                 }
             }
+            const { renderAdminUsersView } = await usersModPromise;
             if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
             if (usersErr && !appState.usersData) {
                 showToast(usersErr.message || "Не удалось загрузить пользователей", "error");
@@ -551,11 +589,13 @@ async function _renderAdminView(options = {}) {
                 _renderAdminView();
             });
         } else if (appState.adminTab === "broadcasts") {
+            const broadcastsModPromise = _loadAdminModule("broadcasts");
             let bcErr = null;
             if (!appState.broadcastsData) {
                 renderLoadingCard("Загрузка рассылок...");
+                const broadcastsReq = api.listBroadcasts();
                 try {
-                    const res = await api.listBroadcasts();
+                    const res = await broadcastsReq;
                     if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
                     appState.broadcastsData = res.broadcasts || [];
                     appState.broadcastsTotal = res.total ?? appState.broadcastsData.length;
@@ -566,6 +606,7 @@ async function _renderAdminView(options = {}) {
                     bcErr = err;
                 }
             }
+            const { renderAdminBroadcastsView } = await broadcastsModPromise;
             if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
             if (bcErr && !appState.broadcastsData) {
                 showToast(bcErr.message || "Не удалось загрузить рассылки", "error");
@@ -579,18 +620,20 @@ async function _renderAdminView(options = {}) {
             }
             renderAdminBroadcastsView(body, appState);
         } else {
+            const financesModPromise = _loadAdminModule("finances");
             const subTab = appState.finSubTab || "orders";
             if (subTab === "audit") {
                 if (appState.auditLogsData == null && !appState.auditLoadAttempted) {
                     renderLoadingCard("Загрузка аудит-лога...");
+                    const auditReq = api.listAuditLogs(
+                        "",
+                        appState.auditQuery || "",
+                        0,
+                        40,
+                        ""
+                    );
                     try {
-                        const res = await api.listAuditLogs(
-                            "",
-                            appState.auditQuery || "",
-                            0,
-                            40,
-                            ""
-                        );
+                        const res = await auditReq;
                         if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
                         appState.auditLogsData = res;
                         appState.auditLoadAttempted = true;
@@ -603,15 +646,16 @@ async function _renderAdminView(options = {}) {
             } else if (appState.financesData == null && !appState.financesLoadAttempted) {
                 renderLoadingCard("Загрузка финансов...");
                 const kind = ["orders", "gateway", "topups"].includes(subTab) ? subTab : "orders";
+                const finReq = api.listFinances(
+                    kind,
+                    appState.finStatus || "",
+                    appState.finQuery || "",
+                    0,
+                    25,
+                    Boolean(appState.finAttentionOnly)
+                );
                 try {
-                    const res = await api.listFinances(
-                        kind,
-                        appState.finStatus || "",
-                        appState.finQuery || "",
-                        0,
-                        25,
-                        Boolean(appState.finAttentionOnly)
-                    );
+                    const res = await finReq;
                     if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
                     appState.financesData = res;
                     appState.financesLoadAttempted = true;
@@ -621,6 +665,7 @@ async function _renderAdminView(options = {}) {
                     showToast(err.message || "Не удалось загрузить финансы", "error");
                 }
             }
+            const { renderAdminFinancesView } = await financesModPromise;
             if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
             renderAdminFinancesView(body, appState);
         }
@@ -673,7 +718,7 @@ async function _reloadNodesAndRender({ skipRender = false, removeNodeId = null, 
 }
 
 setOnInitDataExpired(() => {
-    clearBroadcastPollTimer();
+    _clearBroadcastPollTimerIfLoaded();
     closeAllModals();
     setCabinetNavVisible(false);
     if (!appState.initDataExpiredShown) {
@@ -728,6 +773,15 @@ async function bootstrap() {
     }
 
     try {
+        const isAdminDeepLink = Boolean(
+            appState.pendingDeepLink && appState.pendingDeepLink.mode === "admin"
+        );
+        const hasInitData = Boolean(
+            window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData
+        );
+        if (!isAdminDeepLink && hasInitData) {
+            void prefetchCabinetBalance();
+        }
         const me = await api.getMe();
         appState.user = me.user;
         syncTopbarProfilePreview(null);

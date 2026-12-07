@@ -47,6 +47,7 @@ from services.subscription_ui_config import (
     render_stub_template,
 )
 from services.vless_subscription_service import VlessSubscriptionService
+from services.white_internet_service import WhiteInternetService
 from utils.client_parser import extract_device_metadata, parse_client_from_user_agent
 from utils.datetime_helpers import is_permanent_subscription, now_utc
 from utils.formatters import format_plural
@@ -1023,8 +1024,7 @@ async def serve_unified_subscription_feed(
         std_servers: list[Server] = []
         ready_hubs: list[Server] = []
         exit_nodes: list[Server] = []
-        current_dev = await user_devices_repo.get_user_device_by_hwid(session, user.id, raw_hwid)
-        device_client_uuid = getattr(current_dev, "device_uuid", None) if current_dev else None
+        device_client_uuid = current_dev_info.get("device_uuid") if current_dev_info else None
 
         if (std_active and is_std_assigned and vless_sub is not None) or (wi_active and is_bi_assigned and wi_sub is not None):
             exit_nodes = await VlessSubscriptionService.get_eligible_exit_nodes(session)
@@ -1050,7 +1050,7 @@ async def serve_unified_subscription_feed(
                 needs_sync = (
                     is_new_device
                     or vless_sub.last_synced_at is None
-                    or (now - vless_sub.last_synced_at).total_seconds() > 300
+                    or (now - vless_sub.last_synced_at).total_seconds() > 1800
                     or bool(getattr(vless_sub, "pending_revoked_uuids", None))
                     or (last_synced_version is not None and last_synced_version < current_version)
                 )
@@ -1144,58 +1144,21 @@ async def serve_unified_subscription_feed(
                         wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
                         wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
                         await session.flush()
-                    target_hubs = (
-                        [h for h in wi_hubs if h.api_url and h.api_key]
-                        if is_new_device
-                        else unsynced_hubs
-                    )
-                    if target_hubs:
-                        from services.xray_node_client import XrayNodeClient
-
-                        targets_snapshot = [
-                            (h.api_url, h.api_key, h.xray_instance_epoch)
-                            for h in target_hubs
-                        ]
-                        ver_snap = int(wi_sub.desired_version or 1)
-                        sub_uuid_snap = str(wi_sub.uuid) if (not is_new_device and wi_sub.uuid) else None
-
-                        async def _provision_new_wi_device(
-                            targets: list[tuple[str, str, str | None]],
-                            dev_uuid: str,
-                            ver: int,
-                            sub_uuid_extra: str | None = None,
-                        ) -> None:
-                            uuids_to_sync = [dev_uuid]
-                            if sub_uuid_extra and sub_uuid_extra != dev_uuid:
-                                uuids_to_sync.append(sub_uuid_extra)
-                            async with XrayNodeClient(timeout=5.0) as client:
-                                for srv_url, srv_key, epoch in targets:
-                                    for target_uuid in uuids_to_sync:
-                                        try:
-                                            await client.sync_client(
-                                                srv_url,
-                                                srv_key,
-                                                client_uuid=target_uuid,
-                                                is_active=True,
-                                                version=ver,
-                                                expected_node_epoch=epoch,
-                                                service="white_internet",
-                                            )
-                                        except Exception as exc:
-                                            logger.warning("Background WI device provision failed for %s: %s", target_uuid, exc)
-
-                        if targets_snapshot and device_client_uuid:
-                            from database.connection import queue_post_commit_task
-
-                            queue_post_commit_task(
-                                session,
-                                lambda: _provision_new_wi_device(
-                                    targets_snapshot,
-                                    device_client_uuid,
-                                    ver_snap,
-                                    sub_uuid_snap,
-                                ),
-                            )
+                        await WhiteInternetService.queue_inline_sync(
+                            session,
+                            wi_sub,
+                            reason="feed_new_device",
+                            hub_nodes=wi_hubs,
+                            force=True,
+                        )
+                    elif unsynced_hubs:
+                        await WhiteInternetService.queue_inline_sync(
+                            session,
+                            wi_sub,
+                            reason=f"feed_unsync:{len(unsynced_hubs)}",
+                            hub_nodes=unsynced_hubs,
+                            force=True,
+                        )
             elif not (is_bi_explicitly_disabled and std_active and is_std_assigned):
                 s_title, s_desc, _ = _resolve_stub_entry(
                     stubs_map, "inline_wi_limit", limit=wi_limit
