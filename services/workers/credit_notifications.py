@@ -35,9 +35,12 @@ from sqlalchemy import func, or_, select
 
 from bot import texts
 from bot.keyboards.notifications import (
+    get_admin_finances_keyboard,
+    get_admin_refund_alert_keyboard,
     get_referral_bonus_keyboard,
 )
 from config.constants import WORKER_ERROR_SLEEP_INTERVAL
+from config.settings import get_settings
 from database.connection import session_scope
 from database.models import AccountLedgerEntry, Order, User
 from database.repositories.account_ledger_repo import get_account_balance
@@ -46,6 +49,7 @@ from services.order_notifications import (
     LATE_NOTIFY_PENDING_KEY,
     REFERRER_ATTEMPTS_KEY,
     REFERRER_PENDING_KEY,
+    is_notify_pending,
     mark_notified,
     mark_referrer_notified,
 )
@@ -758,3 +762,247 @@ def _note_failed_referrer_attempt(order: Order) -> int | None:
     meta[REFERRER_ATTEMPTS_KEY] = attempts
     order.metadata_ = meta
     return attempts
+
+
+async def send_rich_refund_admin_alert(
+    bot,
+    *,
+    refund_alert_info: dict,
+    request_id: str = "refund",
+) -> None:
+    """Send an unmissable, context-rich Telegram alert to ADMIN_IDS for any YooKassa refund."""
+    if not bot or not refund_alert_info:
+        return
+    try:
+        from database.models import VlessSubscription, WhiteInternetSubscription
+
+        order_id = refund_alert_info.get("order_id")
+        user_id = refund_alert_info.get("user_id")
+        service_type = str(refund_alert_info.get("service_type") or "unknown")
+        status = str(refund_alert_info.get("status") or "unknown")
+        order_amount_rub = refund_alert_info.get("order_amount_rub")
+        refunded_amount_rub = refund_alert_info.get("refunded_amount_rub")
+        payment_id = refund_alert_info.get("payment_id") or ""
+        refund_id = refund_alert_info.get("refund_id") or ""
+        order_not_found = bool(refund_alert_info.get("order_not_found"))
+        extra_note = str(refund_alert_info.get("note") or "").strip()
+
+        user_line = f"#{user_id}" if user_id is not None else "не найден"
+        balance_line = "—"
+        std_line = "нет"
+        wi_line = "нет"
+        ref_line = None
+
+        if user_id is not None:
+            try:
+                async with session_scope() as session:
+                    usr = await session.get(User, int(user_id))
+                    if usr is not None:
+                        uname = f"@{usr.username}" if usr.username else (usr.first_name or "без имени")
+                        user_line = (
+                            f"{html.escape(uname)} | TG: <code>{usr.telegram_id}</code> | "
+                            f"<code>#{usr.id}</code>"
+                        )
+                    bal = await get_account_balance(session, user_id=int(user_id))
+                    debt_suffix = f" | долг: <b>{int(bal.debt)} ₽</b>" if bal.debt > 0 else ""
+                    balance_line = (
+                        f"real: <b>{int(bal.real_available)} ₽</b> | "
+                        f"bonus: <b>{int(bal.bonus_available)} ₽</b>{debt_suffix}"
+                    )
+
+                    now = now_utc()
+                    vless_sub = await session.scalar(
+                        select(VlessSubscription).where(VlessSubscription.user_id == int(user_id))
+                    )
+                    if vless_sub and vless_sub.expires_at:
+                        exp_str = vless_sub.expires_at.strftime("%d.%m.%Y %H:%M")
+                        state_lbl = "активен" if vless_sub.expires_at > now else "истёк"
+                        std_line = f"{state_lbl}, до {exp_str} ({vless_sub.device_limit or 0} устр.)"
+
+                    wi_sub = await session.scalar(
+                        select(WhiteInternetSubscription)
+                        .where(WhiteInternetSubscription.user_id == int(user_id))
+                        .order_by(WhiteInternetSubscription.id.desc())
+                        .limit(1)
+                    )
+                    if wi_sub:
+                        exp_str = wi_sub.expires_at.strftime("%d.%m.%Y %H:%M") if wi_sub.expires_at else "—"
+                        total_b = (wi_sub.base_traffic_bytes or 0) + (wi_sub.extra_traffic_bytes or 0)
+                        used_b = max(0, (wi_sub.traffic_used_bytes or 0) - (wi_sub.traffic_overage_bytes or 0))
+                        rem_gb = max(0, total_b - used_b) / (1024**3)
+                        tot_gb = total_b / (1024**3)
+                        wi_line = (
+                            f"{html.escape(str(wi_sub.status))}, до {exp_str} "
+                            f"({wi_sub.device_limit or 0} устр., {rem_gb:.1f}/{tot_gb:.1f} ГБ)"
+                        )
+
+                    if order_id:
+                        from sqlalchemy import or_
+
+                        ref_entry = await session.scalar(
+                            select(AccountLedgerEntry)
+                            .where(
+                                AccountLedgerEntry.entry_type == "admin_adjustment",
+                                AccountLedgerEntry.metadata_["source"].astext == "referral_bonus",
+                                or_(
+                                    AccountLedgerEntry.metadata_["topup_order_id"].astext == str(order_id),
+                                    AccountLedgerEntry.metadata_["order_id"].astext == str(order_id),
+                                ),
+                            )
+                            .limit(1)
+                        )
+                        if ref_entry is not None:
+                            ref_line = (
+                                f"начислено <b>+{int(ref_entry.amount)} ₽</b> "
+                                f"рефереру <code>#{ref_entry.user_id}</code> (не списывалось авто)"
+                            )
+            except Exception as ctx_exc:
+                logger.warning("[%s] Failed to load refund alert DB context: %s", request_id, ctx_exc)
+
+        service_labels = {
+            "standard": "Стандарт",
+            "white_internet": "Белый интернет",
+            "topup": "Пополнение",
+        }
+        svc_label = service_labels.get(service_type, service_type)
+        ap_target = refund_alert_info.get("auto_purchase_target")
+        if ap_target:
+            svc_label = f"{svc_label} -> {service_labels.get(str(ap_target), str(ap_target))}"
+
+        if order_not_found:
+            status_label = "Заказ НЕ найден в БД!"
+        elif status == "partially_refunded":
+            status_label = "Частичный возврат"
+        elif refund_alert_info.get("refund_received_on_canceled"):
+            status_label = "Возврат по отменённому заказу"
+        elif refund_alert_info.get("refunded_during_pending"):
+            status_label = "Возврат по pending-заказу"
+        else:
+            status_label = "Полный возврат"
+
+        lines = [
+            "💸 <b>Возврат ЮKassa — требуется ручное решение</b>",
+            f"<b>Статус:</b> {html.escape(status_label)}",
+            f"<b>Пользователь:</b> {user_line}",
+            f"<b>Заказ:</b> <code>{html.escape(str(order_id or '—'))}</code> ({html.escape(svc_label)})",
+        ]
+        if order_amount_rub is not None:
+            lines.append(
+                f"<b>Сумма:</b> возврат <b>{html.escape(str(refunded_amount_rub or order_amount_rub))} ₽</b> "
+                f"из <b>{html.escape(str(order_amount_rub))} ₽</b>"
+            )
+        elif refunded_amount_rub is not None:
+            lines.append(f"<b>Сумма возврата:</b> <b>{html.escape(str(refunded_amount_rub))} ₽</b>")
+        if payment_id:
+            lines.append(f"<b>Payment ID:</b> <code>{html.escape(str(payment_id))}</code>")
+        if refund_id:
+            lines.append(f"<b>Refund ID:</b> <code>{html.escape(str(refund_id))}</code>")
+        lines.append(f"<b>Баланс:</b> {balance_line}")
+        lines.append(f"<b>Стандарт:</b> {std_line}")
+        lines.append(f"<b>БИ:</b> {wi_line}")
+        if ref_line:
+            lines.append(f"<b>Реф. бонус:</b> {ref_line}")
+        if extra_note:
+            lines.append(f"<b>Детали:</b> <code>{html.escape(extra_note)}</code>")
+        lines.append(
+            "\n<i>Доступ и баланс НЕ изменялись автоматически. "
+            "Откройте карточку пользователя или заказ для ручного решения.</i>"
+        )
+
+        refund_text = "\n".join(lines)
+        query_val = str(order_id or payment_id or refund_id or "")
+        reply_markup = get_admin_refund_alert_keyboard(
+            int(user_id) if user_id is not None else None,
+            order_query=query_val,
+        )
+        for aid in get_settings().ADMIN_IDS:
+            try:
+                await safe_send_message(
+                    bot,
+                    aid,
+                    refund_text,
+                    reply_markup=reply_markup,
+                    parse_mode="HTML",
+                )
+            except Exception as exc:
+                logger.warning("Failed to send refund notice to admin %s: %s", aid, exc)
+    except Exception as exc:
+        logger.warning("[%s] Failed to send rich refund admin notice: %s", request_id, exc)
+
+
+async def dispatch_yookassa_notifications(
+    bot,
+    *,
+    request_id: str,
+    order,
+    notify_order_info,
+    admin_alert_info,
+    refund_alert_info,
+) -> None:
+    """Deliver immediate credit push, manual-review admin alert, and rich refund alert."""
+    if not bot:
+        return
+    if notify_order_info:
+        n_order_id, n_user_id = notify_order_info
+        try:
+            async with session_scope() as notify_session:
+                loaded_order = await notify_session.scalar(
+                    select(Order)
+                    .where(Order.id == n_order_id)
+                    .with_for_update(skip_locked=True)
+                )
+                db_order = loaded_order if isinstance(loaded_order, Order) else None
+                if db_order is not None and not is_notify_pending(db_order):
+                    db_order = None
+                loaded_user = (
+                    await notify_session.get(User, n_user_id)
+                    if db_order is not None
+                    else None
+                )
+                db_user = loaded_user if isinstance(loaded_user, User) else None
+                if db_order and db_user:
+                    delivered = await notify_order_credited(
+                        bot, notify_session, db_order, db_user
+                    )
+                    if delivered:
+                        mark_notified(db_order)
+                        if order is not None:
+                            mark_notified(order)
+                        await notify_session.flush()
+        except Exception as exc:
+            logger.warning(
+                "[%s] Could not deliver immediate credit notification for order %s: %s",
+                request_id,
+                n_order_id,
+                exc,
+            )
+
+    if admin_alert_info:
+        try:
+            admin_ids = get_settings().ADMIN_IDS
+            alert_text = texts.ADMIN_ALERT_ORDER_REQUIRES_MANUAL_REVIEW.format(
+                order_id=html.escape(str(admin_alert_info["order_id"])),
+                amount_rub=html.escape(str(admin_alert_info["amount_rub"])),
+                mismatch=html.escape(str(admin_alert_info["mismatch"])),
+            )
+            reply_markup = get_admin_finances_keyboard(str(admin_alert_info["order_id"]))
+            for aid in admin_ids:
+                try:
+                    await safe_send_message(
+                        bot,
+                        aid,
+                        alert_text,
+                        reply_markup=reply_markup,
+                        parse_mode="HTML",
+                    )
+                except Exception as exc:
+                    logger.warning("Failed to send manual review alert to admin %s: %s", aid, exc)
+        except Exception as exc:
+            logger.warning("[%s] Failed to send admin alerts: %s", request_id, exc)
+
+    if refund_alert_info:
+        await send_rich_refund_admin_alert(
+            bot,
+            refund_alert_info=refund_alert_info,
+            request_id=request_id,
+        )

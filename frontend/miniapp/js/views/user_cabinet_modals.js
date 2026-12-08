@@ -2,8 +2,11 @@ import { api } from "../api.js?v=2.8.0";
 import {
     escapeHtml,
     formatBytesGb,
+    isPermanentIso,
+    newIdempotencyKey,
     openExternalLink,
     openModal,
+    safeFormatDate as _uiSafeFormatDate,
     showConfirmModal,
     showToast,
 } from "../ui.js?v=2.8.0";
@@ -52,12 +55,6 @@ export function calcBalanceSplit(priceRub, bal, useBalance, minTopupRub = 20) {
     return { balUsed: avail, cardDue, changeLeft };
 }
 
-function _isPermanentIso(iso) {
-    if (!iso) return false;
-    const dt = new Date(iso);
-    return Number.isFinite(dt.getTime()) && dt.getUTCFullYear() >= 2099;
-}
-
 function _renderSplitQuoteLines(split, minTopup, availBal) {
     const lines = [];
     if (split.changeLeft > 0) {
@@ -87,13 +84,6 @@ function _calcProjectedExpiryIso(currentExpiresAt, addDays, nowMs) {
     const curMs = currentExpiresAt ? new Date(currentExpiresAt).getTime() : 0;
     const baseMs = Number.isFinite(curMs) && curMs > nowMs ? curMs : nowMs;
     return new Date(baseMs + Number(addDays || 0) * 86400 * 1000).toISOString();
-}
-
-function _newIdempotencyKey() {
-    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-        return crypto.randomUUID();
-    }
-    return `idem-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
@@ -336,7 +326,7 @@ export function openTopupModal(minTopup, onReload, onTabSwitch, initialAmount = 
             syncAmtPills();
         });
     });
-    let idemKey = _newIdempotencyKey();
+    let idemKey = newIdempotencyKey();
     form.addEventListener("submit", async (e) => {
         e.preventDefault();
         const raw = String((amountInput && amountInput.value) || "").trim();
@@ -356,7 +346,7 @@ export function openTopupModal(minTopup, onReload, onTabSwitch, initialAmount = 
             close();
             _handlePaymentResponse(res, "Баланс пополнен", onReload, onTabSwitch);
         } catch (err) {
-            idemKey = _newIdempotencyKey();
+            idemKey = newIdempotencyKey();
             btn.disabled = false;
             showToast(err.message || "Не удалось создать платёж", "error");
         }
@@ -364,7 +354,7 @@ export function openTopupModal(minTopup, onReload, onTabSwitch, initialAmount = 
 }
 
 export function openStandardPlanModal(d, mode, onReload, helpers) {
-    const { getStdGraceInfo, safeFormatDate, serverNowMs, onTabSwitch } = helpers;
+    const { getStdGraceInfo, safeFormatDate = _uiSafeFormatDate, serverNowMs, onTabSwitch } = helpers || {};
     const std = d.standard || {};
     const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
     const availBal = Math.max(0, Number(bal.total || 0));
@@ -374,7 +364,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
     const minTopup = Number(pricing.min_topup_rub || 20);
     const topupBlocked = Boolean(d.topup_blocked);
     const topupDisabled = Boolean(d.financial_hold || d.payments_maintenance || topupBlocked);
-    const isPermanent = _isPermanentIso(std.expires_at);
+    const isPermanent = isPermanentIso(std.expires_at);
     const welcomeDiscountEligible = Boolean((mode === "buy" || mode === "renew") && ref.welcome_discount_eligible);
     const welcomeDiscountPct = Number(ref.welcome_discount_pct || 25);
     const tariffDurations = d.standard_tariff_prices
@@ -388,7 +378,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
     let duration = 30;
     let useBalance = availBal > 0;
     let quote = null;
-    let idemKey = _newIdempotencyKey();
+    let idemKey = newIdempotencyKey();
 
     const wrap = document.createElement("div");
     wrap.className = "field";
@@ -622,7 +612,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
         b.addEventListener("click", () => {
             devices = Number(b.dataset.preset);
             quote = null;
-            idemKey = _newIdempotencyKey();
+            idemKey = newIdempotencyKey();
             updateControls();
             debouncedQuote.schedule();
         });
@@ -635,7 +625,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
             if (devices > 2) {
                 devices -= 1;
                 quote = null;
-                idemKey = _newIdempotencyKey();
+                idemKey = newIdempotencyKey();
                 updateControls();
                 debouncedQuote.schedule();
             }
@@ -646,7 +636,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
             if (devices < 10) {
                 devices += 1;
                 quote = null;
-                idemKey = _newIdempotencyKey();
+                idemKey = newIdempotencyKey();
                 updateControls();
                 debouncedQuote.schedule();
             }
@@ -657,7 +647,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
         b.addEventListener("click", () => {
             duration = Number(b.dataset.dur);
             quote = null;
-            idemKey = _newIdempotencyKey();
+            idemKey = newIdempotencyKey();
             updateControls();
             debouncedQuote.schedule();
         });
@@ -667,7 +657,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
     if (balChk) {
         balChk.addEventListener("change", () => {
             useBalance = balChk.checked;
-            idemKey = _newIdempotencyKey();
+            idemKey = newIdempotencyKey();
             updateSummary();
         });
     }
@@ -681,7 +671,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
             close();
             _handlePaymentResponse(res, "Подписка «Стандарт» оформлена", onReload, onTabSwitch);
         } catch (err) {
-            idemKey = _newIdempotencyKey();
+            idemKey = newIdempotencyKey();
             payBtn.disabled = false;
             showToast(err.message || "Ошибка оплаты", "error");
         }
@@ -712,7 +702,7 @@ function _createDebouncedTask(fn, delayMs = 150) {
 }
 
 export function openStandardDevicesModal(d, onReload, helpers) {
-    const { safeFormatDate, onTabSwitch } = helpers;
+    const { safeFormatDate = _uiSafeFormatDate, onTabSwitch } = helpers || {};
     const std = d.standard || {};
     const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
     const availBal = Math.max(0, Number(bal.total || 0));
@@ -726,14 +716,14 @@ export function openStandardDevicesModal(d, onReload, helpers) {
     const payBlockMsg = d.financial_hold
         ? "Профиль на проверке, платные изменения временно недоступны."
         : "Приём платежей временно приостановлен (техработы).";
-    const isPermanent = _isPermanentIso(std.expires_at);
+    const isPermanent = isPermanentIso(std.expires_at);
     let targetLimit = payDisabled && currentLimit > 2
         ? currentLimit - 1
         : (currentLimit < 10 ? currentLimit + 1 : currentLimit - 1);
     let useBalance = availBal > 0;
     let quote = null;
     let quoteError = null;
-    let idemKey = _newIdempotencyKey();
+    let idemKey = newIdempotencyKey();
 
     const wrap = document.createElement("div");
     wrap.className = "field";
@@ -921,7 +911,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
     devMinus.addEventListener("click", () => {
         if (targetLimit > 2) {
             targetLimit -= 1;
-            idemKey = _newIdempotencyKey();
+            idemKey = newIdempotencyKey();
             quote = null;
             quoteError = null;
             updateView();
@@ -932,7 +922,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
     devPlus.addEventListener("click", () => {
         if (targetLimit < 10) {
             targetLimit += 1;
-            idemKey = _newIdempotencyKey();
+            idemKey = newIdempotencyKey();
             quote = null;
             quoteError = null;
             updateView();
@@ -943,7 +933,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
     if (devBalChk) {
         devBalChk.addEventListener("change", () => {
             useBalance = devBalChk.checked;
-            idemKey = _newIdempotencyKey();
+            idemKey = newIdempotencyKey();
             updateView();
         });
     }
@@ -974,7 +964,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
                 close();
                 _handlePaymentResponse(res, `Лимит увеличен до ${targetLimit} устр.`, onReload, onTabSwitch);
             } catch (err) {
-                idemKey = _newIdempotencyKey();
+                idemKey = newIdempotencyKey();
                 devApplyBtn.disabled = false;
                 showToast(err.message || "Не удалось изменить лимит", "error");
             }
@@ -1007,7 +997,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
 }
 
 export function openWiPurchaseModal(d, mode, onReload, helpers) {
-    const { serverNowMs, safeFormatDate, onTabSwitch } = helpers;
+    const { serverNowMs, safeFormatDate = _uiSafeFormatDate, onTabSwitch } = helpers || {};
     const isRenew = mode === "renew";
     const wi = d.wi || {};
     const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
@@ -1029,7 +1019,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
         : 1;
     let devices = defaultDevices;
     let useBalance = availBal > 0;
-    let idemKey = _newIdempotencyKey();
+    let idemKey = newIdempotencyKey();
 
     const wiStatus = String(wi.status || "").toUpperCase();
     const isExpiredRebuy = !isRenew && wiStatus === "EXPIRED";
@@ -1196,7 +1186,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
     wrap.querySelectorAll("[data-wi-cnt]").forEach((b) => {
         b.addEventListener("click", () => {
             devices = Number(b.dataset.wiCnt);
-            idemKey = _newIdempotencyKey();
+            idemKey = newIdempotencyKey();
             updateView();
         });
     });
@@ -1205,7 +1195,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
     if (balChk) {
         balChk.addEventListener("change", () => {
             useBalance = balChk.checked;
-            idemKey = _newIdempotencyKey();
+            idemKey = newIdempotencyKey();
             updateView();
         });
     }
@@ -1227,7 +1217,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
                 onTabSwitch
             );
         } catch (err) {
-            idemKey = _newIdempotencyKey();
+            idemKey = newIdempotencyKey();
             payBtn.disabled = false;
             showToast(err.message || (isRenew ? "Ошибка продления" : "Ошибка подключения"), "error");
         }
@@ -1237,7 +1227,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
 }
 
 export function openWiManageModal(d, onReload, helpers, initialPackGb = null) {
-    const { safeFormatDate, onTabSwitch } = helpers;
+    const { safeFormatDate = _uiSafeFormatDate, onTabSwitch } = helpers || {};
     const wi = d.wi || {};
     const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
     const availBal = Math.max(0, Number(bal.total || 0));
@@ -1272,7 +1262,7 @@ export function openWiManageModal(d, onReload, helpers, initialPackGb = null) {
             ? { kind: "pack", gb: Number(wiPacks[0].gb), price: Number(wiPacks[0].price_rub) }
             : (canAddSlot ? { kind: "slot" } : null));
     let useBalance = availBal > 0;
-    let idemKey = _newIdempotencyKey();
+    let idemKey = newIdempotencyKey();
 
     const wrap = document.createElement("div");
     wrap.className = "field";
@@ -1434,7 +1424,7 @@ export function openWiManageModal(d, onReload, helpers, initialPackGb = null) {
     if (selectSlotBtn) {
         selectSlotBtn.addEventListener("click", () => {
             selectedItem = { kind: "slot" };
-            idemKey = _newIdempotencyKey();
+            idemKey = newIdempotencyKey();
             updateView();
         });
     }
@@ -1446,7 +1436,7 @@ export function openWiManageModal(d, onReload, helpers, initialPackGb = null) {
                 gb: Number(b.dataset.modalWiPack),
                 price: Number(b.dataset.modalWiPrice),
             };
-            idemKey = _newIdempotencyKey();
+            idemKey = newIdempotencyKey();
             updateView();
         });
     });
@@ -1455,7 +1445,7 @@ export function openWiManageModal(d, onReload, helpers, initialPackGb = null) {
     if (balChk) {
         balChk.addEventListener("change", () => {
             useBalance = balChk.checked;
-            idemKey = _newIdempotencyKey();
+            idemKey = newIdempotencyKey();
             updateView();
         });
     }
@@ -1484,7 +1474,7 @@ export function openWiManageModal(d, onReload, helpers, initialPackGb = null) {
                     _handlePaymentResponse(res, "Пакет трафика добавлен", onReload, onTabSwitch);
                 }
             } catch (err) {
-                idemKey = _newIdempotencyKey();
+                idemKey = newIdempotencyKey();
                 payBtn.disabled = false;
                 showToast(err.message || "Ошибка оформления", "error");
             }

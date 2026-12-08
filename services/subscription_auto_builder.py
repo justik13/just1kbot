@@ -450,8 +450,8 @@ def build_standard_auto_card(
             domain = str(hub_extra.get("domain") or hub_extra.get("vless_domain") or "").strip().lower()
             if not domain or not _FQDN_REGEX.match(domain):
                 continue
-            port, fp = VlessSubscriptionService._resolve_port_and_fp(hub_extra, client_type=client_type)
-            frag_cfg = VlessSubscriptionService._resolve_fragment_settings(hub_extra)
+            port, fp = VlessSubscriptionService.resolve_port_and_fp(hub_extra, client_type=client_type)
+            frag_cfg = VlessSubscriptionService.resolve_fragment_settings(hub_extra)
             tag = f"proxy-std-{hub.id}"
             if primary_hub is not None and hub.id == primary_hub.id:
                 tag_costs[tag] = _EXIT_PRIMARY_COSTS[0]
@@ -501,9 +501,9 @@ def build_standard_auto_card(
                 domain = str(hub_extra.get("domain") or hub_extra.get("vless_domain") or "").strip().lower()
                 if not domain or not _FQDN_REGEX.match(domain):
                     continue
-                port, fp = VlessSubscriptionService._resolve_port_and_fp(hub_extra, client_type=client_type)
-                frag_cfg = VlessSubscriptionService._resolve_fragment_settings(hub_extra)
-                sni_routes = VlessSubscriptionService._extract_sni_routes(hub_extra)
+                port, fp = VlessSubscriptionService.resolve_port_and_fp(hub_extra, client_type=client_type)
+                frag_cfg = VlessSubscriptionService.resolve_fragment_settings(hub_extra)
+                sni_routes = VlessSubscriptionService.extract_sni_routes(hub_extra)
                 route_by_code = {r["bridge_code"]: r["sni"] for r in sni_routes}
                 target_sni = explicit_sni or route_by_code.get(loc_code, "") or domain
                 tag = f"proxy-std-{hub.id}-{tag_loc}" if tag_loc else f"proxy-std-{hub.id}"

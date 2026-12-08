@@ -23,10 +23,7 @@ class WebhookResult:
     event_type: str = ""
     related_external_id: str | None = None
     is_canceled: bool = False
-
-    @property
-    def payment_id(self) -> str | None:
-        return self.related_external_id
+    mismatch_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -40,6 +37,7 @@ class PaymentStatusResult:
     is_temporary_error: bool = False
     is_partial_refund: bool = False
     refunded_amount_rub: Decimal | None = None
+    mismatch_reason: str | None = None
 
 
 class PaymentCreationAmbiguousError(RuntimeError):

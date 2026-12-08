@@ -48,9 +48,9 @@ from bot.miniapp.admin_users_handlers import (
     api_admin_users_handler,
 )
 from bot.miniapp.auth import check_miniapp_asset_rate_limit, check_miniapp_rate_limit
-from bot.miniapp.handlers_admin import api_me_handler
 from services.guides_content import GUIDES_DATA_PATH
 from bot.miniapp.handlers_user import (
+    api_me_handler,
     api_user_auto_renew_handler,
     api_user_dashboard_handler,
     api_user_device_delete_handler,

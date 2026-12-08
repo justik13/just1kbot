@@ -1047,6 +1047,32 @@ export function renderPagination({
     }
 }
 
+export function safeFormatDate(iso) {
+    if (!iso) return "";
+    const formatted = formatDate(iso);
+    if (!formatted || formatted === "—" || /invalid/i.test(String(formatted))) return "";
+    return String(formatted);
+}
+
+export function isPermanentIso(iso) {
+    if (!iso) return false;
+    const dt = new Date(iso);
+    return Number.isFinite(dt.getTime()) && dt.getUTCFullYear() >= 2099;
+}
+
+export function newIdempotencyKey(prefix = "idem") {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+        return crypto.randomUUID();
+    }
+    return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function formatShortHwid(hwid, maxLen = 16, head = 8, tail = 6) {
+    const raw = String(hwid || "");
+    if (raw.length <= maxLen) return raw;
+    return `${raw.slice(0, head)}…${raw.slice(-tail)}`;
+}
+
 export function remountAppRoot(root = document.getElementById("appRoot")) {
     document.body?.classList.remove("is-reordering");
     document.getElementById("subOrderMoveMenu")?.remove();

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any, TypeVar
 
@@ -14,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.connection import queue_post_commit_task, session_scope
 from database.models import UserDevice, WhiteInternetSubscription
-from database.repositories import servers_repo, users_repo, white_internet_repo
+from database.repositories import users_repo, white_internet_repo
 from database.repositories.account_ledger_repo import AccountLedgerError
 from services.admin_nodes_service import AdminNodeServiceError
 from services.white_internet_service import WhiteInternetService
@@ -22,19 +21,8 @@ from utils.telegram import safe_send_message
 
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
 logger = logging.getLogger(__name__)
-_background_tasks: set[asyncio.Task[object]] = set()
 MAX_INT32 = 2_147_483_647
 MAX_INT64 = 9_223_372_036_854_775_807
-
-
-async def cancel_admin_background_tasks() -> None:
-    """Cancel and drain in-flight admin Mini App background tasks on shutdown."""
-    tasks = list(_background_tasks)
-    for task in tasks:
-        task.cancel()
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
-    _background_tasks.clear()
 
 
 def parse_positive_int(
@@ -146,24 +134,9 @@ async def queue_wi_revoke_uuids(
     context: str,
 ) -> None:
     """Queue post-commit deprovisioning of specific UUIDs on all WI revocation ru_hubs."""
-    clean_uuids = list(dict.fromkeys(str(u) for u in uuids if u))
-    if not clean_uuids:
-        return
-    wi_hubs = await servers_repo.get_wi_revocation_ru_hubs(session)
-    if not wi_hubs:
-        return
-    from services import white_internet_service
-
-    version = wi_sub.desired_version
-    for hub in wi_hubs:
-        for rev_u in clean_uuids:
-            white_internet_service._dispatch_deprovision(
-                hub,
-                rev_u,
-                version,
-                session=session,
-                context=context,
-            )
+    await WhiteInternetService.dispatch_revoke_uuids(
+        session, wi_sub, uuids, context=context
+    )
 
 
 async def queue_wi_deprovision_all(

@@ -307,15 +307,23 @@ class AdminUserAdjustPayload(BaseModel):
                 raise ValueError("days is required for grant_standard")
             if self.days == 0 and self.device_limit is None:
                 raise ValueError("Укажите дни или лимит устройств")
-            if self.device_limit is not None and not (2 <= self.device_limit <= 10):
-                raise ValueError("device_limit must be between 2 and 10 for standard")
+            if self.device_limit is not None and not (
+                constants.STANDARD_MIN_DEVICES <= self.device_limit <= constants.STANDARD_MAX_DEVICES
+            ):
+                raise ValueError(
+                    f"Лимит устройств должен быть от {constants.STANDARD_MIN_DEVICES} до {constants.STANDARD_MAX_DEVICES}"
+                )
         elif self.action == "grant_wi":
             if self.days is None:
                 raise ValueError("days is required for grant_wi")
             if self.days == 0 and self.device_limit is None:
                 raise ValueError("Укажите дни или лимит устройств")
-            if self.device_limit is not None and not (1 <= self.device_limit <= 3):
-                raise ValueError("device_limit must be between 1 and 3 for wi")
+            if self.device_limit is not None and not (
+                1 <= self.device_limit <= constants.WHITE_INTERNET_MAX_DEVICE_LIMIT
+            ):
+                raise ValueError(
+                    f"Лимит устройств должен быть от 1 до {constants.WHITE_INTERNET_MAX_DEVICE_LIMIT}"
+                )
         elif self.action == "wi_traffic":
             if self.traffic_action is None:
                 raise ValueError("traffic_action is required for wi_traffic")

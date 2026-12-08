@@ -34,7 +34,7 @@ from services.workers import (
     start_background_workers,
     stop_background_workers,
 )
-from services.yookassa_service import close_yookassa_client
+from integrations.payment_gateways.yookassa import close_yookassa_client
 from utils.http_rate_limiter import HttpRateLimiter, get_trusted_client_ip
 from utils.logging_security import (
     install_sensitive_data_filter,
@@ -292,18 +292,20 @@ async def _http_correlation_middleware(request: web.Request, handler):
 
 
 _http_limiter = HttpRateLimiter()
+_RAW_WI_PREFIX = (
+    os.getenv("WHITE_INTERNET_SUB_PATH_PREFIX") or WHITE_INTERNET_SUB_PATH_PREFIX
+).strip().strip("/")
+_WI_HTTP_PREFIX = f"/{_RAW_WI_PREFIX}/" if _RAW_WI_PREFIX else None
 
 
 @web.middleware
 async def _http_rate_limit_middleware(request: web.Request, handler):
-    """Process-local rate limiting for incoming HTTP webhooks and endpoints."""
+    """Process-local rate limiting for incoming HTTP endpoints without dedicated limiters."""
     path = request.path
-    raw_wi_prefix = (os.getenv("WHITE_INTERNET_SUB_PATH_PREFIX") or WHITE_INTERNET_SUB_PATH_PREFIX).strip().strip("/")
-    wi_prefix = f"/{raw_wi_prefix}/" if raw_wi_prefix else None
     if (
         path in {"/health", "/webhook/yookassa", "/yookassa/webhook", "/app", "/app/"}
         or path.startswith(("/app/assets/", "/api/app/", "/sub/"))
-        or (wi_prefix is not None and path.startswith(wi_prefix))
+        or (_WI_HTTP_PREFIX is not None and path.startswith(_WI_HTTP_PREFIX))
     ):
         return await handler(request)
     client_ip = get_trusted_client_ip(request)
@@ -318,7 +320,7 @@ async def _http_rate_limit_middleware(request: web.Request, handler):
 
 
 async def start_webhook_server(port: int, bot: object | None = None):
-    app = web.Application(client_max_size=64 * 1024)
+    app = web.Application(client_max_size=262144)
     app["trusted_proxies"] = get_settings().TRUSTED_PROXIES
     if bot is not None:
         app["bot"] = bot
@@ -515,13 +517,6 @@ async def main():
                 await webhook_runner.cleanup()
             except Exception as e:
                 logger.error("Failed to clean up webhook server: %s", e)
-
-        try:
-            from bot.miniapp.admin_common import cancel_admin_background_tasks
-
-            await cancel_admin_background_tasks()
-        except Exception as e:
-            logger.error("Error cancelling admin background tasks: %s", e)
 
         if dp is not None:
             try:

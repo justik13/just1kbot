@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
+import logging
 import secrets
 import uuid
 
@@ -387,12 +388,12 @@ async def apply_due_standard_downgrades(
     session: AsyncSession,
     *,
     now: datetime | None = None,
+    on_user_downgraded: Callable[[int, AsyncSession], object] | None = None,
 ) -> int:
     """Apply deferred Standard downgrades whose pending_from timestamp has arrived."""
     from config.constants import STANDARD_MAX_DEVICES, STANDARD_MIN_DEVICES
     from database.connection import savepoint
-    from services.order_service import acquire_user_account_lock
-    from services.vless_subscription_service import VlessSubscriptionService
+    from database.repositories.account_ledger_repo import acquire_user_account_lock
 
     ref_now = now or now_utc()
     if ref_now.tzinfo is None:
@@ -457,7 +458,8 @@ async def apply_due_standard_downgrades(
                             sub.pending_revoked_uuids = pending
                             flag_modified(sub, "pending_revoked_uuids")
                     sub.version = (sub.version or 1) + 1
-                    VlessSubscriptionService.ensure_synced_background(sub.user_id, session=session)
+                    if on_user_downgraded is not None:
+                        on_user_downgraded(sub.user_id, session=session)
                 await session.flush()
                 applied += 1
         except Exception as exc:

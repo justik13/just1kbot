@@ -7,7 +7,6 @@ BTN_RESUME_ACCESS = "Возобновить доступ"
 BTN_TOPUP_BALANCE = "Пополнить баланс"
 BTN_OPEN_CABINET = "Открыть кабинет"
 BTN_OPEN_PROFILE = "Открыть профиль"
-BTN_OPEN_APP = "Открыть кабинет"
 
 NOTIFY_AUTORENEW_INSUFFICIENT_FUNDS = """⚠️ <b>Автопродление не удалось: недостаточно средств</b>
 
@@ -178,8 +177,3 @@ START_FALLBACK_MESSAGE = (
     "Откройте личный кабинет для управления доступом, тарифами и инструкциями.\n"
     "Вопросы по настройке: кабинет → «Ещё» → «Написать в поддержку»."
 )
-
-
-def get_tariff_display_name(device_limit: int) -> str:
-    """Return canonical Standard contour display label regardless of device limit."""
-    return TARIFF_DISPLAY_STANDARD

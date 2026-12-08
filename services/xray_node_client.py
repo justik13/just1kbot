@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 import enum
 import logging
 import os
@@ -427,4 +429,137 @@ class XrayNodeClient:
 def get_xray_node_client(timeout: float = 10.0) -> XrayNodeClient:
     """Return a fresh XrayNodeClient instance."""
     return XrayNodeClient(timeout=timeout)
+
+
+async def deprovision_stale_uuids_on_server(
+    client: Any,
+    server_id: int,
+    api_url: str,
+    api_key: str,
+    stale_uuids: list[str],
+    inv_versions_by_uuid: dict[str, int],
+    *,
+    service: str,
+    node_epoch: str | None = None,
+    semaphore: asyncio.Semaphore | None = None,
+    lookup_inventory_on_missing_version: bool = False,
+    on_fenced: Callable[[], Awaitable[Any]] | None = None,
+) -> int:
+    """Deprovision stale active UUIDs on a single ru_hub with safe monotonic versioning and epoch guards."""
+    version_by_uuid: dict[str, int] = {
+        u: (inv_versions_by_uuid[u] + 1) if inv_versions_by_uuid.get(u, 0) > 0 else 2
+        for u in stale_uuids
+    }
+    batch_payload: list[dict[str, Any]] = []
+    for u in stale_uuids:
+        item: dict[str, Any] = {
+            "uuid": u,
+            "is_active": False,
+            "desired_state": "disabled",
+            "version": version_by_uuid[u],
+            "service": service,
+        }
+        if node_epoch:
+            item["expected_node_epoch"] = node_epoch
+        batch_payload.append(item)
+
+    batch_supported, batch_succeeded, batch_failed = await client.batch_sync_clients(
+        api_url, api_key, batch_payload
+    )
+    healed = 0
+    if batch_supported:
+        healed += len(batch_succeeded)
+        if batch_failed:
+            if not batch_succeeded and is_node_wide_batch_failure(batch_failed):
+                logger.warning(
+                    "Aborting %s stale UUID cleanup on server %d due to node-wide batch failure: %s",
+                    service,
+                    server_id,
+                    next(iter(batch_failed.values())),
+                )
+                return healed
+            if on_fenced is not None and any(
+                ("fenced" in str(err).lower() or "epoch" in str(err).lower())
+                and not str(err).startswith("Node epoch is unavailable")
+                for err in batch_failed.values()
+            ):
+                await on_fenced()
+                return healed
+        fallback_stale = [u for u in stale_uuids if u in batch_failed]
+    else:
+        fallback_stale = list(stale_uuids)
+
+    @asynccontextmanager
+    async def _guard():
+        if semaphore is None:
+            yield
+        else:
+            async with semaphore:
+                yield
+
+    for stale_uuid in fallback_stale:
+        send_ver = version_by_uuid.get(stale_uuid, 2)
+        try:
+            async with _guard():
+                resp = await client.sync_client(
+                    api_url,
+                    api_key,
+                    stale_uuid,
+                    is_active=False,
+                    version=send_ver,
+                    expected_node_epoch=node_epoch,
+                    service=service,
+                )
+                res = resp.result if hasattr(resp, "result") else resp[0]
+                if res == SyncResult.FENCED:
+                    if on_fenced is not None:
+                        await on_fenced()
+                    break
+                if res == SyncResult.ALREADY_NEWER:
+                    raw_data = getattr(resp, "raw_data", None) or {}
+                    if raw_data.get("state") == "disabled" and raw_data.get("all_inbounds_verified") is True:
+                        res = SyncResult.APPLIED
+                    else:
+                        raw_v = raw_data.get("version")
+                        if lookup_inventory_on_missing_version and not isinstance(raw_v, int):
+                            inv_ok, inv_data, _ = await client.get_inventory(
+                                api_url, api_key, client_ids=[stale_uuid], service=service
+                            )
+                            inv_entry = (
+                                (inv_data or {}).get("inventory", {}).get(stale_uuid)
+                                if inv_ok and isinstance(inv_data, dict)
+                                else None
+                            )
+                            if inv_ok and (inv_entry is None or inv_entry.get("observed_state") == "disabled"):
+                                res = SyncResult.APPLIED
+                            elif isinstance(inv_entry, dict):
+                                raw_v = inv_entry.get("version")
+                        if res != SyncResult.APPLIED:
+                            retry_ver = max(send_ver, int(raw_v) if isinstance(raw_v, int) else send_ver) + 1
+                            retry_resp = await client.sync_client(
+                                api_url,
+                                api_key,
+                                stale_uuid,
+                                is_active=False,
+                                version=retry_ver,
+                                expected_node_epoch=node_epoch,
+                                service=service,
+                            )
+                            res = retry_resp.result if hasattr(retry_resp, "result") else retry_resp[0]
+                            if res == SyncResult.FENCED:
+                                if on_fenced is not None:
+                                    await on_fenced()
+                                break
+                if res == SyncResult.APPLIED:
+                    healed += 1
+        except Exception as exc:
+            logger.warning(
+                "Failed disabling stale %s UUID %s*** on server %d: %s",
+                service,
+                stale_uuid[:8],
+                server_id,
+                exc,
+            )
+
+    return healed
 

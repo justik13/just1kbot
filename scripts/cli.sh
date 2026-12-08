@@ -2443,7 +2443,7 @@ cmd_uninstall() {
             (cd "$PROJECT_DIR" && docker compose down -v --remove-orphans --rmi local 2>/dev/null) || \
             (cd "$PROJECT_DIR" && docker compose down -v --remove-orphans 2>/dev/null) || true
         fi
-        local containers=(just1kbot_app just1kbot_db just1kbot_redis just1kbot_caddy just1kbot_migrate just1kbot_backup)
+        local containers=(just1kbot_app just1kbot_db just1kbot_caddy just1kbot_migrate just1kbot_backup)
         local existing_containers
         existing_containers="$(docker ps -a --format '{{.Names}}' 2>/dev/null || true)"
         for c in "${containers[@]}"; do

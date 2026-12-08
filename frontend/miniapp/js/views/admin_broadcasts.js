@@ -189,8 +189,8 @@ export function renderAdminBroadcastsView(root, state) {
             <div class="row" style="gap:8px; flex-wrap:wrap;">
                 <h2 class="card-title">Массовые операции</h2>
                 <div class="seg-group" style="width:auto; flex:0 0 auto;">
-                    <button type="button" class="seg-btn ${massTab === "bonus" ? "active" : ""}" style="white-space:nowrap; min-width:max-content; padding:8px 14px;" data-masstab="bonus" aria-pressed="${massTab === "bonus" ? "true" : "false"}">Бонус ₽</button>
-                    <button type="button" class="seg-btn ${massTab === "extend" ? "active" : ""}" style="white-space:nowrap; min-width:max-content; padding:8px 14px;" data-masstab="extend" aria-pressed="${massTab === "extend" ? "true" : "false"}">Продление</button>
+                    <button type="button" class="seg-btn ${massTab === "bonus" ? "active" : ""}" data-masstab="bonus" aria-pressed="${massTab === "bonus" ? "true" : "false"}">Бонус ₽</button>
+                    <button type="button" class="seg-btn ${massTab === "extend" ? "active" : ""}" data-masstab="extend" aria-pressed="${massTab === "extend" ? "true" : "false"}">Продление</button>
                 </div>
             </div>
             <form id="massOpForm" class="field" style="gap:12px;">

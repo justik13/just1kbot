@@ -98,11 +98,6 @@ class AdminAuditAction(StrEnum):
     VLESS_TOKEN_RESET = "VLESS_TOKEN_RESET"
 
 
-class ServiceType(StrEnum):
-    STANDARD = "standard"
-    WHITE_INTERNET = "white_internet"
-
-
 class WhiteInternetStatus(StrEnum):
     PENDING = "PENDING"
     ACTIVE = "ACTIVE"
@@ -141,7 +136,6 @@ __all__ = [
     "OrderServiceType",
     "ServerHealthState",
     "ServerLifecycleStatus",
-    "ServiceType",
     "WebhookInboxStatus",
     "WhiteInternetProvisioningStatus",
     "WhiteInternetStatus",

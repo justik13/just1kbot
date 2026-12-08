@@ -8,6 +8,7 @@ import logging
 import os
 import socket
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
@@ -1001,6 +1002,1139 @@ async def _evaluate_ru_hub_bridge_health(
     return topology_dirty
 
 
+@dataclass(slots=True)
+class _MonitorCycleContext:
+    bot: Bot
+    now_m: float
+    servers: list[Server]
+    eu_hubs_by_id: dict[int, Server]
+    eu_hubs_by_ip: dict[str, Server]
+    eu_hubs_by_domain: dict[str, Server]
+    all_enabled_eu_ids: set[int]
+    eu_bridge_cfg_changed_ids: set[int]
+    shared_probe_sess: aiohttp.ClientSession
+    invalidate_pushed_topology_hash: Any
+    topology_dirty: bool = False
+
+
+def _sync_probe_problem_state(
+    st: ServerMonitorState,
+    db_extra: dict[str, Any],
+    kind: str,
+    now_m: float,
+) -> bool:
+    """Synchronize in-memory ingress/CDN failure counters from persisted server extra_data."""
+    problem_attr = f"{kind}_problem"
+    fails_key = f"consecutive_{kind}_fails"
+    successes_key = f"consecutive_{kind}_successes"
+    started_key = f"{kind}_problem_started_at"
+
+    db_problem = bool(db_extra.get(problem_attr))
+    if db_problem:
+        setattr(st, problem_attr, True)
+    if fails_key in db_extra:
+        setattr(st, fails_key, int(db_extra.get(fails_key) or 0))
+    if successes_key in db_extra:
+        setattr(st, successes_key, int(db_extra.get(successes_key) or 0))
+
+    saved_start = db_extra.get(started_key)
+    if saved_start is not None and isinstance(saved_start, (int, float)):
+        if getattr(st, started_key) is None:
+            diff = max(0.0, time.time() - float(saved_start))
+            setattr(st, started_key, now_m - diff)
+    elif not db_problem and not getattr(st, problem_attr):
+        setattr(st, started_key, None)
+    return db_problem
+
+
+async def _probe_xray_health(server: Server) -> tuple[bool, Any, Any]:
+    """Run core Xray node health check with error isolation."""
+    try:
+        from services.xray_node_client import XrayNodeClient
+
+        xray_url = get_server_xray_api_url(server)
+        if not xray_url:
+            logger.warning(
+                "Xray capability advertised but no valid Xray API URL for server %s (%s)",
+                server.id,
+                server.name,
+            )
+            return False, None, None
+        async with XrayNodeClient(timeout=10.0) as xray_client:
+            return await xray_client.check_health(xray_url, server.api_key)
+    except Exception as exc:
+        logger.warning(
+            "Xray healthcheck exception for server %s (%s): %s",
+            server.id, server.name, exc,
+        )
+        return False, None, None
+
+
+async def _probe_server_ingress_and_cdn(
+    shared_probe_sess: aiohttp.ClientSession,
+    server: Server,
+    sub_prefix: str,
+) -> tuple[
+    str | None,
+    str | None,
+    str | None,
+    tuple[bool, str] | None,
+    str | None,
+    str | None,
+    tuple[bool, str] | None,
+]:
+    """Run synthetic origin and CDN ingress probes for White Internet hubs."""
+    origin_probe_result: tuple[bool, str] | None = None
+    cdn_probe_result: tuple[bool, str] | None = None
+    origin_domain: str | None = None
+    cdn_domain: str | None = None
+    origin_probe_endpoint: str | None = None
+    cdn_probe_domain: str | None = None
+    cdn_probe_endpoint: str | None = None
+
+    try:
+        node_role = get_server_role(server)
+        extra_dict = server.extra_data if isinstance(getattr(server, "extra_data", None), dict) else {}
+        has_bot_proxy = bool(extra_dict.get("bot_domain")) or bool((extra_dict.get("modules") or {}).get("bot_proxy"))
+        is_wi_hub = has_bot_proxy and node_role not in ("eu_hub", "exit_node") and (
+            node_role == "ru_hub"
+            or WHITE_INTERNET_CAPABILITY in (getattr(server, "capabilities", None) or [])
+            or bool(extra_dict.get("cdn_domain"))
+            or bool(extra_dict.get("cdn_domains"))
+        )
+        if is_wi_hub:
+            origin_domain = extra_dict.get("domain")
+            cdn_domain = extra_dict.get("cdn_domain")
+            if not origin_domain and server.api_url:
+                parsed = urlsplit(server.api_url)
+                if parsed.hostname and not parsed.hostname.replace(".", "").isdigit() and parsed.hostname != "localhost":
+                    origin_domain = parsed.hostname
+
+            if origin_domain:
+                origin_domain = str(origin_domain).strip()
+            if cdn_domain:
+                cdn_domain = str(cdn_domain).strip()
+
+            cdn_targets = _collect_cdn_probe_targets(
+                extra_dict, origin_domain, cdn_domain, sub_prefix
+            )
+
+            if origin_domain and cdn_targets:
+                # Dual probe: probe local Origin (/ping + all XHTTP routes) and active CDN targets in parallel
+                cdn_tasks = [
+                    _probe_http_endpoint(
+                        shared_probe_sess,
+                        f"https://{dom}{path}",
+                        xhttp_mode=is_xhttp,
+                    )
+                    for _, dom, path, is_xhttp in cdn_targets
+                ]
+                (origin_probe_endpoint, origin_probe_result), *cdn_results = await asyncio.gather(
+                    _probe_origin_paths(shared_probe_sess, origin_domain, sub_prefix, extra_dict),
+                    *cdn_tasks,
+                )
+                (
+                    cdn_probe_domain,
+                    cdn_probe_endpoint,
+                    cdn_probe_result,
+                ) = _evaluate_cdn_probe_results(
+                    cdn_targets,
+                    cdn_results,
+                    cdn_domain,
+                    sub_prefix,
+                )
+            elif origin_domain:
+                origin_probe_endpoint, origin_probe_result = await _probe_origin_paths(
+                    shared_probe_sess, origin_domain, sub_prefix, extra_dict
+                )
+            else:
+                target_domain = (
+                    cdn_targets[0][1]
+                    if cdn_targets
+                    else (cdn_domain or None)
+                )
+                if target_domain:
+                    origin_probe_endpoint, origin_probe_result = await _probe_origin_paths(
+                        shared_probe_sess, target_domain, sub_prefix, extra_dict
+                    )
+    except Exception as outer_probe_exc:
+        logger.warning(
+            "Unexpected error preparing ingress probe for server %s: %s",
+            server.id, outer_probe_exc,
+        )
+
+    return (
+        origin_domain,
+        cdn_domain,
+        origin_probe_endpoint,
+        origin_probe_result,
+        cdn_probe_domain,
+        cdn_probe_endpoint,
+        cdn_probe_result,
+    )
+
+
+async def _evaluate_ingress_and_cdn_alerts(
+    bot: Bot,
+    server: Server,
+    st: ServerMonitorState,
+    now_m: float,
+    sub_prefix: str,
+    origin_domain: str | None,
+    cdn_domain: str | None,
+    origin_probe_endpoint: str | None,
+    origin_probe_result: tuple[bool, str],
+    cdn_probe_domain: str | None,
+    cdn_probe_endpoint: str | None,
+    cdn_probe_result: tuple[bool, str] | None,
+) -> None:
+    """Persist ingress/CDN probe counters under advisory lock and send threshold alerts."""
+    ingress_alerts_to_send: list[tuple[str, str, bool, float | None]] = []
+    lock_key = 8_000_000_000 + int(server.id)
+
+    async with session_scope() as session:
+        bind = getattr(session, "bind", None)
+        if not bind and hasattr(session, "sync_session"):
+            bind = getattr(session.sync_session, "bind", None)
+        if bind and getattr(bind, "dialect", None) and getattr(bind.dialect, "name", None) == "postgresql":
+            got_lock = bool(await session.scalar(select(func.pg_try_advisory_xact_lock(lock_key))))
+            if not got_lock:
+                logger.debug(
+                    "Ingress/relay alert evaluation for server %d locked by peer worker. Skipping alert dispatch.",
+                    server.id,
+                )
+        else:
+            got_lock = True
+
+        if got_lock:
+            fresh_server = await get_server_by_id(session, server.id, for_update=True)
+            if fresh_server is None:
+                logger.debug(
+                    "Server %d was deleted during ingress probe; skipping ingress state/alerts.",
+                    server.id,
+                )
+            else:
+                db_extra = dict(fresh_server.extra_data or {})
+                db_ingress_problem = _sync_probe_problem_state(st, db_extra, "ingress", now_m)
+                db_cdn_problem = _sync_probe_problem_state(st, db_extra, "cdn", now_m)
+                has_ingress_problem = db_ingress_problem or st.ingress_problem
+                has_cdn_problem = db_cdn_problem or st.cdn_problem
+                extra_changed = False
+
+                origin_ok, origin_detail = origin_probe_result
+                active_origin_domain = origin_domain or cdn_domain or server.name
+                effective_origin_endpoint = origin_probe_endpoint or f"{sub_prefix}/ping"
+
+                # 1. Evaluate Origin Ingress
+                if not origin_ok:
+                    st.consecutive_ingress_fails += 1
+                    st.consecutive_ingress_successes = 0
+                    if (
+                        db_extra.get("consecutive_ingress_fails") != st.consecutive_ingress_fails
+                        or db_extra.get("consecutive_ingress_successes") != 0
+                    ):
+                        db_extra["consecutive_ingress_fails"] = st.consecutive_ingress_fails
+                        db_extra["consecutive_ingress_successes"] = 0
+                        extra_changed = True
+
+                    if not has_ingress_problem and st.consecutive_ingress_fails >= REQUIRED_INGRESS_FAILS:
+                        st.ingress_problem = True
+                        st.ingress_problem_started_at = now_m
+                        db_extra["ingress_problem"] = True
+                        db_extra["ingress_problem_started_at"] = time.time()
+                        extra_changed = True
+                        ingress_alerts_to_send.append((
+                            "ingress",
+                            ALERT_INGRESS_PROBLEM.format(
+                                server_name=safe(server.name),
+                                server_id=server.id,
+                                domain=safe(active_origin_domain),
+                                status_or_err=safe(origin_detail),
+                                endpoint=safe(effective_origin_endpoint),
+                            ),
+                            True,
+                            now_m,
+                        ))
+                    elif has_ingress_problem:
+                        if st.last_ingress_reminder_at is None:
+                            st.last_ingress_reminder_at = now_m
+                        elif (now_m - st.last_ingress_reminder_at) >= OUTAGE_REMINDER_INTERVAL_SECONDS:
+                            outage_dur = (
+                                (now_m - st.ingress_problem_started_at)
+                                if st.ingress_problem_started_at
+                                else OUTAGE_REMINDER_INTERVAL_SECONDS
+                            )
+                            ingress_alerts_to_send.append((
+                                "ingress",
+                                ALERT_INGRESS_PROBLEM_REMINDER.format(
+                                    server_name=safe(server.name),
+                                    server_id=server.id,
+                                    domain=safe(active_origin_domain),
+                                    endpoint=safe(effective_origin_endpoint),
+                                    hours_text=_format_outage_duration(outage_dur),
+                                ),
+                                True,
+                                now_m,
+                            ))
+                else:
+                    st.consecutive_ingress_successes += 1
+                    st.consecutive_ingress_fails = 0
+                    if (
+                        db_extra.get("consecutive_ingress_successes") != st.consecutive_ingress_successes
+                        or db_extra.get("consecutive_ingress_fails") != 0
+                    ):
+                        db_extra["consecutive_ingress_successes"] = st.consecutive_ingress_successes
+                        db_extra["consecutive_ingress_fails"] = 0
+                        extra_changed = True
+
+                    if st.consecutive_ingress_successes >= REQUIRED_INGRESS_SUCCESSES:
+                        st.ingress_problem = False
+                        st.ingress_problem_started_at = None
+                        st.last_ingress_reminder_at = None
+                        if "ingress_problem" in db_extra or "ingress_problem_started_at" in db_extra:
+                            db_extra.pop("ingress_problem", None)
+                            db_extra.pop("ingress_problem_started_at", None)
+                            extra_changed = True
+                        if has_ingress_problem:
+                            ingress_alerts_to_send.append((
+                                "ingress",
+                                ALERT_INGRESS_RESTORED.format(
+                                    server_name=safe(server.name),
+                                    server_id=server.id,
+                                    domain=safe(active_origin_domain),
+                                    endpoint=safe(effective_origin_endpoint),
+                                ),
+                                False,
+                                None,
+                            ))
+
+                # 2. Evaluate CDN Delivery (only in dual probe mode when origin is healthy)
+                effective_cdn_domain = cdn_probe_domain or cdn_domain
+                effective_cdn_endpoint = cdn_probe_endpoint or f"{sub_prefix}/ping"
+                if cdn_probe_result is not None and effective_cdn_domain and origin_ok:
+                    cdn_ok, cdn_detail = cdn_probe_result
+                    if cdn_ok:
+                        st.consecutive_cdn_successes += 1
+                        st.consecutive_cdn_fails = 0
+                        if (
+                            db_extra.get("consecutive_cdn_successes") != st.consecutive_cdn_successes
+                            or db_extra.get("consecutive_cdn_fails") != 0
+                        ):
+                            db_extra["consecutive_cdn_successes"] = st.consecutive_cdn_successes
+                            db_extra["consecutive_cdn_fails"] = 0
+                            extra_changed = True
+
+                        if st.consecutive_cdn_successes >= REQUIRED_INGRESS_SUCCESSES:
+                            st.cdn_problem = False
+                            st.cdn_problem_started_at = None
+                            st.last_cdn_reminder_at = None
+                            if "cdn_problem" in db_extra or "cdn_problem_started_at" in db_extra:
+                                db_extra.pop("cdn_problem", None)
+                                db_extra.pop("cdn_problem_started_at", None)
+                                extra_changed = True
+                            if has_cdn_problem:
+                                ingress_alerts_to_send.append((
+                                    "cdn",
+                                    ALERT_CDN_INGRESS_RESTORED.format(
+                                        server_name=safe(server.name),
+                                        server_id=server.id,
+                                        domain=safe(effective_cdn_domain),
+                                        endpoint=safe(effective_cdn_endpoint),
+                                    ),
+                                    False,
+                                    None,
+                                ))
+                    else:
+                        st.consecutive_cdn_fails += 1
+                        st.consecutive_cdn_successes = 0
+                        if (
+                            db_extra.get("consecutive_cdn_fails") != st.consecutive_cdn_fails
+                            or db_extra.get("consecutive_cdn_successes") != 0
+                        ):
+                            db_extra["consecutive_cdn_fails"] = st.consecutive_cdn_fails
+                            db_extra["consecutive_cdn_successes"] = 0
+                            extra_changed = True
+
+                        if st.consecutive_cdn_fails < REQUIRED_CDN_FAILS:
+                            logger.info(
+                                "Xray origin node %s Origin (%s) is healthy (200), but CDN (%s %s) returned %s (%d/%d fails). Suppressing transient alert.",
+                                server.id, active_origin_domain, effective_cdn_domain, effective_cdn_endpoint, cdn_detail, st.consecutive_cdn_fails, REQUIRED_CDN_FAILS,
+                            )
+                        elif not has_cdn_problem:
+                            st.cdn_problem = True
+                            st.cdn_problem_started_at = now_m
+                            db_extra["cdn_problem"] = True
+                            db_extra["cdn_problem_started_at"] = time.time()
+                            extra_changed = True
+                            logger.warning(
+                                "Xray origin node %s CDN (%s %s) persistent failure (%d fails): %s (Origin %s is 200 OK). Sending CDN alert.",
+                                server.id, effective_cdn_domain, effective_cdn_endpoint, st.consecutive_cdn_fails, cdn_detail, active_origin_domain,
+                            )
+                            ingress_alerts_to_send.append((
+                                "cdn",
+                                ALERT_CDN_INGRESS_PROBLEM.format(
+                                    server_name=safe(server.name),
+                                    server_id=server.id,
+                                    domain=safe(effective_cdn_domain),
+                                    origin_domain=safe(active_origin_domain),
+                                    status_or_err=safe(cdn_detail),
+                                    endpoint=safe(effective_cdn_endpoint),
+                                ),
+                                True,
+                                now_m,
+                            ))
+                        elif has_cdn_problem:
+                            if st.last_cdn_reminder_at is None:
+                                st.last_cdn_reminder_at = now_m
+                            elif (now_m - st.last_cdn_reminder_at) >= OUTAGE_REMINDER_INTERVAL_SECONDS:
+                                outage_dur = (
+                                    (now_m - st.cdn_problem_started_at)
+                                    if st.cdn_problem_started_at
+                                    else OUTAGE_REMINDER_INTERVAL_SECONDS
+                                )
+                                ingress_alerts_to_send.append((
+                                    "cdn",
+                                    ALERT_CDN_INGRESS_PROBLEM_REMINDER.format(
+                                        server_name=safe(server.name),
+                                        server_id=server.id,
+                                        domain=safe(effective_cdn_domain),
+                                        endpoint=safe(effective_cdn_endpoint),
+                                        hours_text=_format_outage_duration(outage_dur),
+                                    ),
+                                    True,
+                                    now_m,
+                                ))
+
+                if extra_changed and fresh_server:
+                    merged_extra = dict(fresh_server.extra_data or {})
+                    merged_extra.update(db_extra)
+                    for _health_key in (
+                        "ingress_problem",
+                        "ingress_problem_started_at",
+                        "cdn_problem",
+                        "cdn_problem_started_at",
+                    ):
+                        if _health_key not in db_extra:
+                            merged_extra.pop(_health_key, None)
+                    await update_server(session, fresh_server, extra_data=merged_extra)
+                    server.extra_data = merged_extra
+
+    # Decoupled alert dispatch outside DB transaction and advisory lock (notifications only)
+    for alert_kind, alert_text, is_problem, reminder_ts in ingress_alerts_to_send:
+        try:
+            sent_ok = await _send_admin_alert_msg(
+                bot,
+                alert_text,
+                reply_markup=get_admin_node_keyboard(server.id),
+            )
+            if sent_ok and is_problem and reminder_ts is not None:
+                if alert_kind == "ingress":
+                    st.last_ingress_reminder_at = reminder_ts
+                elif alert_kind == "cdn":
+                    st.last_cdn_reminder_at = reminder_ts
+            elif not sent_ok:
+                logger.warning(
+                    "Failed to deliver %s alert for server %d (send returned False)",
+                    alert_kind,
+                    server.id,
+                )
+        except Exception as e:
+            logger.error("Failed to deliver %s alert for server %d: %s", alert_kind, server.id, e)
+
+
+async def _evaluate_disk_and_hosting_limits(
+    bot: Bot,
+    server: Server,
+    st: ServerMonitorState,
+    now_m: float,
+    xray_data: Any,
+    is_xray_node: bool,
+    alerts_to_send: list[dict],
+) -> tuple[bool, bool]:
+    """Check disk pressure and hosting monthly traffic quota, auto-disabling when critical."""
+    hosting_auto_disabled = False
+    topology_dirty = False
+
+    # Проверка диска (с 1-часовым кулдауном) для Xray узлов
+    disk_percent = None
+    if is_xray_node and xray_data and isinstance(xray_data, dict):
+        try:
+            sys_load = xray_data.get("system_load")
+            if isinstance(sys_load, dict) and sys_load.get("disk_percent") is not None:
+                disk_percent = float(sys_load["disk_percent"])
+            else:
+                disk_usage = xray_data.get("disk_usage", {})
+                if isinstance(disk_usage, dict):
+                    raw_dp = disk_usage.get("used_percent")
+                    if raw_dp is not None and isinstance(raw_dp, (int, float)):
+                        disk_percent = float(raw_dp)
+        except Exception as exc:
+            logger.warning("Error reading disk usage for Xray server %s: %s", server.id, exc)
+
+    if disk_percent is not None:
+        if disk_percent > 85.0:
+            if st.disk_alert_last_sent is None or (now_m - st.disk_alert_last_sent) >= DISK_ALERT_COOLDOWN_SECONDS:
+                alerts_to_send.append({
+                    "text": ALERT_SERVER_DISK_CRITICAL.format(
+                        server_name=safe(server.name),
+                        server_id=server.id,
+                        disk_percent=disk_percent,
+                    ),
+                })
+                st.disk_alert_last_sent = now_m
+        elif disk_percent <= 80.0:
+            st.disk_alert_last_sent = None
+
+    # Проверка лимита хостинга (hosting_limit_gb)
+    extra = dict(server.extra_data or {})
+    usage = get_server_hosting_usage(extra)
+    if usage.limit_gb is not None:
+        limit_gb = usage.limit_gb
+        current_cycle = usage.current_cycle
+        pct = usage.pct
+        used_gb = usage.host_gb
+        used_gb_fmt = f"{int(round(used_gb))}" if abs(used_gb - round(used_gb)) < 0.05 else f"{used_gb:.1f}"
+
+        alert_cycle = extra.get("hosting_alert_cycle")
+        alert_level = int(extra.get("hosting_alert_level", 0) or 0)
+        if alert_cycle != current_cycle:
+            alert_cycle = current_cycle
+            alert_level = 0
+
+        hosting_alert_to_send = None
+        new_alert_level = alert_level
+        should_disable = False
+
+        if pct >= 90.0 and alert_level < 90:
+            should_disable = True
+            new_alert_level = 90
+            hosting_alert_to_send = {
+                "text": ALERT_SERVER_HOSTING_TRAFFIC_CRITICAL.format(
+                    server_name=safe(server.name),
+                    used_gb=used_gb_fmt,
+                    limit_gb=limit_gb,
+                ),
+            }
+        elif pct >= 80.0 and alert_level < 80:
+            new_alert_level = 80
+            hosting_alert_to_send = {
+                "text": ALERT_SERVER_HOSTING_TRAFFIC_WARN.format(
+                    server_name=safe(server.name),
+                    used_gb=used_gb_fmt,
+                    limit_gb=limit_gb,
+                ),
+            }
+        elif pct < 80.0 and alert_level > 0:
+            new_alert_level = 0
+
+        # Decoupled immediate alert delivery: critical alerts must not be dropped when server is auto-disabled
+        if hosting_alert_to_send:
+            sent_ok = False
+            try:
+                sent_ok = await _send_admin_alert_msg(
+                    bot,
+                    hosting_alert_to_send["text"],
+                    reply_markup=get_admin_node_keyboard(server.id),
+                )
+            except Exception as e:
+                logger.error("Failed to deliver hosting traffic alert for server %d: %s", server.id, e)
+
+            if not sent_ok:
+                # Delivery failed; retain current alert_level so next tick retries
+                new_alert_level = alert_level
+
+        if new_alert_level != alert_level or should_disable or alert_cycle != extra.get("hosting_alert_cycle"):
+            extra["hosting_alert_level"] = new_alert_level
+            extra["hosting_alert_cycle"] = current_cycle
+            server.extra_data = extra
+            if should_disable:
+                server.is_active = False
+                server.disabled_reason = "HOSTING_TRAFFIC_LIMIT"
+                st.health_state = ServerHealthState.MANUAL_DISABLED
+                st.consecutive_fails = 0
+                st.consecutive_successes = 0
+                st.problem_started_at = None
+                st.next_check_at = None
+                st.last_alert_sent_state = None
+
+            async with session_scope() as session:
+                fresh = await get_server_by_id(session, server.id, for_update=True)
+                if fresh:
+                    fresh_extra = dict(fresh.extra_data or {})
+                    fresh_extra["hosting_alert_level"] = new_alert_level
+                    fresh_extra["hosting_alert_cycle"] = current_cycle
+                    if should_disable:
+                        fresh.is_active = False
+                        await update_server(
+                            session,
+                            fresh,
+                            is_active=False,
+                            disabled_reason="HOSTING_TRAFFIC_LIMIT",
+                            disabled_at=now_utc(),
+                            health_state=ServerHealthState.MANUAL_DISABLED,
+                            consecutive_fails=0,
+                            consecutive_successes=0,
+                            problem_started_at=None,
+                            next_check_at=None,
+                            last_alert_sent_state=None,
+                            extra_data=fresh_extra,
+                        )
+                        hosting_auto_disabled = True
+                        topology_dirty = True
+                    else:
+                        await update_server(session, fresh, extra_data=fresh_extra)
+
+    return hosting_auto_disabled, topology_dirty
+
+
+def _advance_server_health_state(
+    server: Server,
+    st: ServerMonitorState,
+    now_m: float,
+    is_healthy: bool,
+    alerts_to_send: list[dict],
+) -> None:
+    """Transition in-memory monitor health state machine and queue core transition/reminder alerts."""
+    if is_healthy:
+        if st.health_state == ServerHealthState.WAITING_CONFIRMATION:
+            st.health_state = ServerHealthState.ONLINE
+            st.consecutive_fails = 0
+            st.consecutive_successes = 0
+            st.next_check_at = None
+            st.problem_started_at = None
+        elif st.health_state == ServerHealthState.ONLINE:
+            st.consecutive_fails = 0
+            st.consecutive_successes += 1
+            st.next_check_at = None
+            st.problem_started_at = None
+
+            if st.last_alert_sent_state == ServerHealthState.PROBLEM:
+                alerts_to_send.append({
+                    "text": ALERT_SERVER_RESTORED.format(
+                        server_name=safe(server.name),
+                        server_id=server.id,
+                    ),
+                    "target_alert_state": ServerHealthState.ONLINE,
+                })
+        elif st.health_state == ServerHealthState.PROBLEM:
+            st.consecutive_fails = 0
+            st.consecutive_successes += 1
+
+            if st.consecutive_successes >= REQUIRED_STABLE_SUCCESSES:
+                st.health_state = ServerHealthState.ONLINE
+                st.problem_started_at = None
+                st.next_check_at = None
+                st.last_core_reminder_at = None
+
+                alerts_to_send.append({
+                    "text": ALERT_SERVER_RESTORED.format(
+                        server_name=safe(server.name),
+                        server_id=server.id,
+                    ),
+                    "target_alert_state": ServerHealthState.ONLINE,
+                })
+    else:
+        st.consecutive_successes = 0
+
+        if st.health_state == ServerHealthState.ONLINE:
+            st.health_state = ServerHealthState.WAITING_CONFIRMATION
+            st.consecutive_fails = 1
+            st.next_check_at = now_m + CONFIRMATION_DELAY_SECONDS
+        elif st.health_state == ServerHealthState.WAITING_CONFIRMATION:
+            st.health_state = ServerHealthState.PROBLEM
+            st.consecutive_fails = 2
+            st.problem_started_at = now_m
+            st.next_check_at = None
+
+            alerts_to_send.append({
+                "text": ALERT_SERVER_PROBLEM.format(
+                    server_name=safe(server.name),
+                    server_id=server.id,
+                ),
+                "target_alert_state": ServerHealthState.PROBLEM,
+            })
+        elif st.health_state == ServerHealthState.PROBLEM:
+            st.consecutive_fails += 1
+            st.next_check_at = None
+
+    # Повторная попытка отправки не доставленных алертов или напоминаний о сбое
+    if not alerts_to_send and st.health_state == ServerHealthState.PROBLEM:
+        if st.last_alert_sent_state != ServerHealthState.PROBLEM:
+            alerts_to_send.append({
+                "text": ALERT_SERVER_PROBLEM.format(
+                    server_name=safe(server.name),
+                    server_id=server.id,
+                ),
+                "target_alert_state": ServerHealthState.PROBLEM,
+            })
+        else:
+            last_rem = st.last_core_reminder_at
+            if last_rem is None:
+                st.last_core_reminder_at = now_m
+            elif (now_m - last_rem) >= OUTAGE_REMINDER_INTERVAL_SECONDS:
+                outage_dur = (now_m - st.problem_started_at) if st.problem_started_at else (now_m - last_rem)
+                alerts_to_send.append({
+                    "text": ALERT_SERVER_OUTAGE_REMINDER.format(
+                        server_name=safe(server.name),
+                        server_id=server.id,
+                        hours_text=_format_outage_duration(outage_dur),
+                    ),
+                    "is_reminder": True,
+                    "reminder_ts": now_m,
+                })
+
+
+async def _persist_server_health_and_epoch(
+    ctx: _MonitorCycleContext,
+    server: Server,
+    st: ServerMonitorState,
+    expected_health_state: ServerHealthState,
+    expected_consecutive_fails: int,
+    expected_consecutive_successes: int,
+    is_healthy: bool,
+    is_xray_node: bool,
+    xray_epoch: Any,
+    xray_data: Any,
+    hosting_auto_disabled: bool,
+) -> bool:
+    """Persist CAS Xray epoch metadata and atomic health snapshot; update cycle topology flags."""
+    now_m = ctx.now_m
+    update_kwargs: dict[str, Any] = {
+        "health_state": st.health_state,
+        "consecutive_fails": st.consecutive_fails,
+        "consecutive_successes": st.consecutive_successes,
+        "last_alert_sent_state": st.last_alert_sent_state,
+    }
+
+    if is_xray_node and isinstance(xray_data, dict) and xray_data:
+        extra_update = _build_v2_extra_patch(server.extra_data, None, xray_data)
+        if extra_update:
+            update_kwargs["extra_data"] = extra_update
+
+    if is_healthy:
+        update_kwargs["last_successful_check"] = now_utc()
+        if is_xray_node and xray_data and (xray_data.get("role") or xray_data.get("capabilities")):
+            derived_caps = derive_v2_capabilities(None, xray_data)
+            if derived_caps and sorted(derived_caps) != sorted(server.capabilities or []):
+                update_kwargs["capabilities"] = derived_caps
+
+        if st.health_state == ServerHealthState.ONLINE:
+            update_kwargs["problem_started_at"] = None
+            update_kwargs["next_check_at"] = None
+
+    if st.health_state == ServerHealthState.WAITING_CONFIRMATION and st.next_check_at:
+        rem = st.next_check_at - now_m
+        next_dt = datetime.fromtimestamp(time.time() + max(0.0, rem), tz=timezone.utc)
+        update_kwargs["next_check_at"] = next_dt
+
+    if st.health_state == ServerHealthState.PROBLEM and st.consecutive_fails == 2:
+        update_kwargs["problem_started_at"] = now_utc()
+        update_kwargs["next_check_at"] = None
+
+    applied = False
+    async with session_scope() as session:
+        eu_bridge_cfg_changed = False
+        # Monotonic CAS update for Xray generation
+        if is_healthy and is_xray_node and xray_epoch:
+            prev_epoch = server.xray_instance_epoch
+            boot_id = xray_data.get("boot_id") if xray_data else None
+            starttime = xray_data.get("starttime") if xray_data else None
+            cas_ok, updated_srv = await update_server_xray_epoch_cas(
+                session,
+                server.id,
+                expected_boot_id=server.xray_instance_boot_id,
+                expected_starttime=server.xray_instance_starttime,
+                new_epoch=xray_epoch,
+                new_boot_id=boot_id,
+                new_starttime=starttime,
+            )
+            if cas_ok and updated_srv:
+                server.xray_instance_epoch = updated_srv.xray_instance_epoch
+                server.xray_instance_boot_id = updated_srv.xray_instance_boot_id
+                server.xray_instance_starttime = updated_srv.xray_instance_starttime
+
+                # Синхронизация динамических метаданных и health-полей при изменениях на ноде
+                if xray_data and isinstance(xray_data, dict):
+                    extra_patch = _build_v2_extra_patch(
+                        updated_srv.extra_data, None, xray_data
+                    )
+                    extra = apply_v2_extra_patch(updated_srv.extra_data, extra_patch)
+                    extra_changed = bool(extra_patch)
+                    cdn_domains = xray_data.get("cdn_domains")
+                    if isinstance(cdn_domains, dict) and not cdn_domains.get("cdn_turboflare") and "turboflare_domain" in extra:
+                        extra.pop("turboflare_domain", None)
+                        extra_changed = True
+                    if extra_changed:
+                        prev_eu_extra = updated_srv.extra_data
+                        updated_srv.extra_data = extra
+                        flag_modified(updated_srv, "extra_data")
+                        server.extra_data = extra
+                        await session.flush()
+                        if (
+                            any(k in extra_patch for k in _EU_BRIDGE_CONFIG_KEYS)
+                            and get_server_role(updated_srv) == "eu_hub"
+                            and _has_effective_eu_bridge_cfg_change(prev_eu_extra, extra)
+                        ):
+                            ctx.topology_dirty = True
+                            eu_bridge_cfg_changed = True
+                    update_kwargs.pop("extra_data", None)
+
+                # Trigger VLESS re-provisioning only if epoch changed or is unsynced on a VLESS sync target server (ru_hub)
+                if is_vless_sync_target_server(updated_srv):
+                    cur_synced = (dict(updated_srv.extra_data or {})).get("vless_synced_epoch")
+                    if prev_epoch != updated_srv.xray_instance_epoch or cur_synced != updated_srv.xray_instance_epoch:
+                        from services.vless_subscription_service import VlessSubscriptionService
+                        VlessSubscriptionService.sync_all_active_to_server_background(updated_srv.id)
+
+        if not hosting_auto_disabled:
+            db_server, applied = await update_server_health_snapshot(
+                session,
+                server.id,
+                expected_health_state=expected_health_state,
+                expected_consecutive_fails=expected_consecutive_fails,
+                expected_consecutive_successes=expected_consecutive_successes,
+                new_health_state=st.health_state,
+                **update_kwargs,
+            )
+            if applied and db_server is not None:
+                server.health_state = db_server.health_state
+                server.is_active = db_server.is_active
+                raw_extra_patch = update_kwargs.get("extra_data")
+                if (
+                    isinstance(raw_extra_patch, dict)
+                    and any(k in raw_extra_patch for k in _EU_BRIDGE_CONFIG_KEYS)
+                    and get_server_role(db_server) == "eu_hub"
+                ):
+                    merged_fallback_extra = apply_v2_extra_patch(server.extra_data, raw_extra_patch)
+                    if _has_effective_eu_bridge_cfg_change(server.extra_data, merged_fallback_extra):
+                        ctx.topology_dirty = True
+                        eu_bridge_cfg_changed = True
+            if applied and expected_health_state != st.health_state:
+                changed_role = get_server_role(db_server or server)
+                topology_states = (ServerHealthState.PROBLEM, ServerHealthState.MANUAL_DISABLED)
+                if changed_role == "ru_hub":
+                    # UFW allowed_ru_ips on eu_hubs tracks configured (is_active) ru_hubs,
+                    # so transient ru_hub transitions only need a topology sync when the
+                    # ru_hub returns to ONLINE (from PROBLEM or WAITING_CONFIRMATION to receive
+                    # any missed links updates) or transitions to/from MANUAL_DISABLED.
+                    if (
+                        expected_health_state == ServerHealthState.MANUAL_DISABLED
+                        or st.health_state == ServerHealthState.MANUAL_DISABLED
+                        or st.health_state == ServerHealthState.ONLINE
+                    ):
+                        ctx.topology_dirty = True
+                elif (
+                    expected_health_state in topology_states
+                    or st.health_state in topology_states
+                    or (
+                        expected_health_state == ServerHealthState.WAITING_CONFIRMATION
+                        and st.health_state == ServerHealthState.ONLINE
+                    )
+                ):
+                    ctx.topology_dirty = True
+            if db_server and not applied:
+                st.sync_from_db_server(db_server)
+
+        if eu_bridge_cfg_changed:
+            ctx.eu_bridge_cfg_changed_ids.add(server.id)
+            await clear_eu_bridge_block_state_on_ru_hubs(session, server.id, servers_cache=ctx.servers)
+
+    return applied
+
+
+async def _dispatch_server_core_alerts(
+    bot: Bot,
+    server: Server,
+    st: ServerMonitorState,
+    alerts_to_send: list[dict],
+) -> None:
+    """Deliver core monitor alerts after CAS DB update and persist sent state."""
+    for alert_to_send in alerts_to_send:
+        target_state = alert_to_send.get("target_alert_state")
+        reminder_ts = alert_to_send.get("reminder_ts")
+        try:
+            sent_ok = await _send_admin_alert_msg(
+                bot,
+                alert_to_send["text"],
+                reply_markup=get_admin_node_keyboard(server.id),
+            )
+        except Exception as e:
+            logger.error("Failed to deliver node monitor alert: %s", e)
+            sent_ok = False
+
+        if sent_ok:
+            if reminder_ts is not None:
+                st.last_core_reminder_at = reminder_ts
+            if target_state:
+                st.last_alert_sent_state = target_state
+
+                async with session_scope() as session:
+                    fresh_server = await get_server_by_id(session, server.id)
+                    if fresh_server and fresh_server.health_state != ServerHealthState.MANUAL_DISABLED:
+                        await update_server(
+                            session,
+                            fresh_server,
+                            last_alert_sent_state=st.last_alert_sent_state,
+                        )
+        else:
+            logger.warning(
+                "Failed to deliver core node monitor alert for server %d; state flag not advanced.",
+                server.id,
+            )
+
+
+async def _evaluate_telemetry_and_ssl_alerts(
+    ctx: _MonitorCycleContext,
+    server: Server,
+) -> None:
+    """Check last_apply failures and TLS cert expiry telemetry alerts."""
+    tel_extra = dict(server.extra_data or {})
+    tel_extra_patch: dict[str, Any] = {}
+    tel_alerts_to_send: list[tuple[str, str, Any]] = []
+
+    last_apply = tel_extra.get("last_apply")
+    apply_failed_active = False
+    if isinstance(last_apply, dict):
+        apply_status_raw = str(last_apply.get("status") or "").strip().lower()
+        apply_failed = (
+            last_apply.get("ok") is False
+            or apply_status_raw in ("failed", "error", "rollback")
+            or bool(
+                last_apply.get("rollback_error")
+                or last_apply.get("error")
+                or last_apply.get("rolled_back")
+            )
+        )
+        if apply_failed:
+            apply_failed_active = True
+            err_text = str(
+                last_apply.get("rollback_error")
+                or last_apply.get("error")
+                or last_apply.get("status")
+                or "rollback"
+            ).strip()[:300]
+            applied_at_raw = str(
+                last_apply.get("applied_at")
+                or last_apply.get("timestamp")
+                or last_apply.get("ts")
+                or last_apply.get("at")
+                or ""
+            ).strip()
+            apply_key = applied_at_raw or f"{apply_status_raw}:{err_text[:60]}"
+            if not tel_extra.get("last_apply_retried"):
+                ctx.invalidate_pushed_topology_hash(server.id)
+                ctx.topology_dirty = True
+                tel_extra_patch["last_apply_retried"] = True
+            if str(tel_extra.get("last_apply_alert_ts") or "").strip() != apply_key:
+                tel_alerts_to_send.append((
+                    "last_apply_alert_ts",
+                    ALERT_SERVER_LAST_APPLY_FAILED.format(
+                        server_name=safe(server.name),
+                        server_id=server.id,
+                        applied_at=safe(applied_at_raw or "неизвестно"),
+                        error_text=safe(err_text),
+                    ),
+                    apply_key,
+                ))
+    if not apply_failed_active:
+        for _clr_key in ("last_apply_alert_ts", "last_apply_retried"):
+            if _clr_key in tel_extra:
+                tel_extra_patch[_clr_key] = None
+
+    ssl_cert = tel_extra.get("ssl_cert")
+    if isinstance(ssl_cert, dict):
+        raw_days = ssl_cert.get("days_left")
+        if isinstance(raw_days, (int, float)) and not isinstance(raw_days, bool):
+            days_left = int(raw_days)
+            now_wall = time.time()
+            if days_left <= 7:
+                last_ssl_sent = tel_extra.get("ssl_alert_last_sent_at")
+                if not isinstance(last_ssl_sent, (int, float)) or (now_wall - float(last_ssl_sent)) >= 86400.0:
+                    exp_str = str(ssl_cert.get("expires_at") or "—").strip()
+                    tel_alerts_to_send.append((
+                        "ssl_alert_last_sent_at",
+                        ALERT_SERVER_SSL_CERT_EXPIRING.format(
+                            server_name=safe(server.name),
+                            server_id=server.id,
+                            days_left=days_left,
+                            expires_at=safe(exp_str),
+                        ),
+                        now_wall,
+                    ))
+            elif days_left > 14 and "ssl_alert_last_sent_at" in tel_extra:
+                tel_extra_patch["ssl_alert_last_sent_at"] = None
+
+    for meta_key, alert_text, meta_val in tel_alerts_to_send:
+        try:
+            sent_ok = await _send_admin_alert_msg(
+                ctx.bot,
+                alert_text,
+                reply_markup=get_admin_node_keyboard(server.id),
+            )
+            if sent_ok:
+                tel_extra_patch[meta_key] = meta_val
+        except Exception as exc:
+            logger.error(
+                "Failed to deliver telemetry alert (%s) for server %d: %s",
+                meta_key,
+                server.id,
+                exc,
+            )
+
+    if tel_extra_patch:
+        try:
+            async with session_scope() as session:
+                fresh_tel = await get_server_by_id(session, server.id, for_update=True)
+                if fresh_tel is not None:
+                    fresh_extra = dict(fresh_tel.extra_data or {})
+                    for k, v in tel_extra_patch.items():
+                        if v is None:
+                            fresh_extra.pop(k, None)
+                        else:
+                            fresh_extra[k] = v
+                    await update_server(session, fresh_tel, extra_data=fresh_extra)
+                    server.extra_data = fresh_extra
+        except Exception as exc:
+            logger.warning("Failed to persist telemetry alert state for server %d: %s", server.id, exc)
+
+
+async def _check_single_server(ctx: _MonitorCycleContext, server: Server) -> None:
+    """Evaluate health, ingress probes, bridge health, limits, and telemetry for one server."""
+    st = get_server_monitor_state(server.id, server)
+    now_m = ctx.now_m
+
+    if not server.is_active:
+        _re_enabled, st, dirty_delta = await _try_reenable_hosting_limit_server(ctx.bot, server, st)
+        if dirty_delta:
+            ctx.topology_dirty = True
+        if not server.is_active:
+            st.health_state = ServerHealthState.MANUAL_DISABLED
+            return
+
+    if st.health_state == ServerHealthState.MANUAL_DISABLED:
+        st.health_state = ServerHealthState.ONLINE
+        st.consecutive_fails = 0
+        st.consecutive_successes = 0
+        st.problem_started_at = None
+        st.next_check_at = None
+        st.last_alert_sent_state = None
+
+    if (
+        st.health_state == ServerHealthState.WAITING_CONFIRMATION
+        and st.next_check_at
+        and now_m < st.next_check_at
+    ):
+        return
+
+    expected_health_state = st.health_state
+    expected_consecutive_fails = st.consecutive_fails
+    expected_consecutive_successes = st.consecutive_successes
+    st.last_check_monotonic = now_m
+
+    has_xray = is_vless_capable_server(server) or is_v2_node_server(server)
+    if not has_xray:
+        logger.warning(
+            "Server %s (%s) has unsupported or unassigned protocol '%s', skipping healthcheck",
+            server.id, server.name, getattr(server, "protocol", "unknown"),
+        )
+        return
+
+    is_xray_node = has_xray
+    is_healthy, xray_epoch, xray_data = await _probe_xray_health(server)
+
+    raw_sub_prefix = (
+        server.extra_data.get("sub_path_prefix")
+        if isinstance(getattr(server, "extra_data", None), dict)
+        else None
+    )
+    sub_prefix = (
+        raw_sub_prefix if isinstance(raw_sub_prefix, str) and raw_sub_prefix.strip()
+        else (os.getenv("WHITE_INTERNET_SUB_PATH_PREFIX") or WHITE_INTERNET_SUB_PATH_PREFIX)
+    ).strip().rstrip("/")
+    if not sub_prefix.startswith("/"):
+        sub_prefix = f"/{sub_prefix}"
+
+    origin_domain = cdn_domain = origin_probe_endpoint = origin_probe_result = None
+    cdn_probe_domain = cdn_probe_endpoint = cdn_probe_result = None
+    if is_xray_node and is_healthy:
+        (
+            origin_domain,
+            cdn_domain,
+            origin_probe_endpoint,
+            origin_probe_result,
+            cdn_probe_domain,
+            cdn_probe_endpoint,
+            cdn_probe_result,
+        ) = await _probe_server_ingress_and_cdn(ctx.shared_probe_sess, server, sub_prefix)
+
+    alerts_to_send: list[dict] = []
+    if origin_probe_result is not None:
+        await _evaluate_ingress_and_cdn_alerts(
+            ctx.bot,
+            server,
+            st,
+            now_m,
+            sub_prefix,
+            origin_domain,
+            cdn_domain,
+            origin_probe_endpoint,
+            origin_probe_result,
+            cdn_probe_domain,
+            cdn_probe_endpoint,
+            cdn_probe_result,
+        )
+
+    if (
+        is_healthy
+        and get_server_role(server) == "ru_hub"
+        and isinstance(xray_data, dict)
+        and isinstance(xray_data.get("bridge_health"), dict)
+        and await _evaluate_ru_hub_bridge_health(
+            ctx.bot,
+            server,
+            xray_data["bridge_health"],
+            ctx.eu_hubs_by_id,
+            ctx.eu_hubs_by_ip,
+            ctx.eu_hubs_by_domain,
+            ctx.all_enabled_eu_ids,
+            skip_eu_ids=ctx.eu_bridge_cfg_changed_ids,
+        )
+    ):
+        ctx.topology_dirty = True
+
+    hosting_auto_disabled = False
+    if is_healthy:
+        _advance_server_health_state(server, st, now_m, True, alerts_to_send)
+        if st.health_state == ServerHealthState.ONLINE:
+            hosting_auto_disabled, limit_dirty = await _evaluate_disk_and_hosting_limits(
+                ctx.bot, server, st, now_m, xray_data, is_xray_node, alerts_to_send,
+            )
+            if limit_dirty:
+                ctx.topology_dirty = True
+    else:
+        _advance_server_health_state(server, st, now_m, False, alerts_to_send)
+
+    applied = await _persist_server_health_and_epoch(
+        ctx,
+        server,
+        st,
+        expected_health_state,
+        expected_consecutive_fails,
+        expected_consecutive_successes,
+        is_healthy,
+        is_xray_node,
+        xray_epoch,
+        xray_data,
+        hosting_auto_disabled,
+    )
+
+    if applied and alerts_to_send:
+        await _dispatch_server_core_alerts(ctx.bot, server, st, alerts_to_send)
+
+    if is_healthy and is_xray_node and isinstance(server.extra_data, dict):
+        await _evaluate_telemetry_and_ssl_alerts(ctx, server)
+
+
 async def check_node_resources_and_alerts(bot: Bot):
     async with session_scope() as session:
         servers = await get_all_servers(session)
@@ -1023,9 +2157,6 @@ async def check_node_resources_and_alerts(bot: Bot):
     )
 
     now_m = time.monotonic()
-    topology_dirty = is_topology_retry_pending()
-    eu_bridge_cfg_changed_ids: set[int] = set()
-
     eu_hubs_by_id: dict[int, Server] = {}
     eu_hubs_by_ip: dict[str, Server] = {}
     eu_hubs_by_domain: dict[str, Server] = {}
@@ -1048,1024 +2179,46 @@ async def check_node_resources_and_alerts(bot: Bot):
     )
     probe_connector = aiohttp.TCPConnector(family=socket.AF_INET)
     shared_probe_sess = aiohttp.ClientSession(timeout=probe_timeout, connector=probe_connector)
-
-    async def _check_one(server):
-        nonlocal topology_dirty
-        st = get_server_monitor_state(server.id, server)
-
-        # 1. Если сервер отключён — проверяем причину; при HOSTING_TRAFFIC_LIMIT и новом цикле (< 90%) включаем обратно
-        if not server.is_active:
-            _re_enabled, st, dirty_delta = await _try_reenable_hosting_limit_server(bot, server, st)
-            if dirty_delta:
-                topology_dirty = True
-            if not server.is_active:
-                st.health_state = ServerHealthState.MANUAL_DISABLED
-                return
-
-        # Если сервер был отключён, а теперь активен — переводим в ONLINE
-        if st.health_state == ServerHealthState.MANUAL_DISABLED:
-            st.health_state = ServerHealthState.ONLINE
-            st.consecutive_fails = 0
-            st.consecutive_successes = 0
-            st.problem_started_at = None
-            st.next_check_at = None
-            st.last_alert_sent_state = None
-
-        # 2. Неблокирующая проверка временных интервалов (WAITING_CONFIRMATION)
-        if (
-            st.health_state == ServerHealthState.WAITING_CONFIRMATION
-            and st.next_check_at
-            and now_m < st.next_check_at
-        ):
-            return
-
-        # Захватываем ожидаемое состояние ТОЧНО перед выполнением сетевой проверки
-        expected_health_state = st.health_state
-        expected_consecutive_fails = st.consecutive_fails
-        expected_consecutive_successes = st.consecutive_successes
-
-        st.last_check_monotonic = now_m
-        caps = getattr(server, "capabilities", None) or []
-        if not isinstance(caps, (list, tuple, set)):
-            caps = []
-
-        has_xray = (
-            is_vless_capable_server(server)
-            or is_v2_node_server(server)
-        )
-
-        if not has_xray:
-            logger.warning(
-                "Server %s (%s) has unsupported or unassigned protocol '%s', skipping healthcheck",
-                server.id, server.name, getattr(server, "protocol", "unknown"),
-            )
-            return
-
-        is_xray_node = has_xray
-
-        # 4a. Исполнение проверки Core Node API с гарантированным отловом любых сетевых ошибок/таймаутов
-        is_healthy = False
-        xray_epoch = None
-        xray_data = None
-        xray_ok = True
-
-        if has_xray:
-            try:
-                from services.xray_node_client import XrayNodeClient
-
-                xray_url = get_server_xray_api_url(server)
-                if not xray_url:
-                    logger.warning(
-                        "Xray capability advertised but no valid Xray API URL for server %s (%s)",
-                        server.id,
-                        server.name,
-                    )
-                    xray_ok = False
-                else:
-                    async with XrayNodeClient(
-                        timeout=10.0,
-                    ) as xray_client:
-                        xray_ok, xray_epoch, xray_data = await xray_client.check_health(
-                            xray_url, server.api_key
-                        )
-            except Exception as exc:
-                logger.warning(
-                    "Xray healthcheck exception for server %s (%s): %s",
-                    server.id, server.name, exc,
-                )
-                xray_ok = False
-
-        is_healthy = xray_ok if has_xray else False
-
-        # 4b. Изолированная синтетическая проверка Ingress (публичный CDN / Nginx шлюза)
-        # Сбои на синтетическом эндпоинте не аффектят статус ядра и выполняются независимо.
-        origin_probe_result: tuple[bool, str] | None = None
-        cdn_probe_result: tuple[bool, str] | None = None
-        origin_domain: str | None = None
-        cdn_domain: str | None = None
-        origin_probe_endpoint: str | None = None
-        cdn_probe_domain: str | None = None
-        cdn_probe_endpoint: str | None = None
-        raw_sub_prefix = None
-        if isinstance(getattr(server, "extra_data", None), dict):
-            raw_sub_prefix = server.extra_data.get("sub_path_prefix")
-        sub_prefix = (
-            raw_sub_prefix if isinstance(raw_sub_prefix, str) and raw_sub_prefix.strip()
-            else (os.getenv("WHITE_INTERNET_SUB_PATH_PREFIX") or WHITE_INTERNET_SUB_PATH_PREFIX)
-        ).strip().rstrip("/")
-        if not sub_prefix.startswith("/"):
-            sub_prefix = f"/{sub_prefix}"
-
-        if is_xray_node and is_healthy:
-            try:
-                node_role = get_server_role(server)
-                extra_dict = server.extra_data if isinstance(getattr(server, "extra_data", None), dict) else {}
-                has_bot_proxy = bool(extra_dict.get("bot_domain")) or bool((extra_dict.get("modules") or {}).get("bot_proxy"))
-                is_wi_hub = has_bot_proxy and node_role not in ("eu_hub", "exit_node") and (
-                    node_role == "ru_hub"
-                    or WHITE_INTERNET_CAPABILITY in (getattr(server, "capabilities", None) or [])
-                    or bool(extra_dict.get("cdn_domain"))
-                    or bool(extra_dict.get("cdn_domains"))
-                )
-                if is_wi_hub:
-                    origin_domain = extra_dict.get("domain")
-                    cdn_domain = extra_dict.get("cdn_domain")
-                    if not origin_domain and server.api_url:
-                        parsed = urlsplit(server.api_url)
-                        if parsed.hostname and not parsed.hostname.replace(".", "").isdigit() and parsed.hostname != "localhost":
-                            origin_domain = parsed.hostname
-
-                    if origin_domain:
-                        origin_domain = str(origin_domain).strip()
-                    if cdn_domain:
-                        cdn_domain = str(cdn_domain).strip()
-
-                    cdn_targets = _collect_cdn_probe_targets(
-                        extra_dict, origin_domain, cdn_domain, sub_prefix
-                    )
-
-                    if origin_domain and cdn_targets:
-                        # Dual probe: probe local Origin (/ping + all XHTTP routes) and active CDN targets in parallel
-                        cdn_tasks = [
-                            _probe_http_endpoint(
-                                shared_probe_sess,
-                                f"https://{dom}{path}",
-                                xhttp_mode=is_xhttp,
-                            )
-                            for _, dom, path, is_xhttp in cdn_targets
-                        ]
-                        (origin_probe_endpoint, origin_probe_result), *cdn_results = await asyncio.gather(
-                            _probe_origin_paths(shared_probe_sess, origin_domain, sub_prefix, extra_dict),
-                            *cdn_tasks,
-                        )
-                        (
-                            cdn_probe_domain,
-                            cdn_probe_endpoint,
-                            cdn_probe_result,
-                        ) = _evaluate_cdn_probe_results(
-                            cdn_targets,
-                            cdn_results,
-                            cdn_domain,
-                            sub_prefix,
-                        )
-                    elif origin_domain:
-                        origin_probe_endpoint, origin_probe_result = await _probe_origin_paths(
-                            shared_probe_sess, origin_domain, sub_prefix, extra_dict
-                        )
-                        cdn_probe_result = None
-                    else:
-                        target_domain = (
-                            cdn_targets[0][1]
-                            if cdn_targets
-                            else (cdn_domain or None)
-                        )
-                        if target_domain:
-                            origin_probe_endpoint, origin_probe_result = await _probe_origin_paths(
-                                shared_probe_sess, target_domain, sub_prefix, extra_dict
-                            )
-                            cdn_probe_result = None
-            except Exception as outer_probe_exc:
-                logger.warning(
-                    "Unexpected error preparing ingress probe for server %s: %s",
-                    server.id, outer_probe_exc,
-                )
-
-        alerts_to_send: list[dict] = []
-        ingress_alerts_to_send: list[tuple[str, str, bool, float | None]] = []
-
-        # Decoupled ingress alert evaluation and delivery (independent of core server CAS / health state)
-        if origin_probe_result is not None:
-            lock_key = 8_000_000_000 + int(server.id)
-
-            async with session_scope() as session:
-                bind = getattr(session, "bind", None)
-                if not bind and hasattr(session, "sync_session"):
-                    bind = getattr(session.sync_session, "bind", None)
-                if bind and getattr(bind, "dialect", None) and getattr(bind.dialect, "name", None) == "postgresql":
-                    got_lock = bool(await session.scalar(select(func.pg_try_advisory_xact_lock(lock_key))))
-                    if not got_lock:
-                        logger.debug("Ingress/relay alert evaluation for server %d locked by peer worker. Skipping alert dispatch.", server.id)
-                else:
-                    got_lock = True
-
-                if got_lock:
-                    fresh_server = await get_server_by_id(session, server.id, for_update=True)
-                    if fresh_server is None:
-                        logger.debug(
-                            "Server %d was deleted during ingress probe; skipping ingress state/alerts.",
-                            server.id,
-                        )
-                    else:
-                        db_extra = dict(fresh_server.extra_data or {})
-                        db_ingress_problem = bool(db_extra.get("ingress_problem"))
-                        db_cdn_problem = bool(db_extra.get("cdn_problem"))
-
-                        # Durable-by-Default: sync in-memory state with DB
-                        if db_ingress_problem:
-                            st.ingress_problem = True
-                        if "consecutive_ingress_fails" in db_extra:
-                            st.consecutive_ingress_fails = int(db_extra.get("consecutive_ingress_fails") or 0)
-                        if "consecutive_ingress_successes" in db_extra:
-                            st.consecutive_ingress_successes = int(db_extra.get("consecutive_ingress_successes") or 0)
-                        saved_ing_start = db_extra.get("ingress_problem_started_at")
-                        if saved_ing_start is not None and isinstance(saved_ing_start, (int, float)):
-                            if st.ingress_problem_started_at is None:
-                                diff = max(0.0, time.time() - float(saved_ing_start))
-                                st.ingress_problem_started_at = now_m - diff
-                        elif not db_ingress_problem and not st.ingress_problem:
-                            st.ingress_problem_started_at = None
-
-                        if db_cdn_problem:
-                            st.cdn_problem = True
-                        if "consecutive_cdn_fails" in db_extra:
-                            st.consecutive_cdn_fails = int(db_extra.get("consecutive_cdn_fails") or 0)
-                        if "consecutive_cdn_successes" in db_extra:
-                            st.consecutive_cdn_successes = int(db_extra.get("consecutive_cdn_successes") or 0)
-                        saved_cdn_start = db_extra.get("cdn_problem_started_at")
-                        if saved_cdn_start is not None and isinstance(saved_cdn_start, (int, float)):
-                            if st.cdn_problem_started_at is None:
-                                diff = max(0.0, time.time() - float(saved_cdn_start))
-                                st.cdn_problem_started_at = now_m - diff
-                        elif not db_cdn_problem and not st.cdn_problem:
-                            st.cdn_problem_started_at = None
-
-                        has_ingress_problem = db_ingress_problem or st.ingress_problem
-                        has_cdn_problem = db_cdn_problem or st.cdn_problem
-                        extra_changed = False
-
-                        if origin_probe_result is not None:
-                            origin_ok, origin_detail = origin_probe_result
-                            active_origin_domain = origin_domain or cdn_domain or server.name
-                            effective_origin_endpoint = origin_probe_endpoint or f"{sub_prefix}/ping"
-
-                            # 1. Evaluate Origin Ingress
-                            if not origin_ok:
-                                st.consecutive_ingress_fails += 1
-                                st.consecutive_ingress_successes = 0
-                                if (
-                                    db_extra.get("consecutive_ingress_fails") != st.consecutive_ingress_fails
-                                    or db_extra.get("consecutive_ingress_successes") != 0
-                                ):
-                                    db_extra["consecutive_ingress_fails"] = st.consecutive_ingress_fails
-                                    db_extra["consecutive_ingress_successes"] = 0
-                                    extra_changed = True
-
-                                if not has_ingress_problem and st.consecutive_ingress_fails >= REQUIRED_INGRESS_FAILS:
-                                    st.ingress_problem = True
-                                    st.ingress_problem_started_at = now_m
-                                    db_extra["ingress_problem"] = True
-                                    db_extra["ingress_problem_started_at"] = time.time()
-                                    extra_changed = True
-                                    ingress_alerts_to_send.append((
-                                        "ingress",
-                                        ALERT_INGRESS_PROBLEM.format(
-                                            server_name=safe(server.name),
-                                            server_id=server.id,
-                                            domain=safe(active_origin_domain),
-                                            status_or_err=safe(origin_detail),
-                                            endpoint=safe(effective_origin_endpoint),
-                                        ),
-                                        True,
-                                        now_m,
-                                    ))
-                                elif has_ingress_problem:
-                                    if st.last_ingress_reminder_at is None:
-                                        st.last_ingress_reminder_at = now_m
-                                    elif (now_m - st.last_ingress_reminder_at) >= OUTAGE_REMINDER_INTERVAL_SECONDS:
-                                        outage_dur = (now_m - st.ingress_problem_started_at) if st.ingress_problem_started_at else OUTAGE_REMINDER_INTERVAL_SECONDS
-                                        ingress_alerts_to_send.append((
-                                            "ingress",
-                                            ALERT_INGRESS_PROBLEM_REMINDER.format(
-                                                server_name=safe(server.name),
-                                                server_id=server.id,
-                                                domain=safe(active_origin_domain),
-                                                endpoint=safe(effective_origin_endpoint),
-                                                hours_text=_format_outage_duration(outage_dur),
-                                            ),
-                                            True,
-                                            now_m,
-                                        ))
-                            else:
-                                st.consecutive_ingress_successes += 1
-                                st.consecutive_ingress_fails = 0
-                                if (
-                                    db_extra.get("consecutive_ingress_successes") != st.consecutive_ingress_successes
-                                    or db_extra.get("consecutive_ingress_fails") != 0
-                                ):
-                                    db_extra["consecutive_ingress_successes"] = st.consecutive_ingress_successes
-                                    db_extra["consecutive_ingress_fails"] = 0
-                                    extra_changed = True
-
-                                if st.consecutive_ingress_successes >= REQUIRED_INGRESS_SUCCESSES:
-                                    st.ingress_problem = False
-                                    st.ingress_problem_started_at = None
-                                    st.last_ingress_reminder_at = None
-                                    if "ingress_problem" in db_extra or "ingress_problem_started_at" in db_extra:
-                                        db_extra.pop("ingress_problem", None)
-                                        db_extra.pop("ingress_problem_started_at", None)
-                                        extra_changed = True
-                                    if has_ingress_problem:
-                                        ingress_alerts_to_send.append((
-                                            "ingress",
-                                            ALERT_INGRESS_RESTORED.format(
-                                                server_name=safe(server.name),
-                                                server_id=server.id,
-                                                domain=safe(active_origin_domain),
-                                                endpoint=safe(effective_origin_endpoint),
-                                            ),
-                                            False,
-                                            None,
-                                        ))
-
-                            # 2. Evaluate CDN Delivery (only in dual probe mode when origin is healthy)
-                            effective_cdn_domain = cdn_probe_domain or cdn_domain
-                            effective_cdn_endpoint = cdn_probe_endpoint or f"{sub_prefix}/ping"
-                            if cdn_probe_result is not None and effective_cdn_domain:
-                                cdn_ok, cdn_detail = cdn_probe_result
-                                if origin_ok:
-                                    if cdn_ok:
-                                        st.consecutive_cdn_successes += 1
-                                        st.consecutive_cdn_fails = 0
-                                        if (
-                                            db_extra.get("consecutive_cdn_successes") != st.consecutive_cdn_successes
-                                            or db_extra.get("consecutive_cdn_fails") != 0
-                                        ):
-                                            db_extra["consecutive_cdn_successes"] = st.consecutive_cdn_successes
-                                            db_extra["consecutive_cdn_fails"] = 0
-                                            extra_changed = True
-
-                                        if st.consecutive_cdn_successes >= REQUIRED_INGRESS_SUCCESSES:
-                                            st.cdn_problem = False
-                                            st.cdn_problem_started_at = None
-                                            st.last_cdn_reminder_at = None
-                                            if "cdn_problem" in db_extra or "cdn_problem_started_at" in db_extra:
-                                                db_extra.pop("cdn_problem", None)
-                                                db_extra.pop("cdn_problem_started_at", None)
-                                                extra_changed = True
-                                            if has_cdn_problem:
-                                                ingress_alerts_to_send.append((
-                                                    "cdn",
-                                                    ALERT_CDN_INGRESS_RESTORED.format(
-                                                        server_name=safe(server.name),
-                                                        server_id=server.id,
-                                                        domain=safe(effective_cdn_domain),
-                                                        endpoint=safe(effective_cdn_endpoint),
-                                                    ),
-                                                    False,
-                                                    None,
-                                                ))
-                                    else:
-                                        st.consecutive_cdn_fails += 1
-                                        st.consecutive_cdn_successes = 0
-                                        if (
-                                            db_extra.get("consecutive_cdn_fails") != st.consecutive_cdn_fails
-                                            or db_extra.get("consecutive_cdn_successes") != 0
-                                        ):
-                                            db_extra["consecutive_cdn_fails"] = st.consecutive_cdn_fails
-                                            db_extra["consecutive_cdn_successes"] = 0
-                                            extra_changed = True
-
-                                        if st.consecutive_cdn_fails < REQUIRED_CDN_FAILS:
-                                            logger.info(
-                                                "Xray origin node %s Origin (%s) is healthy (200), but CDN (%s %s) returned %s (%d/%d fails). Suppressing transient alert.",
-                                                server.id, active_origin_domain, effective_cdn_domain, effective_cdn_endpoint, cdn_detail, st.consecutive_cdn_fails, REQUIRED_CDN_FAILS,
-                                            )
-                                        elif not has_cdn_problem:
-                                            st.cdn_problem = True
-                                            st.cdn_problem_started_at = now_m
-                                            db_extra["cdn_problem"] = True
-                                            db_extra["cdn_problem_started_at"] = time.time()
-                                            extra_changed = True
-                                            logger.warning(
-                                                "Xray origin node %s CDN (%s %s) persistent failure (%d fails): %s (Origin %s is 200 OK). Sending CDN alert.",
-                                                server.id, effective_cdn_domain, effective_cdn_endpoint, st.consecutive_cdn_fails, cdn_detail, active_origin_domain,
-                                            )
-                                            ingress_alerts_to_send.append((
-                                                "cdn",
-                                                ALERT_CDN_INGRESS_PROBLEM.format(
-                                                    server_name=safe(server.name),
-                                                    server_id=server.id,
-                                                    domain=safe(effective_cdn_domain),
-                                                    origin_domain=safe(active_origin_domain),
-                                                    status_or_err=safe(cdn_detail),
-                                                    endpoint=safe(effective_cdn_endpoint),
-                                                ),
-                                                True,
-                                                now_m,
-                                            ))
-                                        elif has_cdn_problem:
-                                            if st.last_cdn_reminder_at is None:
-                                                st.last_cdn_reminder_at = now_m
-                                            elif (now_m - st.last_cdn_reminder_at) >= OUTAGE_REMINDER_INTERVAL_SECONDS:
-                                                outage_dur = (now_m - st.cdn_problem_started_at) if st.cdn_problem_started_at else OUTAGE_REMINDER_INTERVAL_SECONDS
-                                                ingress_alerts_to_send.append((
-                                                    "cdn",
-                                                    ALERT_CDN_INGRESS_PROBLEM_REMINDER.format(
-                                                        server_name=safe(server.name),
-                                                        server_id=server.id,
-                                                        domain=safe(effective_cdn_domain),
-                                                        endpoint=safe(effective_cdn_endpoint),
-                                                        hours_text=_format_outage_duration(outage_dur),
-                                                    ),
-                                                    True,
-                                                    now_m,
-                                                ))
-
-                        if extra_changed and fresh_server:
-                            merged_extra = dict(fresh_server.extra_data or {})
-                            merged_extra.update(db_extra)
-                            for _health_key in (
-                                "ingress_problem",
-                                "ingress_problem_started_at",
-                                "cdn_problem",
-                                "cdn_problem_started_at",
-                            ):
-                                if _health_key not in db_extra:
-                                    merged_extra.pop(_health_key, None)
-                            await update_server(session, fresh_server, extra_data=merged_extra)
-                            server.extra_data = merged_extra
-
-            # Decoupled alert dispatch outside DB transaction and advisory lock (notifications only)
-            for alert_kind, alert_text, is_problem, reminder_ts in ingress_alerts_to_send:
-                try:
-                    sent_ok = await _send_admin_alert_msg(
-                        bot,
-                        alert_text,
-                        reply_markup=get_admin_node_keyboard(server.id),
-                    )
-                    if sent_ok and is_problem and reminder_ts is not None:
-                        if alert_kind == "ingress":
-                            st.last_ingress_reminder_at = reminder_ts
-                        elif alert_kind == "cdn":
-                            st.last_cdn_reminder_at = reminder_ts
-                    elif not sent_ok:
-                        logger.warning(
-                            "Failed to deliver %s alert for server %d (send returned False)",
-                            alert_kind,
-                            server.id,
-                        )
-                except Exception as e:
-                    logger.error("Failed to deliver %s alert for server %d: %s", alert_kind, server.id, e)
-
-        if (
-            is_healthy
-            and get_server_role(server) == "ru_hub"
-            and isinstance(xray_data, dict)
-            and isinstance(xray_data.get("bridge_health"), dict)
-            and await _evaluate_ru_hub_bridge_health(
-                bot,
-                server,
-                xray_data["bridge_health"],
-                eu_hubs_by_id,
-                eu_hubs_by_ip,
-                eu_hubs_by_domain,
-                all_enabled_eu_ids,
-                skip_eu_ids=eu_bridge_cfg_changed_ids,
-            )
-        ):
-            topology_dirty = True
-
-        hosting_auto_disabled = False
-        if is_healthy:
-            if st.health_state == ServerHealthState.WAITING_CONFIRMATION:
-                # Восстановление после кратковременной ошибки (FAIL #1)
-                st.health_state = ServerHealthState.ONLINE
-                st.consecutive_fails = 0
-                st.consecutive_successes = 0
-                st.next_check_at = None
-                st.problem_started_at = None
-
-            elif st.health_state == ServerHealthState.ONLINE:
-                st.consecutive_fails = 0
-                st.consecutive_successes += 1
-                st.next_check_at = None
-                st.problem_started_at = None
-
-                if st.last_alert_sent_state == ServerHealthState.PROBLEM:
-                    alerts_to_send.append({
-                        "text": ALERT_SERVER_RESTORED.format(
-                            server_name=safe(server.name),
-                            server_id=server.id,
-                        ),
-                        "target_alert_state": ServerHealthState.ONLINE,
-                    })
-
-                # Проверка диска (с 1-часовым кулдауном) для Xray узлов
-                disk_percent = None
-                if is_xray_node and xray_data and isinstance(xray_data, dict):
-                    try:
-                        sys_load = xray_data.get("system_load")
-                        if isinstance(sys_load, dict) and sys_load.get("disk_percent") is not None:
-                            disk_percent = float(sys_load["disk_percent"])
-                        else:
-                            disk_usage = xray_data.get("disk_usage", {})
-                            if isinstance(disk_usage, dict):
-                                raw_dp = disk_usage.get("used_percent")
-                                if raw_dp is not None and isinstance(raw_dp, (int, float)):
-                                    disk_percent = float(raw_dp)
-                    except Exception as exc:
-                        logger.warning("Error reading disk usage for Xray server %s: %s", server.id, exc)
-
-                if disk_percent is not None:
-                    if disk_percent > 85.0:
-                        should_alert = False
-                        if st.disk_alert_last_sent is None or (now_m - st.disk_alert_last_sent) >= DISK_ALERT_COOLDOWN_SECONDS:
-                            should_alert = True
-
-                        if should_alert:
-                            alerts_to_send.append({
-                                "text": ALERT_SERVER_DISK_CRITICAL.format(
-                                    server_name=safe(server.name),
-                                    server_id=server.id,
-                                    disk_percent=disk_percent,
-                                ),
-                            })
-                            st.disk_alert_last_sent = now_m
-                    elif disk_percent <= 80.0:
-                        st.disk_alert_last_sent = None
-
-                # Проверка лимита хостинга (hosting_limit_gb)
-                extra = dict(server.extra_data or {})
-                usage = get_server_hosting_usage(extra)
-                if usage.limit_gb is not None:
-                    limit_gb = usage.limit_gb
-                    current_cycle = usage.current_cycle
-                    pct = usage.pct
-                    used_gb = usage.host_gb
-                    used_gb_fmt = f"{int(round(used_gb))}" if abs(used_gb - round(used_gb)) < 0.05 else f"{used_gb:.1f}"
-
-                    alert_cycle = extra.get("hosting_alert_cycle")
-                    alert_level = int(extra.get("hosting_alert_level", 0) or 0)
-                    if alert_cycle != current_cycle:
-                        alert_cycle = current_cycle
-                        alert_level = 0
-
-                    hosting_alert_to_send = None
-                    new_alert_level = alert_level
-                    should_disable = False
-
-                    if pct >= 90.0 and alert_level < 90:
-                        should_disable = True
-                        new_alert_level = 90
-                        hosting_alert_to_send = {
-                            "text": ALERT_SERVER_HOSTING_TRAFFIC_CRITICAL.format(
-                                server_name=safe(server.name),
-                                used_gb=used_gb_fmt,
-                                limit_gb=limit_gb,
-                            ),
-                        }
-                    elif pct >= 80.0 and alert_level < 80:
-                        new_alert_level = 80
-                        hosting_alert_to_send = {
-                            "text": ALERT_SERVER_HOSTING_TRAFFIC_WARN.format(
-                                server_name=safe(server.name),
-                                used_gb=used_gb_fmt,
-                                limit_gb=limit_gb,
-                            ),
-                        }
-                    elif pct < 80.0 and alert_level > 0:
-                        new_alert_level = 0
-
-                    # Decoupled immediate alert delivery: critical alerts must not be dropped when server is auto-disabled
-                    if hosting_alert_to_send:
-                        sent_ok = False
-                        try:
-                            sent_ok = await _send_admin_alert_msg(
-                                bot,
-                                hosting_alert_to_send["text"],
-                                reply_markup=get_admin_node_keyboard(server.id),
-                            )
-                        except Exception as e:
-                            logger.error("Failed to deliver hosting traffic alert for server %d: %s", server.id, e)
-
-                        if not sent_ok:
-                            # Delivery failed; retain current alert_level so next tick retries
-                            new_alert_level = alert_level
-
-                    if new_alert_level != alert_level or should_disable or alert_cycle != extra.get("hosting_alert_cycle"):
-                        extra["hosting_alert_level"] = new_alert_level
-                        extra["hosting_alert_cycle"] = current_cycle
-                        server.extra_data = extra
-                        if should_disable:
-                            server.is_active = False
-                            server.disabled_reason = "HOSTING_TRAFFIC_LIMIT"
-                            st.health_state = ServerHealthState.MANUAL_DISABLED
-                            st.consecutive_fails = 0
-                            st.consecutive_successes = 0
-                            st.problem_started_at = None
-                            st.next_check_at = None
-                            st.last_alert_sent_state = None
-
-                        async with session_scope() as session:
-                            fresh = await get_server_by_id(session, server.id, for_update=True)
-                            if fresh:
-                                fresh_extra = dict(fresh.extra_data or {})
-                                fresh_extra["hosting_alert_level"] = new_alert_level
-                                fresh_extra["hosting_alert_cycle"] = current_cycle
-                                if should_disable:
-                                    fresh.is_active = False
-                                    await update_server(
-                                        session,
-                                        fresh,
-                                        is_active=False,
-                                        disabled_reason="HOSTING_TRAFFIC_LIMIT",
-                                        disabled_at=now_utc(),
-                                        health_state=ServerHealthState.MANUAL_DISABLED,
-                                        consecutive_fails=0,
-                                        consecutive_successes=0,
-                                        problem_started_at=None,
-                                        next_check_at=None,
-                                        last_alert_sent_state=None,
-                                        extra_data=fresh_extra,
-                                    )
-                                    hosting_auto_disabled = True
-                                    topology_dirty = True
-                                else:
-                                    await update_server(session, fresh, extra_data=fresh_extra)
-
-            elif st.health_state == ServerHealthState.PROBLEM:
-                st.consecutive_fails = 0
-                st.consecutive_successes += 1
-
-                if st.consecutive_successes >= REQUIRED_STABLE_SUCCESSES:
-                    st.health_state = ServerHealthState.ONLINE
-                    st.problem_started_at = None
-                    st.next_check_at = None
-                    st.last_core_reminder_at = None
-
-                    alerts_to_send.append({
-                        "text": ALERT_SERVER_RESTORED.format(
-                            server_name=safe(server.name),
-                            server_id=server.id,
-                        ),
-                        "target_alert_state": ServerHealthState.ONLINE,
-                    })
-
-        else:
-            # Ошибка проверки (FAIL)
-            st.consecutive_successes = 0
-
-            if st.health_state == ServerHealthState.ONLINE:
-                # Переход в WAITING_CONFIRMATION, планирование проверки через 60 секунд БЕЗ СЛИПА!
-                st.health_state = ServerHealthState.WAITING_CONFIRMATION
-                st.consecutive_fails = 1
-                st.next_check_at = now_m + CONFIRMATION_DELAY_SECONDS
-
-            elif st.health_state == ServerHealthState.WAITING_CONFIRMATION:
-                # 60 секунд прошли, FAIL #2 подтвержден -> Переход в PROBLEM!
-                st.health_state = ServerHealthState.PROBLEM
-                st.consecutive_fails = 2
-                st.problem_started_at = now_m
-                st.next_check_at = None
-
-                alerts_to_send.append({
-                    "text": ALERT_SERVER_PROBLEM.format(
-                        server_name=safe(server.name),
-                        server_id=server.id,
-                    ),
-                    "target_alert_state": ServerHealthState.PROBLEM,
-                })
-
-            elif st.health_state == ServerHealthState.PROBLEM:
-                st.consecutive_fails += 1
-                st.next_check_at = None
-
-        # Повторная попытка отправки не доставленных алертов или напоминаний о сбое
-        if not alerts_to_send and st.health_state == ServerHealthState.PROBLEM:
-            if st.last_alert_sent_state != ServerHealthState.PROBLEM:
-                alerts_to_send.append({
-                    "text": ALERT_SERVER_PROBLEM.format(
-                        server_name=safe(server.name),
-                        server_id=server.id,
-                    ),
-                    "target_alert_state": ServerHealthState.PROBLEM,
-                })
-            else:
-                last_rem = st.last_core_reminder_at
-                if last_rem is None:
-                    st.last_core_reminder_at = now_m
-                elif (now_m - last_rem) >= OUTAGE_REMINDER_INTERVAL_SECONDS:
-                    outage_dur = (now_m - st.problem_started_at) if st.problem_started_at else (now_m - last_rem)
-                    alerts_to_send.append({
-                        "text": ALERT_SERVER_OUTAGE_REMINDER.format(
-                            server_name=safe(server.name),
-                            server_id=server.id,
-                            hours_text=_format_outage_duration(outage_dur),
-                        ),
-                        "is_reminder": True,
-                        "reminder_ts": now_m,
-                    })
-
-        # 5. ЕДИНСТВЕННОЕ АТОМАРНОЕ ОБНОВЛЕНИЕ БД НА КАЖДУЮ ПРОВЕРКУ (СНАЧАЛА CAS UPDATE)
-        update_kwargs = {
-            "health_state": st.health_state,
-            "consecutive_fails": st.consecutive_fails,
-            "consecutive_successes": st.consecutive_successes,
-            "last_alert_sent_state": st.last_alert_sent_state,
-        }
-
-        if is_xray_node and isinstance(xray_data, dict) and xray_data:
-            extra_update = _build_v2_extra_patch(server.extra_data, None, xray_data)
-            if extra_update:
-                update_kwargs["extra_data"] = extra_update
-
-        if is_healthy:
-            update_kwargs["last_successful_check"] = now_utc()
-            if is_xray_node and xray_data and (xray_data.get("role") or xray_data.get("capabilities")):
-                derived_caps = derive_v2_capabilities(None, xray_data)
-                if derived_caps and sorted(derived_caps) != sorted(server.capabilities or []):
-                    update_kwargs["capabilities"] = derived_caps
-
-            if st.health_state == ServerHealthState.ONLINE:
-                update_kwargs["problem_started_at"] = None
-                update_kwargs["next_check_at"] = None
-
-        if st.health_state == ServerHealthState.WAITING_CONFIRMATION and st.next_check_at:
-            rem = st.next_check_at - now_m
-            next_dt = datetime.fromtimestamp(time.time() + max(0.0, rem), tz=timezone.utc)
-            update_kwargs["next_check_at"] = next_dt
-
-        if st.health_state == ServerHealthState.PROBLEM and st.consecutive_fails == 2:
-            update_kwargs["problem_started_at"] = now_utc()
-            update_kwargs["next_check_at"] = None
-
-        async with session_scope() as session:
-            eu_bridge_cfg_changed = False
-            # Monotonic CAS update for Xray generation
-            if is_healthy and is_xray_node and xray_epoch:
-                prev_epoch = server.xray_instance_epoch
-                boot_id = xray_data.get("boot_id") if xray_data else None
-                starttime = xray_data.get("starttime") if xray_data else None
-                cas_ok, updated_srv = await update_server_xray_epoch_cas(
-                    session,
-                    server.id,
-                    expected_boot_id=server.xray_instance_boot_id,
-                    expected_starttime=server.xray_instance_starttime,
-                    new_epoch=xray_epoch,
-                    new_boot_id=boot_id,
-                    new_starttime=starttime,
-                )
-                if cas_ok and updated_srv:
-                    server.xray_instance_epoch = updated_srv.xray_instance_epoch
-                    server.xray_instance_boot_id = updated_srv.xray_instance_boot_id
-                    server.xray_instance_starttime = updated_srv.xray_instance_starttime
-
-                    # Синхронизация динамических метаданных и health-полей при изменениях на ноде
-                    if xray_data and isinstance(xray_data, dict):
-                        extra_patch = _build_v2_extra_patch(
-                            updated_srv.extra_data, None, xray_data
-                        )
-                        extra = apply_v2_extra_patch(updated_srv.extra_data, extra_patch)
-                        extra_changed = bool(extra_patch)
-                        cdn_domains = xray_data.get("cdn_domains")
-                        if isinstance(cdn_domains, dict) and not cdn_domains.get("cdn_turboflare") and "turboflare_domain" in extra:
-                            extra.pop("turboflare_domain", None)
-                            extra_changed = True
-                        if extra_changed:
-                            prev_eu_extra = updated_srv.extra_data
-                            updated_srv.extra_data = extra
-                            flag_modified(updated_srv, "extra_data")
-                            server.extra_data = extra
-                            await session.flush()
-                            if (
-                                any(k in extra_patch for k in _EU_BRIDGE_CONFIG_KEYS)
-                                and get_server_role(updated_srv) == "eu_hub"
-                                and _has_effective_eu_bridge_cfg_change(prev_eu_extra, extra)
-                            ):
-                                topology_dirty = True
-                                eu_bridge_cfg_changed = True
-                        update_kwargs.pop("extra_data", None)
-
-                    # Trigger VLESS re-provisioning only if epoch changed or is unsynced on a VLESS sync target server (ru_hub)
-                    if is_vless_sync_target_server(updated_srv):
-                        cur_synced = (dict(updated_srv.extra_data or {})).get("vless_synced_epoch")
-                        if prev_epoch != updated_srv.xray_instance_epoch or cur_synced != updated_srv.xray_instance_epoch:
-                            from services.vless_subscription_service import VlessSubscriptionService
-                            VlessSubscriptionService.sync_all_active_to_server_background(updated_srv.id)
-
-            applied = False
-            if not hosting_auto_disabled:
-                db_server, applied = await update_server_health_snapshot(
-                    session,
-                    server.id,
-                    expected_health_state=expected_health_state,
-                    expected_consecutive_fails=expected_consecutive_fails,
-                    expected_consecutive_successes=expected_consecutive_successes,
-                    new_health_state=st.health_state,
-                    **update_kwargs,
-                )
-                if applied and db_server is not None:
-                    server.health_state = db_server.health_state
-                    server.is_active = db_server.is_active
-                    raw_extra_patch = update_kwargs.get("extra_data")
-                    if (
-                        isinstance(raw_extra_patch, dict)
-                        and any(k in raw_extra_patch for k in _EU_BRIDGE_CONFIG_KEYS)
-                        and get_server_role(db_server) == "eu_hub"
-                    ):
-                        merged_fallback_extra = apply_v2_extra_patch(server.extra_data, raw_extra_patch)
-                        if _has_effective_eu_bridge_cfg_change(server.extra_data, merged_fallback_extra):
-                            topology_dirty = True
-                            eu_bridge_cfg_changed = True
-                if applied and expected_health_state != st.health_state:
-                    changed_role = get_server_role(db_server or server)
-                    topology_states = (ServerHealthState.PROBLEM, ServerHealthState.MANUAL_DISABLED)
-                    if changed_role == "ru_hub":
-                        # UFW allowed_ru_ips on eu_hubs tracks configured (is_active) ru_hubs,
-                        # so transient ru_hub transitions only need a topology sync when the
-                        # ru_hub returns to ONLINE (from PROBLEM or WAITING_CONFIRMATION to receive
-                        # any missed links updates) or transitions to/from MANUAL_DISABLED.
-                        if (
-                            expected_health_state == ServerHealthState.MANUAL_DISABLED
-                            or st.health_state == ServerHealthState.MANUAL_DISABLED
-                            or st.health_state == ServerHealthState.ONLINE
-                        ):
-                            topology_dirty = True
-                    elif (
-                        expected_health_state in topology_states
-                        or st.health_state in topology_states
-                        or (
-                            expected_health_state == ServerHealthState.WAITING_CONFIRMATION
-                            and st.health_state == ServerHealthState.ONLINE
-                        )
-                    ):
-                        topology_dirty = True
-                if db_server and not applied:
-                    st.sync_from_db_server(db_server)
-
-            if eu_bridge_cfg_changed:
-                eu_bridge_cfg_changed_ids.add(server.id)
-                await clear_eu_bridge_block_state_on_ru_hubs(session, server.id, servers_cache=servers)
-
-        # 6. ВНЕШНИЕ ПОБОЧНЫЕ ЭФФЕКТЫ (TELEGRAM ALERT) ВЫПОЛНЯЮТСЯ СТРОГО ПОСЛЕ УСПЕШНОГО CAS
-        if applied and alerts_to_send:
-            for alert_to_send in alerts_to_send:
-                target_state = alert_to_send.get("target_alert_state")
-                reminder_ts = alert_to_send.get("reminder_ts")
-                sent_ok = False
-                try:
-                    sent_ok = await _send_admin_alert_msg(
-                        bot,
-                        alert_to_send["text"],
-                        reply_markup=get_admin_node_keyboard(server.id),
-                    )
-                except Exception as e:
-                    logger.error("Failed to deliver node monitor alert: %s", e)
-                    sent_ok = False
-
-                if sent_ok:
-                    if reminder_ts is not None:
-                        st.last_core_reminder_at = reminder_ts
-                    if target_state:
-                        st.last_alert_sent_state = target_state
-
-                        async with session_scope() as session:
-                            fresh_server = await get_server_by_id(session, server.id)
-                            if fresh_server and fresh_server.health_state != ServerHealthState.MANUAL_DISABLED:
-                                await update_server(
-                                    session,
-                                    fresh_server,
-                                    last_alert_sent_state=st.last_alert_sent_state,
-                                )
-                else:
-                    logger.warning(
-                        "Failed to deliver core node monitor alert for server %d; state flag not advanced.",
-                        server.id,
-                    )
-
-        # Telemetry alerts: last_apply failures & TLS cert expiry (<= 7 days)
-        if is_healthy and is_xray_node and isinstance(server.extra_data, dict):
-            tel_extra = dict(server.extra_data or {})
-            tel_extra_patch: dict[str, Any] = {}
-            tel_alerts_to_send: list[tuple[str, str, Any]] = []
-
-            last_apply = tel_extra.get("last_apply")
-            apply_failed_active = False
-            if isinstance(last_apply, dict):
-                apply_status_raw = str(last_apply.get("status") or "").strip().lower()
-                apply_failed = (
-                    last_apply.get("ok") is False
-                    or apply_status_raw in ("failed", "error", "rollback")
-                    or bool(
-                        last_apply.get("rollback_error")
-                        or last_apply.get("error")
-                        or last_apply.get("rolled_back")
-                    )
-                )
-                if apply_failed:
-                    apply_failed_active = True
-                    err_text = str(
-                        last_apply.get("rollback_error")
-                        or last_apply.get("error")
-                        or last_apply.get("status")
-                        or "rollback"
-                    ).strip()[:300]
-                    applied_at_raw = str(
-                        last_apply.get("applied_at")
-                        or last_apply.get("timestamp")
-                        or last_apply.get("ts")
-                        or last_apply.get("at")
-                        or ""
-                    ).strip()
-                    apply_key = applied_at_raw or f"{apply_status_raw}:{err_text[:60]}"
-                    if not tel_extra.get("last_apply_retried"):
-                        invalidate_pushed_topology_hash(server.id)
-                        topology_dirty = True
-                        tel_extra_patch["last_apply_retried"] = True
-                    if str(tel_extra.get("last_apply_alert_ts") or "").strip() != apply_key:
-                        tel_alerts_to_send.append((
-                            "last_apply_alert_ts",
-                            ALERT_SERVER_LAST_APPLY_FAILED.format(
-                                server_name=safe(server.name),
-                                server_id=server.id,
-                                applied_at=safe(applied_at_raw or "неизвестно"),
-                                error_text=safe(err_text),
-                            ),
-                            apply_key,
-                        ))
-            if not apply_failed_active:
-                for _clr_key in ("last_apply_alert_ts", "last_apply_retried"):
-                    if _clr_key in tel_extra:
-                        tel_extra_patch[_clr_key] = None
-
-            ssl_cert = tel_extra.get("ssl_cert")
-            if isinstance(ssl_cert, dict):
-                raw_days = ssl_cert.get("days_left")
-                if isinstance(raw_days, (int, float)) and not isinstance(raw_days, bool):
-                    days_left = int(raw_days)
-                    now_wall = time.time()
-                    if days_left <= 7:
-                        last_ssl_sent = tel_extra.get("ssl_alert_last_sent_at")
-                        if not isinstance(last_ssl_sent, (int, float)) or (now_wall - float(last_ssl_sent)) >= 86400.0:
-                            exp_str = str(ssl_cert.get("expires_at") or "—").strip()
-                            tel_alerts_to_send.append((
-                                "ssl_alert_last_sent_at",
-                                ALERT_SERVER_SSL_CERT_EXPIRING.format(
-                                    server_name=safe(server.name),
-                                    server_id=server.id,
-                                    days_left=days_left,
-                                    expires_at=safe(exp_str),
-                                ),
-                                now_wall,
-                            ))
-                    elif days_left > 14 and "ssl_alert_last_sent_at" in tel_extra:
-                        tel_extra_patch["ssl_alert_last_sent_at"] = None
-
-            for meta_key, alert_text, meta_val in tel_alerts_to_send:
-                try:
-                    sent_ok = await _send_admin_alert_msg(
-                        bot,
-                        alert_text,
-                        reply_markup=get_admin_node_keyboard(server.id),
-                    )
-                    if sent_ok:
-                        tel_extra_patch[meta_key] = meta_val
-                except Exception as exc:
-                    logger.error(
-                        "Failed to deliver telemetry alert (%s) for server %d: %s",
-                        meta_key,
-                        server.id,
-                        exc,
-                    )
-
-            if tel_extra_patch:
-                try:
-                    async with session_scope() as session:
-                        fresh_tel = await get_server_by_id(session, server.id, for_update=True)
-                        if fresh_tel is not None:
-                            fresh_extra = dict(fresh_tel.extra_data or {})
-                            for k, v in tel_extra_patch.items():
-                                if v is None:
-                                    fresh_extra.pop(k, None)
-                                else:
-                                    fresh_extra[k] = v
-                            await update_server(session, fresh_tel, extra_data=fresh_extra)
-                            server.extra_data = fresh_extra
-                except Exception as exc:
-                    logger.warning("Failed to persist telemetry alert state for server %d: %s", server.id, exc)
+    ctx = _MonitorCycleContext(
+        bot=bot,
+        now_m=now_m,
+        servers=servers,
+        eu_hubs_by_id=eu_hubs_by_id,
+        eu_hubs_by_ip=eu_hubs_by_ip,
+        eu_hubs_by_domain=eu_hubs_by_domain,
+        all_enabled_eu_ids=all_enabled_eu_ids,
+        eu_bridge_cfg_changed_ids=set(),
+        shared_probe_sess=shared_probe_sess,
+        invalidate_pushed_topology_hash=invalidate_pushed_topology_hash,
+        topology_dirty=is_topology_retry_pending(),
+    )
 
     # Bounded parallel fan-out: evaluate non-ru_hub nodes (including eu_hubs) first so
     # ru_hub bridge health evaluation always sees settled eu_hub states in the same cycle.
     non_ru_servers = [s for s in servers if get_server_role(s) != "ru_hub"]
     ru_servers = [s for s in servers if get_server_role(s) == "ru_hub"]
+
     async def _run_group(group: list[Server]) -> None:
         for batch_start in range(0, len(group), CHECK_PARALLELISM):
             batch = group[batch_start:batch_start + CHECK_PARALLELISM]
-            batch_results = await asyncio.gather(*(_check_one(s) for s in batch), return_exceptions=True)
+            batch_results = await asyncio.gather(
+                *(_check_single_server(ctx, s) for s in batch),
+                return_exceptions=True,
+            )
             for res in batch_results:
                 if isinstance(res, Exception):
                     logger.error("Error in node_monitor batch check: %s", res)
 
     try:
         await _run_group(non_ru_servers)
-        if eu_bridge_cfg_changed_ids:
+        if ctx.eu_bridge_cfg_changed_ids:
             await _run_topology_sync_with_retry_tracking("monitor_cycle", only_changed=True)
-            topology_dirty = is_topology_retry_pending()
+            ctx.topology_dirty = is_topology_retry_pending()
         await _run_group(ru_servers)
     finally:
         await shared_probe_sess.close()
 
-    if topology_dirty or is_topology_retry_pending():
+    if ctx.topology_dirty or is_topology_retry_pending():
         await _run_topology_sync_with_retry_tracking("monitor_cycle", only_changed=True)
 
     try:

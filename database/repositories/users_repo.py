@@ -220,7 +220,7 @@ async def get_referral_bonus_totals_for_user(
 
 async def get_admin_referral_overview(session: AsyncSession, *, top_limit: int = 5) -> dict:
     """Return compact club-wide referral program summary and top referrers for Admin Overview."""
-    from services.referral_bonus import get_referral_tier
+    from config.tariffs import get_referral_tier
 
     ref_row = (
         await session.execute(
