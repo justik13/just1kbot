@@ -1022,6 +1022,7 @@ async def serve_unified_subscription_feed(
         stub_links: list[str] = []
         route_entries: list[tuple[str | None, str]] = []
         std_servers: list[Server] = []
+        wi_hubs: list[Server] = []
         ready_hubs: list[Server] = []
         exit_nodes: list[Server] = []
         device_client_uuid = current_dev_info.get("device_uuid") if current_dev_info else None
@@ -1119,7 +1120,7 @@ async def serve_unified_subscription_feed(
                             if frag not in seen_bi_fragments:
                                 seen_bi_fragments.add(frag)
                                 route_entries.append((route_key, lk))
-                else:
+                elif wi_hubs:
                     s_title, s_desc, _ = _resolve_stub_entry(stubs_map, "inline_wi_pending")
                     stub_links.append(_make_inline_stub(s_title, s_desc))
                 sync_state = wi_sub.node_sync_state if isinstance(wi_sub.node_sync_state, dict) else {}
@@ -1199,7 +1200,26 @@ async def serve_unified_subscription_feed(
             )
             custom_order = VlessSubscriptionService.parse_subscription_server_order(raw_combo_order)
 
-        no_servers_mode = not stub_links and not route_entries
+        wi_already_provisioned = bool(
+            wi_sub is not None
+            and (
+                (getattr(wi_sub, "actual_version", 0) or 0) > 0
+                or getattr(wi_sub, "provisioning_status", None) == WhiteInternetProvisioningStatus.ACTIVE
+                or bool(getattr(wi_sub, "node_sync_state", None))
+            )
+        )
+        wi_waiting_initial_setup = bool(
+            has_bi_feed
+            and not has_std_feed
+            and wi_hubs
+            and not ready_hubs
+            and not wi_already_provisioned
+        )
+        no_servers_mode = bool(
+            (has_std_feed or has_bi_feed)
+            and not route_entries
+            and not wi_waiting_initial_setup
+        )
         auto_cards_cfg: dict[str, dict[str, str]] = ui_settings.get("auto_cards") or {}  # type: ignore[assignment]
         auto_entries: list[tuple[str | None, dict[str, Any]]] = []
         if not no_servers_mode:

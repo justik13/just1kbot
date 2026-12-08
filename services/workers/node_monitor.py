@@ -1872,16 +1872,13 @@ async def check_node_resources_and_alerts(bot: Bot):
                     topology_states = (ServerHealthState.PROBLEM, ServerHealthState.MANUAL_DISABLED)
                     if changed_role == "ru_hub":
                         # UFW allowed_ru_ips on eu_hubs tracks configured (is_active) ru_hubs,
-                        # so transient ru_hub PROBLEM/ONLINE transitions only need a topology sync
-                        # when the ru_hub returns to ONLINE (to receive any missed links updates)
-                        # or is manually disabled.
+                        # so transient ru_hub transitions only need a topology sync when the
+                        # ru_hub returns to ONLINE (from PROBLEM or WAITING_CONFIRMATION to receive
+                        # any missed links updates) or transitions to/from MANUAL_DISABLED.
                         if (
                             expected_health_state == ServerHealthState.MANUAL_DISABLED
                             or st.health_state == ServerHealthState.MANUAL_DISABLED
-                            or (
-                                expected_health_state == ServerHealthState.PROBLEM
-                                and st.health_state == ServerHealthState.ONLINE
-                            )
+                            or st.health_state == ServerHealthState.ONLINE
                         ):
                             topology_dirty = True
                     elif (
