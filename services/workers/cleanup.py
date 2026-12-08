@@ -26,7 +26,7 @@ from utils.datetime_helpers import now_utc
 
 logger = logging.getLogger(__name__)
 
-CLEANUP_START_DELAY = 60.0
+CLEANUP_START_DELAY = 120.0
 CLEANUP_LOOP_INTERVAL = 3600.0
 VLESS_RECONCILE_INTERVAL = 120.0
 VLESS_INVENTORY_DRIFT_INTERVAL = 600.0

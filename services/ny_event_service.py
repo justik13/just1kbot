@@ -13,7 +13,7 @@ import secrets
 from typing import Any
 
 from cachetools import TTLCache
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.constants import (
@@ -1483,6 +1483,7 @@ async def maybe_send_ny_event_launch_notifications(
             targets.append((uid_int, int(tg_id), cohort))
 
     sent_count = 0
+    transient_fail_count = 0
     blocked_user_ids: list[int] = []
 
     async def _persist_launch_results() -> None:
@@ -1493,6 +1494,21 @@ async def maybe_send_ny_event_launch_notifications(
                     .where(User.id.in_(blocked_user_ids))
                     .values(is_bot_blocked=True)
                 )
+            if sent_count == 0 and transient_fail_count > 0:
+                # Total delivery failure caused by transient/network errors (e.g. VPS outage):
+                # clear the launch marker so the next notification cycle retries once Telegram is reachable.
+                await session.execute(
+                    delete(SystemSetting).where(
+                        SystemSetting.key.in_(
+                            [NY_EVENT_LAUNCH_NOTIFIED_KEY, NY_EVENT_LAUNCH_COUNT_KEY]
+                        )
+                    )
+                )
+                logger.warning(
+                    "NY2026 launch push had 0 delivered and %s transient failures; cleared launch marker for retry",
+                    transient_fail_count,
+                )
+                return
             await set_system_setting(
                 session,
                 key=NY_EVENT_LAUNCH_COUNT_KEY,
@@ -1522,10 +1538,13 @@ async def maybe_send_ny_event_launch_notifications(
                 )
                 if sent_id is not None:
                     sent_count += 1
+                else:
+                    transient_fail_count += 1
             except Exception as exc:
                 if is_terminal_telegram_error(exc):
                     blocked_user_ids.append(uid_int)
                 else:
+                    transient_fail_count += 1
                     logger.warning(
                         "Failed to send NY2026 launch push to %s: %s", tg_id, exc
                     )

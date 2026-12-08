@@ -27,7 +27,9 @@ import time
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
+import aiohttp
 from aiogram import Bot
+from aiogram.exceptions import TelegramNetworkError, TelegramServerError
 from cachetools import TTLCache
 from sqlalchemy import func, or_, select
 
@@ -52,7 +54,15 @@ from utils.telegram import EFFECT_CONFETTI, EFFECT_FIRE, is_terminal_telegram_er
 
 logger = logging.getLogger(__name__)
 
-NotifyResult = bool | Literal["forbidden"]
+NotifyResult = bool | Literal["forbidden", "network"]
+
+_TRANSIENT_NETWORK_ERRORS = (
+    TelegramNetworkError,
+    TelegramServerError,
+    aiohttp.ClientError,
+    asyncio.TimeoutError,
+    OSError,
+)
 
 CREDIT_NOTIFY_INTERVAL = 300.0
 CREDIT_NOTIFY_START_DELAY = 60.0
@@ -333,10 +343,13 @@ async def _send_late_push(
             message_effect_id=None if is_ap_error else EFFECT_CONFETTI,
             raise_forbidden=True,
         )
-        return sent_id is not None
+        return True if sent_id is not None else "network"
     except Exception as exc:
         if is_terminal_telegram_error(exc):
             return "forbidden"
+        if isinstance(exc, _TRANSIENT_NETWORK_ERRORS):
+            logger.warning("Credit-notify transient network error: %s", exc)
+            return "network"
         logger.warning("Credit-notify send failed: %s", exc)
         return False
 
@@ -385,10 +398,13 @@ async def _send_referrer_push(bot: Bot, referrer: dict) -> NotifyResult:
             raise_forbidden=True,
         )
 
-        return sent_id is not None
+        return True if sent_id is not None else "network"
     except Exception as exc:
         if is_terminal_telegram_error(exc):
             return "forbidden"
+        if isinstance(exc, _TRANSIENT_NETWORK_ERRORS):
+            logger.warning("Credit-notify referrer transient network error: %s", exc)
+            return "network"
         logger.warning("Credit-notify referrer send failed: %s", exc)
         return False
 
@@ -628,6 +644,11 @@ async def _finalize_delivery(
                     order.user_id,
                     order.id,
                 )
+            elif owner_ok == "network":
+                logger.debug(
+                    "Credit-notify deferred order %s due to transient network error (attempt budget preserved)",
+                    order.id,
+                )
             elif _note_failed_owner_attempt(order) is None:
                 logger.warning(
                     "Credit-notify gives up on order %s", order.id
@@ -652,6 +673,11 @@ async def _finalize_delivery(
                 logger.info(
                     "Credit-notify referrer %s blocked bot for order %s, debt preserved",
                     ref_user_id,
+                    order.id,
+                )
+            elif ref_ok == "network":
+                logger.debug(
+                    "Credit-notify deferred referrer push for order %s due to transient network error (attempt budget preserved)",
                     order.id,
                 )
             elif _note_failed_referrer_attempt(order) is None:

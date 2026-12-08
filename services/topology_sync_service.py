@@ -334,8 +334,17 @@ def build_v2_topology_links(
     effective_eu = _select_healthy_or_configured(configured_eu, "eu_hub")
     effective_exit = _select_healthy_or_configured(configured_exit, "exit_node")
 
-    effective_ru_for_ufw = _select_healthy_or_configured(configured_ru, "ru_hub")
-    eu_ips = [ip for ip in (_extract_ipv4(s) for s in effective_eu) if ip]
+    # UFW allowlists (allowed_ru_ips / allowed_hub_ips) and exit incoming_hubs must depend on
+    # configured (admin-active) nodes rather than transient health_state, so a bot-side network
+    # partition never locks a healthy ru_hub or eu_hub out of UFW.
+    configured_eu_ips = [ip for ip in (_extract_ipv4(s) for s in configured_eu) if ip]
+    valid_configured_eu: list[tuple[Server, str, str, str]] = []
+    for eu in configured_eu:
+        ip = _extract_ipv4(eu)
+        dom = _extract_domain(eu)
+        b_uid = _extract_bridge_uuid(eu)
+        if ip and dom and b_uid:
+            valid_configured_eu.append((eu, ip, dom, b_uid))
 
     valid_eu: list[tuple[Server, str, str, str]] = []
     for eu in effective_eu:
@@ -346,11 +355,17 @@ def build_v2_topology_links(
             valid_eu.append((eu, ip, dom, b_uid))
 
     valid_eu_ids = {eu.id for eu, _ip, _dom, _b_uid in valid_eu}
+    valid_configured_eu_ids = {eu.id for eu, _ip, _dom, _b_uid in valid_configured_eu}
 
-    def _effective_manual_blocked(rh_extra: dict[str, Any] | None) -> set[int]:
+    def _effective_manual_blocked(
+        rh_extra: dict[str, Any] | None,
+        *,
+        candidate_eu_ids: set[int] | None = None,
+    ) -> set[int]:
         raw_manual = extract_extra_int_id_set(rh_extra, "manual_blocked_eu_ids")
+        pool_ids = valid_eu_ids if candidate_eu_ids is None else candidate_eu_ids
         # Fail-safe: if every valid eu_hub is manually excluded, ignore manual mask rather than blackholing all traffic
-        return raw_manual if (valid_eu_ids - raw_manual) else set()
+        return raw_manual if (pool_ids - raw_manual) else set()
 
     valid_exit: list[tuple[Server, str, str, str, str]] = []
     for ex in effective_exit:
@@ -370,10 +385,10 @@ def build_v2_topology_links(
                 "code": f"eu{eu.id}",
                 "uuid": eu_uid,
             }
-            for eu, _eu_ip, _eu_dom, eu_uid in valid_eu
+            for eu, _eu_ip, _eu_dom, eu_uid in valid_configured_eu
         ]
         payloads[ex.id] = {
-            "allowed_hub_ips": list(dict.fromkeys(eu_ips)),
+            "allowed_hub_ips": list(dict.fromkeys(configured_eu_ips)),
             "incoming_hubs": incoming_hubs,
         }
 
@@ -399,12 +414,14 @@ def build_v2_topology_links(
                 "exit_code": loc_code,
             })
         eu_allowed_ru_ips: list[str] = []
-        for rh in effective_ru_for_ufw:
+        for rh in configured_ru:
             rh_ip = _extract_ipv4(rh)
             if not rh_ip:
                 continue
             rh_extra = rh.extra_data if isinstance(rh.extra_data, dict) else None
-            if eu.id not in _effective_manual_blocked(rh_extra):
+            if eu.id not in _effective_manual_blocked(
+                rh_extra, candidate_eu_ids=valid_configured_eu_ids
+            ):
                 eu_allowed_ru_ips.append(rh_ip)
         payloads[eu.id] = {
             "allowed_ru_ips": list(dict.fromkeys(eu_allowed_ru_ips)),
