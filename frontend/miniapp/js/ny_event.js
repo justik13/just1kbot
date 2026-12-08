@@ -989,6 +989,9 @@ export function closeNyEventModal() {
     _cancelModalAnimations();
     _modal.open = false;
     _snow.syncLoop?.();
+    if (!document.querySelector(".ny-banner-card [data-ny-countdown]")) {
+        _stopCountdownTimer();
+    }
     setOverlayBackButton(null);
     layer.classList.remove("is-open");
     if (_prefersReducedMotion()) {
