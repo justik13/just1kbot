@@ -36,6 +36,27 @@ const _ICONS = {
     crest: `<svg class="ny-crest-emblem" aria-hidden="true" viewBox="0 0 56 56" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="28" cy="28" r="24" stroke-opacity="0.28"/><path d="M28 8v40M10.7 18l34.6 20M45.3 18L10.7 38" stroke-opacity="0.65"/><polygon points="28 14 32.2 22.8 42 24.2 35 31 36.6 40.6 28 36 19.4 40.6 21 31 14 24.2 23.8 22.8" fill="currentColor" fill-opacity="0.16"/></svg>`,
 };
 
+export function getNewYearCountdown(nextYear, now = new Date()) {
+    const targetYear = Number(nextYear) || (now.getFullYear() + 1);
+    const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    const targetUtc = Date.UTC(targetYear, 0, 1);
+    const days = Math.round((targetUtc - todayUtc) / 86_400_000);
+    if (days <= 0) {
+        return {
+            days: 0,
+            arrived: true,
+            label: `С ${targetYear} годом!`,
+            heading: `С наступившим ${targetYear} годом`,
+        };
+    }
+    return {
+        days,
+        arrived: false,
+        label: `До ${targetYear}: ${days} ${pluralRu(days, ["день", "дня", "дней"])}`,
+        heading: `С наступающим ${targetYear} годом`,
+    };
+}
+
 export function pluralRu(n, forms) {
     const abs = Math.abs(Math.round(Number(n) || 0));
     const mod10 = abs % 10;
@@ -453,8 +474,11 @@ function _endLabel(nyEvent) {
 export function renderNyEventBannerHtml(nyEvent) {
     if (!nyEvent || !nyEvent.enabled) return "";
     const year = Number(nyEvent.event_year || 2026);
+    const nextYear = Number(nyEvent.next_year || year + 1);
     const minPaid = Number(nyEvent.min_paid_rub || 67);
     const endLabel = _endLabel(nyEvent);
+    const cd = getNewYearCountdown(nextYear);
+    const cdBadgeCls = cd.arrived ? "ny-banner-badge is-reward" : "ny-banner-badge";
 
     if (!nyEvent.qualified) {
         const prices = (nyEvent.prize_table || []).map((x) => Number(x.rub || 0)).filter((n) => n > 0);
@@ -466,7 +490,8 @@ export function renderNyEventBannerHtml(nyEvent) {
                     <span class="ny-banner-title">Новогодний подарок к заказу</span>
                     <span class="meta-text">Оформите доступ от ${minPaid}&nbsp;₽, откроется коробка с бонусом от ${minPrize} до ${maxPrize}&nbsp;₽</span>
                     <div class="ny-banner-meta-row">
-                        <span class="ny-banner-badge">${endLabel}</span>
+                        <span class="${cdBadgeCls}">${cd.label}</span>
+                        <span class="ny-end-note">${endLabel}</span>
                     </div>
                 </div>
                 <div class="ny-banner-thumb" aria-hidden="true">
@@ -479,12 +504,19 @@ export function renderNyEventBannerHtml(nyEvent) {
     const openedPrize = nyEvent.box_opened && nyEvent.box_prize ? nyEvent.box_prize : null;
     const hasRecap = Boolean(nyEvent.has_year_recap);
     const passDays = Number(nyEvent.friend_pass_days || 7);
-    const badgeText = openedPrize ? `+${openedPrize.rub} ₽ на балансе` : endLabel;
-    const badgeCls = openedPrize ? "ny-banner-badge is-reward" : "ny-banner-badge";
     const title = hasRecap ? `Ваш ${year} год в Just1k` : "Новогодний подарок";
     const desc = hasRecap
         ? (openedPrize ? "Итоги года и пропуск для друга" : "Итоги года, бонус на баланс и пропуск другу")
         : (openedPrize ? "Бонус на балансе и пропуск для друга" : `Бонус на баланс и пропуск другу на ${passDays} дней`);
+    const metaBadgesHtml = openedPrize
+        ? `
+            <span class="ny-banner-badge is-reward">+${openedPrize.rub}&nbsp;₽ на балансе</span>
+            <span class="${cdBadgeCls}">${cd.label}</span>
+        `
+        : `
+            <span class="${cdBadgeCls}">${cd.label}</span>
+            <span class="ny-end-note">${endLabel}</span>
+        `;
 
     return `
         <button type="button" id="nyBannerTriggerBtn" class="ny-banner-card">
@@ -492,7 +524,7 @@ export function renderNyEventBannerHtml(nyEvent) {
                 <span class="ny-banner-title">${title}</span>
                 <span class="meta-text">${desc}</span>
                 <div class="ny-banner-meta-row">
-                    <span class="${badgeCls}">${badgeText}</span>
+                    ${metaBadgesHtml}
                 </div>
             </div>
             <div class="ny-banner-thumb" aria-hidden="true">
@@ -1009,9 +1041,14 @@ function _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices) {
         </div>
     `;
 
+    const cd = getNewYearCountdown(nextYear);
+    const cdChipCls = cd.arrived ? "chip-ok" : "ny-chip-ruby";
     return `
         <div class="ny-story-hero-block">
-            <h2 class="ny-story-hero-num ny-story-hero-title">С наступающим ${nextYear} годом</h2>
+            <h2 class="ny-story-hero-num ny-story-hero-title">${cd.heading}</h2>
+            <div class="ny-countdown-row">
+                <span class="chip ${cdChipCls}">${cd.label}</span>
+            </div>
         </div>
         ${boxHtml}
         ${friendHtml}
@@ -1031,11 +1068,16 @@ function _renderNyModal(animateOpen = false) {
     if (!ev.qualified) {
         const minPaid = Number(ev.min_paid_rub || 67);
         const passDays = Number(ev.friend_pass_days || 7);
+        const unpaidCd = getNewYearCountdown(Number(ev.next_year || Number(ev.event_year || 2026) + 1));
+        const unpaidChipCls = unpaidCd.arrived ? "chip-ok" : "ny-chip-ruby";
         layer.innerHTML = `
             <div class="ny-dialog-backdrop" id="nyDialogBackdrop">
                 <div class="ny-story-sheet" role="dialog" aria-modal="true" aria-label="Новогодний подарок к заказу">
                     <div class="ny-sheet-top">
-                        <span class="chip ny-chip-ruby">${endLabel}</span>
+                        <div class="ny-countdown-row">
+                            <span class="chip ${unpaidChipCls}">${unpaidCd.label}</span>
+                            <span class="ny-end-note">${endLabel}</span>
+                        </div>
                         <button type="button" id="nyModalCloseBtn" class="ny-modal-close-x" aria-label="Закрыть">×</button>
                     </div>
                     <div class="ny-slide-stage">

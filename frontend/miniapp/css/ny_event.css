@@ -296,8 +296,21 @@ body.ny-theme .progress-fill.wi {
 .ny-banner-meta-row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px 8px;
     margin-top: 2px;
+}
+
+.ny-countdown-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ny-end-note {
+    font-size: 11px;
+    color: var(--text-muted);
 }
 
 .ny-banner-badge {
