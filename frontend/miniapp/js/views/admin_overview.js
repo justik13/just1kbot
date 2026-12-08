@@ -190,7 +190,7 @@ async function _openNyEventDetailsModal(state) {
                         `;
                     }).join("")}
                 </div>
-            ` : `<div class="meta-text" style="padding:12px 0; text-align:center;">Новых регистраций с 10 декабря пока нет</div>`;
+            ` : `<div class="meta-text" style="padding:12px 0; text-align:center;">Новых регистраций с 9 декабря пока нет</div>`;
         }
 
         listEl.querySelectorAll("[data-ny-open-user]").forEach((btn) => {
@@ -465,7 +465,7 @@ function _renderOverviewContent(root, state, data) {
     const nyThemeStatusLabel = nyEv
         ? escapeHtml(nyEv.theme_status_label || (nyEv.theme_enabled ? "Активна" : "Выключена"))
         : "";
-    const nyScheduleLabel = nyEv ? escapeHtml(nyEv.schedule_label || "10 дек — 1 янв (МСК)") : "";
+    const nyScheduleLabel = nyEv ? escapeHtml(nyEv.schedule_label || "9 дек — 1 янв (МСК)") : "";
     const nyLaunchStatus = nyEv
         ? escapeHtml(
             nyEv.launch_status_label
@@ -495,7 +495,7 @@ function _renderOverviewContent(root, state, data) {
                         <span class="switch-track"></span>
                     </span>
                 </label>
-                <div class="meta-text">${nyLaunchLine} · Зимняя тема включается с 10 дек и остаётся до ручного выключения</div>
+                <div class="meta-text">${nyLaunchLine} · Зимняя тема включается с 9 дек и остаётся до ручного выключения</div>
                 <div class="overview-grid">
                     <div class="pulse-card">
                         <span class="pulse-label">Открыли ивент</span>
@@ -775,7 +775,7 @@ function _renderOverviewContent(root, state, data) {
                 if (res && res.ny_event && state.overviewData) {
                     state.overviewData.ny_event = res.ny_event;
                 }
-                showToast(nextVal ? "Зимнее оформление включено (с 10 дек, до ручного выключения)" : "Зимнее оформление выключено");
+                showToast(nextVal ? "Зимнее оформление включено (с 9 дек, до ручного выключения)" : "Зимнее оформление выключено");
                 if (root.isConnected && state.overviewData) {
                     _renderOverviewContent(root, state, state.overviewData);
                 }

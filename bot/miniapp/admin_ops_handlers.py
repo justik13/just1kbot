@@ -301,7 +301,7 @@ async def api_admin_payments_maintenance_post_handler(request: web.Request) -> w
 
 
 async def api_admin_ny_event_post_handler(request: web.Request) -> web.Response:
-    """Enable or disable the scheduled NY2026 event (Dec 10 — Jan 1 MSK) and/or winter theme."""
+    """Enable or disable the scheduled NY2026 event (Dec 9 — Jan 1 MSK) and/or winter theme."""
     ctx, err_resp = await require_admin_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
