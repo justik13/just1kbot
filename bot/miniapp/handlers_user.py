@@ -14,7 +14,6 @@ from aiohttp import web
 from cachetools import TTLCache
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.miniapp.auth import require_authenticated_user
 from bot.miniapp.schemas import (
@@ -823,11 +822,11 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
             "purchase_order_id": None,
         })
 
-    is_refunded = bool(getattr(status_res, "is_refunded", False))
-    is_partial_refund = bool(getattr(status_res, "is_partial_refund", False))
-    refunded_amt = getattr(status_res, "refunded_amount_rub", None)
+    any_refund = bool(
+        getattr(status_res, "is_refunded", False)
+        or getattr(status_res, "is_partial_refund", False)
+    )
     mismatch_reason = getattr(status_res, "mismatch_reason", None)
-    any_refund = is_refunded or is_partial_refund
     if not (
         status_res.is_paid
         or status_res.is_canceled
@@ -849,7 +848,7 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
     refund_alert_info = None
     notify_order_info: tuple[uuid.UUID, int] | None = None
     try:
-        from bot.handlers.webhook import _build_refund_alert_info_from_order
+        from services.order_notifications import build_refund_alert_info_from_order
 
         async with session_scope() as session:
             await order_service.acquire_user_account_lock(session, user_id)
@@ -865,57 +864,21 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
                 return web.json_response({"ok": False, "error": "Заказ не найден"}, status=404)
             target_order = locked
             if locked.status == "pending":
-                if any_refund:
-                    updated_ord, should_alert = await order_service.OrderService.record_gateway_refund(
-                        session,
-                        locked,
-                        refunded_amount_rub=refunded_amt or locked.amount_rub,
-                        is_partial=is_partial_refund,
-                        cumulative_absolute=True,
-                        source="miniapp_order_check",
+                apply_res = await order_service.OrderService.apply_gateway_status(
+                    session,
+                    locked,
+                    status_res,
+                    external_id=external_id,
+                    source="miniapp_order_check",
+                )
+                target_order = apply_res.order
+                if apply_res.refund_alert_needed:
+                    refund_alert_info = build_refund_alert_info_from_order(
+                        target_order, fallback_payment_id=external_id
                     )
-                    target_order = updated_ord
-                    if should_alert:
-                        refund_alert_info = _build_refund_alert_info_from_order(
-                            updated_ord, fallback_payment_id=external_id
-                        )
-                elif status_res.is_paid:
-                    paid = await order_service.OrderService.mark_order_paid(
-                        session,
-                        locked.id,
-                        external_id=external_id,
-                        paid_amount_rub=status_res.amount_rub,
-                    )
-                    target_order = paid or locked
-                    if target_order.status == "paid" and getattr(target_order, "_newly_paid", False):
-                        from services.order_notifications import mark_notify_pending
-
-                        mark_notify_pending(target_order)
-                        notify_order_info = (target_order.id, target_order.user_id)
-                        await session.flush()
-                    admin_alert_info = order_service.extract_manual_review_alert(target_order)
-                    if admin_alert_info is not None:
-                        await session.flush()
-                elif mismatch_reason:
-                    reason_text = str(mismatch_reason)
-                    order_meta = dict(locked.metadata_ or {})
-                    order_meta["requires_manual_review"] = True
-                    order_meta["payment_mismatch_reason"] = reason_text
-                    if not order_meta.get("mismatch_alert_sent"):
-                        order_meta["mismatch_alert_sent"] = True
-                        admin_alert_info = {
-                            "order_id": locked.id,
-                            "amount_rub": locked.amount_rub,
-                            "mismatch": reason_text,
-                        }
-                    locked.metadata_ = order_meta
-                    await session.flush()
-                else:
-                    order_service.OrderService.mark_order_canceled(
-                        locked,
-                        reason="gateway_canceled",
-                        gateway_reason=status_res.cancellation_reason,
-                    )
+                if apply_res.newly_paid:
+                    notify_order_info = (target_order.id, target_order.user_id)
+                admin_alert_info = apply_res.manual_review_alert
             response_payload = _serialize_order_check_response(target_order)
     except Exception as exc:
         logger.warning("Mini App order %s check fulfillment error: %s", order_uuid, exc)
@@ -925,7 +888,7 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
     if notify_order_info and bot:
         n_order_id, n_user_id = notify_order_info
         try:
-            from services.order_notifications import LATE_NOTIFY_PENDING_KEY, mark_notified
+            from services.order_notifications import is_notify_pending, mark_notified
             from services.workers.credit_notifications import notify_order_credited
 
             async with session_scope() as notify_session:
@@ -933,12 +896,7 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
                     select(Order).where(Order.id == n_order_id).with_for_update()
                 )
                 db_user = await notify_session.get(User, n_user_id)
-                is_pending = bool(
-                    db_order is not None
-                    and isinstance(db_order.metadata_, dict)
-                    and db_order.metadata_.get(LATE_NOTIFY_PENDING_KEY)
-                )
-                if db_order and db_user and is_pending:
+                if db_order and db_user and is_notify_pending(db_order):
                     delivered = await notify_order_credited(
                         bot, notify_session, db_order, db_user
                     )
@@ -952,7 +910,7 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
                 exc,
             )
     if refund_alert_info and bot:
-        from bot.handlers.webhook import send_rich_refund_admin_alert
+        from services.workers.credit_notifications import send_rich_refund_admin_alert
 
         await send_rich_refund_admin_alert(
             bot,
@@ -1009,46 +967,6 @@ async def api_user_auto_renew_handler(request: web.Request) -> web.Response:
         return web.json_response({"ok": True, "scope": "standard", "enabled": payload.enabled})
 
 
-async def _revoke_wi_deleted_devices(
-    session: AsyncSession,
-    wi_sub,
-    deleted_uuids: list[str],
-    *,
-    sync_remaining: bool,
-) -> None:
-    """Persist pending WI revocations and update node state only for live subscriptions."""
-    wi_sub = await white_internet_repo.get_subscription_with_lock(session, wi_sub.id) or wi_sub
-    await white_internet_repo.add_pending_revocation_uuids(session, wi_sub.id, deleted_uuids)
-    if sync_remaining:
-        await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
-
-    now = now_utc()
-    is_live = wi_sub.status in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.PENDING) and (
-        wi_sub.expires_at is None or wi_sub.expires_at > now
-    )
-    if is_live:
-        wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
-        wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
-    await session.flush()
-
-    wi_ver = wi_sub.desired_version
-    for u in deleted_uuids:
-        VlessSubscriptionService.deprovision_background(
-            u,
-            version=wi_ver,
-            sub_id=None,
-            session=session,
-            services=("white_internet",),
-        )
-    if sync_remaining and is_live:
-        await WhiteInternetService.queue_inline_sync(
-            session,
-            wi_sub,
-            reason="device_delete",
-            force=True,
-        )
-
-
 async def api_user_device_delete_handler(request: web.Request) -> web.Response:
     """Remove a bound HWID device and rotate internal client UUIDs without changing public token."""
     ctx, err_resp = require_authenticated_user(request)
@@ -1100,11 +1018,14 @@ async def api_user_device_delete_handler(request: web.Request) -> web.Response:
             VlessSubscriptionService.ensure_synced_background(user.id, session=session)
 
             if wi_sub is not None:
-                await _revoke_wi_deleted_devices(
+                await WhiteInternetService.revoke_device_uuids(
                     session,
                     wi_sub,
                     [deleted_uuid],
+                    context="user_device_delete",
+                    reason="device_delete",
                     sync_remaining=True,
+                    clear_active_revocations=True,
                 )
         else:
             if vless_sub is not None:
@@ -1166,10 +1087,12 @@ async def api_user_devices_reset_handler(request: web.Request) -> web.Response:
 
             wi_sub = await white_internet_repo.get_subscription_by_user_id(session, user.id)
             if wi_sub is not None:
-                await _revoke_wi_deleted_devices(
+                await WhiteInternetService.revoke_device_uuids(
                     session,
                     wi_sub,
                     deleted_uuids,
+                    context="user_devices_reset",
+                    reason="devices_reset",
                     sync_remaining=False,
                 )
 
@@ -1323,6 +1246,24 @@ async def api_user_ny_event_open_box_handler(request: web.Request) -> web.Respon
         return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
     return web.json_response({"ok": True, **result})
+
+
+async def api_me_handler(request: web.Request) -> web.Response:
+    """Return authenticated Telegram Mini App user role."""
+    ctx, err_resp = require_authenticated_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    display_name = " ".join(part for part in (ctx.first_name, ctx.last_name) if part).strip()
+    return web.json_response({
+        "ok": True,
+        "user": {
+            "telegram_id": ctx.telegram_id,
+            "name": display_name or (f"@{ctx.username}" if ctx.username else str(ctx.telegram_id)),
+            "username": ctx.username,
+            "is_admin": ctx.is_admin,
+        },
+    })
 
 
 async def api_user_ny_event_friend_pass_handler(request: web.Request) -> web.Response:

@@ -67,7 +67,7 @@ def get_referral_onboarding_keyboard() -> InlineKeyboardMarkup:
 
 
 def get_broadcast_action_keyboard(
-    text: str = texts.BTN_OPEN_APP,
+    text: str = texts.BTN_OPEN_CABINET,
     tab: str = "connect",
 ) -> InlineKeyboardMarkup:
     return get_action_notification_keyboard(text, tab=tab)

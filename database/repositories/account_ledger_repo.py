@@ -532,3 +532,13 @@ async def get_account_history(
     if offset > 0:
         stmt = stmt.offset(offset)
     return list((await session.scalars(stmt)).all())
+
+
+async def acquire_user_account_lock(session: AsyncSession, user_id: int) -> None:
+    """Acquire canonical per-user transaction advisory lock (-user_id) on PostgreSQL."""
+    bind = session.get_bind() if hasattr(session, "get_bind") else None
+    if bind and getattr(bind, "dialect", None) and bind.dialect.name == "postgresql":
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"),
+            {"key": -abs(int(user_id))},
+        )

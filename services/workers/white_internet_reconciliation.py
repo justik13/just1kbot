@@ -24,7 +24,11 @@ from config.enums import (
 from database.connection import session_scope
 from database.models import Server, User, WhiteInternetSubscription
 from database.repositories import user_devices_repo, white_internet_repo
-from services.xray_node_client import SyncResult, XrayNodeClient, is_node_wide_batch_failure
+from services.xray_node_client import (
+    SyncResult,
+    XrayNodeClient,
+    deprovision_stale_uuids_on_server,
+)
 from utils.datetime_helpers import now_utc
 from utils.telegram import safe_send_message
 
@@ -919,108 +923,19 @@ class WhiteInternetReconciliationWorker:
         sf,
     ) -> int:
         """Disable stale active WI UUIDs with safe monotonic versioning and epoch/node failure guards."""
-        version_by_uuid: dict[str, int] = {
-            u: (inv_versions_by_uuid[u] + 1) if inv_versions_by_uuid.get(u, 0) > 0 else 2
-            for u in stale_uuids
-        }
-
-        batch_payload = [
-            {
-                "uuid": u,
-                "is_active": False,
-                "desired_state": "disabled",
-                "version": version_by_uuid[u],
-                "expected_node_epoch": target_epoch,
-                "service": "white_internet",
-            }
-            for u in stale_uuids
-        ]
-        batch_supported, batch_succeeded, batch_failed = await self.client.batch_sync_clients(
-            api_url, api_key, batch_payload
+        return await deprovision_stale_uuids_on_server(
+            self.client,
+            server_id,
+            api_url,
+            api_key,
+            stale_uuids,
+            inv_versions_by_uuid,
+            service="white_internet",
+            node_epoch=target_epoch,
+            semaphore=self._semaphore,
+            lookup_inventory_on_missing_version=True,
+            on_fenced=lambda: self._refresh_server_epoch(server_id, api_url, api_key, sf),
         )
-        healed = 0
-        fallback_stale: list[str]
-        if batch_supported:
-            healed += len(batch_succeeded)
-            if batch_failed:
-                if not batch_succeeded and is_node_wide_batch_failure(batch_failed):
-                    logger.warning(
-                        "Aborting WI stale cleanup on server %d due to node-wide batch failure: %s",
-                        server_id,
-                        next(iter(batch_failed.values())),
-                    )
-                    return healed
-                if any(
-                    ("fenced" in err.lower() or "epoch" in err.lower())
-                    and not err.startswith("Node epoch is unavailable")
-                    for err in batch_failed.values()
-                ):
-                    await self._refresh_server_epoch(server_id, api_url, api_key, sf)
-                    return healed
-            fallback_stale = [u for u in stale_uuids if u in batch_failed]
-        else:
-            fallback_stale = list(stale_uuids)
-
-        for stale_uuid in fallback_stale:
-            try:
-                send_ver = version_by_uuid.get(stale_uuid, 2)
-
-                async with self._semaphore:
-                    resp = await self.client.sync_client(
-                        api_url,
-                        api_key,
-                        stale_uuid,
-                        is_active=False,
-                        version=send_ver,
-                        expected_node_epoch=target_epoch,
-                        service="white_internet",
-                    )
-                    res = resp.result if hasattr(resp, "result") else resp[0]
-                    if res == SyncResult.FENCED:
-                        await self._refresh_server_epoch(server_id, api_url, api_key, sf)
-                        break
-                    if res == SyncResult.ALREADY_NEWER:
-                        raw_data = getattr(resp, "raw_data", None) or {}
-                        raw_state = raw_data.get("state")
-                        if raw_state == "disabled" and raw_data.get("all_inbounds_verified") is True:
-                            res = SyncResult.APPLIED
-                        else:
-                            raw_v = raw_data.get("version")
-                            if not isinstance(raw_v, int):
-                                st_inv_ok, st_inv_data, _ = await self.client.get_inventory(
-                                    api_url, api_key, client_ids=[stale_uuid], service="white_internet"
-                                )
-                                st_inv = self._get_inventory_entry(st_inv_ok, st_inv_data, stale_uuid)
-                                if st_inv_ok and (st_inv is None or st_inv.get("observed_state") == "disabled"):
-                                    res = SyncResult.APPLIED
-                                else:
-                                    raw_v = (st_inv or {}).get("version")
-                            if res != SyncResult.APPLIED:
-                                retry_ver = max(send_ver, int(raw_v) if isinstance(raw_v, int) else send_ver) + 1
-                                retry_resp = await self.client.sync_client(
-                                    api_url,
-                                    api_key,
-                                    stale_uuid,
-                                    is_active=False,
-                                    version=retry_ver,
-                                    expected_node_epoch=target_epoch,
-                                    service="white_internet",
-                                )
-                                res = retry_resp.result if hasattr(retry_resp, "result") else retry_resp[0]
-                                if res == SyncResult.FENCED:
-                                    await self._refresh_server_epoch(server_id, api_url, api_key, sf)
-                                    break
-                    if res == SyncResult.APPLIED:
-                        healed += 1
-            except Exception as exc:
-                logger.warning(
-                    "Failed disabling stale WI UUID %s on server %d: %s",
-                    stale_uuid[:8],
-                    server_id,
-                    exc,
-                )
-
-        return healed
 
     async def _reconcile_inventory_drift(
         self,

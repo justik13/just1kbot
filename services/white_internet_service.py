@@ -33,7 +33,7 @@ from config.enums import (
     WhiteInternetProvisioningStatus,
     WhiteInternetStatus,
 )
-from config.tariffs import calculate_wi_add_slot_quote
+from config.tariffs import calculate_wi_add_slot_quote, calculate_wi_tier_price
 from database.models import Server, WhiteInternetSubscription
 from database.repositories import servers_repo, white_internet_repo
 from database.repositories.account_ledger_repo import lock_checkout_user
@@ -116,6 +116,235 @@ class WhiteInternetService:
     @staticmethod
     async def get_hub_nodes(session: AsyncSession) -> list[Server]:
         return await servers_repo.get_wi_capable_ru_hubs(session)
+
+    @staticmethod
+    async def dispatch_revoke_uuids(
+        session: AsyncSession,
+        wi_sub: WhiteInternetSubscription,
+        uuids: list[str] | tuple[str, ...],
+        *,
+        context: str,
+    ) -> None:
+        """Queue post-commit deprovisioning of specific UUIDs on all WI revocation ru_hubs."""
+        clean_uuids = list(dict.fromkeys(str(u) for u in uuids if u))
+        if not clean_uuids:
+            return
+        wi_hubs = await servers_repo.get_wi_revocation_ru_hubs(session)
+        version = wi_sub.desired_version
+        for hub in wi_hubs:
+            for rev_u in clean_uuids:
+                _dispatch_deprovision(
+                    hub,
+                    rev_u,
+                    version,
+                    session=session,
+                    context=context,
+                )
+
+    @classmethod
+    async def revoke_device_uuids(
+        cls,
+        session: AsyncSession,
+        wi_sub: WhiteInternetSubscription,
+        uuids: list[str] | tuple[str, ...],
+        *,
+        context: str,
+        reason: str,
+        sync_remaining: bool = True,
+        clear_active_revocations: bool = False,
+        bump_version: bool = True,
+    ) -> None:
+        """Persist pending WI UUID revocations and queue ru_hub revocation + optional inline sync."""
+        clean_uuids = list(dict.fromkeys(str(u) for u in uuids if u))
+        if not clean_uuids:
+            return
+        wi_sub = await white_internet_repo.get_subscription_with_lock(session, wi_sub.id) or wi_sub
+        await white_internet_repo.add_pending_revocation_uuids(session, wi_sub.id, clean_uuids)
+        if clear_active_revocations:
+            await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
+
+        now = now_utc()
+        is_live = wi_sub.status in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.PENDING) and (
+            wi_sub.expires_at is None or wi_sub.expires_at > now
+        )
+        if bump_version and is_live:
+            wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
+        if is_live:
+            wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
+        await session.flush()
+
+        await cls.dispatch_revoke_uuids(session, wi_sub, clean_uuids, context=context)
+
+        if sync_remaining and is_live:
+            await cls.queue_inline_sync(
+                session,
+                wi_sub,
+                reason=reason,
+                force=True,
+            )
+
+    @staticmethod
+    async def _check_topup_quota_cap(
+        session: AsyncSession,
+        sub: WhiteInternetSubscription,
+        pack_gb: int,
+    ) -> tuple[bool, str | None]:
+        pack_bytes = pack_gb * (1024**3)
+        effective_devices = _effective_device_limit(sub)
+        max_quota_allowed = effective_devices * WHITE_INTERNET_MAX_QUOTA_BYTES
+        current_available = await white_internet_repo.get_available_quota_bytes(session, sub.id)
+        if current_available + pack_bytes > max_quota_allowed:
+            return (
+                False,
+                texts.WL_CAP_EXCEEDED.format(
+                    gb=pack_gb,
+                    limit=max_quota_allowed // (1024**3),
+                    available=current_available // (1024**3),
+                ),
+            )
+        return True, None
+
+    @classmethod
+    async def prepare_checkout_quote(
+        cls,
+        session: AsyncSession,
+        user_id: int,
+        *,
+        device_limit: int | None = None,
+        gb: int | None = None,
+        operation: str | None = None,
+        allow_early_downgrade: bool = False,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Validate WI checkout preconditions and return base quote before gateway/ledger."""
+        ref_now = now or now_utc()
+        wi_sub = await white_internet_repo.get_subscription_by_user_id(session, user_id)
+        op = operation or ("renew" if wi_sub else "purchase")
+        if wi_sub is not None:
+            if (
+                wi_sub.status == WhiteInternetStatus.DISABLED
+                and op in ("add_device_slot", "topup", "topup_gb")
+            ):
+                raise ValueError(texts.WL_SUB_DISABLED)
+            if (
+                getattr(wi_sub, "provisioning_status", None)
+                == WhiteInternetProvisioningStatus.PENDING_DELETE
+                and not (op == "renew" and wi_sub.status == WhiteInternetStatus.EXPIRED)
+            ):
+                raise ValueError(texts.WL_DEACTIVATION_PENDING)
+
+        final_devices = device_limit
+        traffic_bytes = 0
+
+        if op == "add_device_slot":
+            if wi_sub is None:
+                raise ValueError(texts.WL_NO_SUB)
+            if wi_sub.status == WhiteInternetStatus.PENDING:
+                raise ValueError(texts.WL_SUB_NOT_READY)
+            if wi_sub.status == WhiteInternetStatus.EXPIRED or (
+                wi_sub.expires_at and wi_sub.expires_at <= ref_now
+            ):
+                raise ValueError(texts.WL_SUB_EXPIRED)
+            cur_wi_limit = max(1, int(getattr(wi_sub, "device_limit", 1) or 1))
+            if cur_wi_limit >= WHITE_INTERNET_MAX_DEVICE_LIMIT:
+                raise ValueError(texts.WL_DEVICE_LIMIT_MAX_REACHED)
+            base_cost, gb_added = calculate_wi_add_slot_quote(wi_sub.expires_at, now=ref_now)
+            return {
+                "op": op,
+                "base_cost": base_cost,
+                "final_devices": min(WHITE_INTERNET_MAX_DEVICE_LIMIT, cur_wi_limit + 1),
+                "final_duration": 0,
+                "traffic_bytes": gb_added * (1024**3),
+                "description": "Доп. устройство высокой устойчивости",
+                "welcome_eligible": False,
+            }
+
+        if op in ("topup", "topup_gb"):
+            op = "topup"
+            if gb is None or int(gb) not in WHITE_INTERNET_TOPUP_PACKS:
+                raise ValueError(f"Unsupported traffic pack: {gb}")
+            if wi_sub is None:
+                raise ValueError(texts.WL_NO_SUB)
+            if wi_sub.status == WhiteInternetStatus.PENDING:
+                raise ValueError(texts.WL_SUB_NOT_READY)
+            if wi_sub.status == WhiteInternetStatus.EXPIRED or (
+                wi_sub.expires_at and wi_sub.expires_at <= ref_now
+            ):
+                raise ValueError(texts.WL_SUB_EXPIRED)
+            pack_gb = int(gb)
+            cap_ok, cap_err = await cls._check_topup_quota_cap(session, wi_sub, pack_gb)
+            if not cap_ok:
+                raise ValueError(cap_err or texts.WL_CAP_EXCEEDED)
+            return {
+                "op": op,
+                "base_cost": WHITE_INTERNET_TOPUP_PACKS[pack_gb],
+                "final_devices": final_devices,
+                "final_duration": 0,
+                "traffic_bytes": pack_gb * (1024**3),
+                "description": f"Доп. пакет трафика {pack_gb} ГБ",
+                "welcome_eligible": False,
+            }
+
+        if wi_sub is not None and wi_sub.status == WhiteInternetStatus.DISABLED:
+            op = "purchase"
+        elif wi_sub is not None and op == "purchase":
+            if (
+                wi_sub.status in (WhiteInternetStatus.PENDING, WhiteInternetStatus.ACTIVE)
+                and wi_sub.expires_at
+                and wi_sub.expires_at > ref_now
+            ):
+                raise ValueError(texts.WL_ALREADY_ACTIVE)
+            op = "renew"
+
+        if op == "renew":
+            if wi_sub is None:
+                op = "purchase"
+            else:
+                if wi_sub.status == WhiteInternetStatus.PENDING:
+                    raise ValueError(texts.WL_SUB_NOT_READY)
+                base_time = (
+                    wi_sub.expires_at
+                    if (wi_sub.expires_at and wi_sub.expires_at > ref_now)
+                    else ref_now
+                )
+                if base_time + timedelta(
+                    days=WHITE_INTERNET_BASE_DURATION_DAYS
+                ) > ref_now + timedelta(days=WHITE_INTERNET_MAX_EXPIRY_DAYS):
+                    raise ValueError(texts.WL_RENEWAL_HORIZON_EXCEEDED)
+
+        is_active_period = bool(
+            wi_sub is not None
+            and wi_sub.expires_at is not None
+            and wi_sub.expires_at > ref_now
+            and wi_sub.status not in (WhiteInternetStatus.EXPIRED, WhiteInternetStatus.DISABLED)
+        )
+        if op == "renew" and wi_sub is not None:
+            cur_limit = max(1, min(WHITE_INTERNET_MAX_DEVICE_LIMIT, int(wi_sub.device_limit or 1)))
+            if device_limit is not None:
+                d_limit = max(1, min(WHITE_INTERNET_MAX_DEVICE_LIMIT, int(device_limit)))
+                if is_active_period and not allow_early_downgrade and d_limit < cur_limit:
+                    raise ValueError(
+                        "Снизить число слотов можно со следующего периода в разделе «Слоты и трафик»."
+                    )
+            elif (not is_active_period or allow_early_downgrade) and wi_sub.pending_device_limit is not None:
+                d_limit = max(
+                    1,
+                    min(WHITE_INTERNET_MAX_DEVICE_LIMIT, int(wi_sub.pending_device_limit)),
+                )
+            else:
+                d_limit = cur_limit
+        else:
+            d_limit = max(1, min(WHITE_INTERNET_MAX_DEVICE_LIMIT, int(device_limit or 1)))
+
+        return {
+            "op": op,
+            "base_cost": calculate_wi_tier_price(d_limit),
+            "final_devices": d_limit,
+            "final_duration": WHITE_INTERNET_BASE_DURATION_DAYS,
+            "traffic_bytes": traffic_bytes,
+            "description": f"Доп. опция высокой устойчивости ({d_limit} устр., 30 дн.)",
+            "welcome_eligible": op == "purchase" or (op == "renew" and not is_active_period),
+        }
 
     @classmethod
     async def queue_inline_sync(
@@ -469,22 +698,9 @@ class WhiteInternetService:
             logger.warning("No healthy hub node available for topup")
             return False, texts.WL_NO_SERVERS_AVAILABLE, None
 
-        pack_bytes = pack_gb * 1024 * 1024 * 1024
-        effective_devices = _effective_device_limit(sub)
-        max_quota_allowed = effective_devices * WHITE_INTERNET_MAX_QUOTA_BYTES
-        current_available = await white_internet_repo.get_available_quota_bytes(
-            session, sub.id
-        )
-        if current_available + pack_bytes > max_quota_allowed:
-            return (
-                False,
-                texts.WL_CAP_EXCEEDED.format(
-                    gb=pack_gb,
-                    limit=max_quota_allowed // (1024**3),
-                    available=current_available // (1024**3),
-                ),
-                None,
-            )
+        cap_ok, cap_err = await cls._check_topup_quota_cap(session, sub, pack_gb)
+        if not cap_ok:
+            return False, cap_err, None
 
         grant = await white_internet_repo.topup_quota_atomic(
             session,

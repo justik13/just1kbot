@@ -3,17 +3,12 @@ import { openRefundDebitModal, renderHistoryTabContent } from "./user_detail_his
 import {
     copyText,
     escapeHtml,
+    formatShortHwid,
     openModal,
     showConfirmModal,
     showToast,
     withButtonLoading,
 } from "../ui.js?v=2.8.0";
-
-function _formatShortHwid(hwid) {
-    const s = String(hwid || "");
-    if (s.length <= 16) return s;
-    return `${s.slice(0, 8)}…${s.slice(-6)}`;
-}
 
 export function bindUserDetailActions({
     root,
@@ -451,7 +446,7 @@ export function bindUserDetailActions({
             const hwid = btn.dataset.delHwid;
             showConfirmModal({
                 title: "Удалить устройство?",
-                message: `Устройство ${_formatShortHwid(hwid)} будет отвязано от аккаунта ${uname}.`,
+                message: `Устройство ${formatShortHwid(hwid)} будет отвязано от аккаунта ${uname}.`,
                 confirmText: "Удалить",
                 cancelText: "Отмена",
                 isDestructive: true,

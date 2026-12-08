@@ -57,37 +57,29 @@ _autorenew_fail_notified: TTLCache[tuple[str, int], str] = TTLCache(
     maxsize=10000,
     ttl=86400 * 2,
 )
-_WI_AUTORENEW_BACKOFF_STEPS = (900, 3600, 10800, 21600)
-_WI_AUTORENEW_MAX_ATTEMPTS = 3
-_wi_autorenew_retry_state: TTLCache[tuple[int, int], tuple[int, float]] = TTLCache(
-    maxsize=10000,
-    ttl=86400 * 2,
-)
-_STD_AUTORENEW_BACKOFF_STEPS = (900, 3600, 10800, 21600)
-_STD_AUTORENEW_MAX_ATTEMPTS = 3
-_std_autorenew_retry_state: TTLCache[tuple[int, int], tuple[int, float]] = TTLCache(
+_AUTORENEW_BACKOFF_STEPS = (900, 3600, 10800, 21600)
+_AUTORENEW_MAX_ATTEMPTS = 3
+_autorenew_retry_state: TTLCache[tuple[str, int, int], tuple[int, float]] = TTLCache(
     maxsize=10000,
     ttl=86400 * 2,
 )
 
 
-def _record_wi_autorenew_failure(retry_key: tuple[int, int]) -> int:
-    prev_attempts, _ = _wi_autorenew_retry_state.get(retry_key, (0, 0.0))
-    attempts = prev_attempts + 1
-    delay = _WI_AUTORENEW_BACKOFF_STEPS[
-        min(attempts - 1, len(_WI_AUTORENEW_BACKOFF_STEPS) - 1)
-    ]
-    _wi_autorenew_retry_state[retry_key] = (attempts, time.monotonic() + delay)
-    return attempts
+def _should_skip_autorenew_retry(retry_key: tuple[str, int, int]) -> bool:
+    retry_state = _autorenew_retry_state.get(retry_key)
+    if retry_state is None:
+        return False
+    attempts, next_retry_at = retry_state
+    return attempts >= _AUTORENEW_MAX_ATTEMPTS or time.monotonic() < next_retry_at
 
 
-def _record_std_autorenew_failure(retry_key: tuple[int, int]) -> int:
-    prev_attempts, _ = _std_autorenew_retry_state.get(retry_key, (0, 0.0))
+def _record_autorenew_failure(retry_key: tuple[str, int, int]) -> int:
+    prev_attempts, _ = _autorenew_retry_state.get(retry_key, (0, 0.0))
     attempts = prev_attempts + 1
-    delay = _STD_AUTORENEW_BACKOFF_STEPS[
-        min(attempts - 1, len(_STD_AUTORENEW_BACKOFF_STEPS) - 1)
+    delay = _AUTORENEW_BACKOFF_STEPS[
+        min(attempts - 1, len(_AUTORENEW_BACKOFF_STEPS) - 1)
     ]
-    _std_autorenew_retry_state[retry_key] = (attempts, time.monotonic() + delay)
+    _autorenew_retry_state[retry_key] = (attempts, time.monotonic() + delay)
     return attempts
 
 
@@ -331,7 +323,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
             push_tg_id: int | None = None
             push_text: str | None = None
             push_kb: InlineKeyboardMarkup | None = None
-            retry_key: tuple[int, int] | None = None
+            retry_key: tuple[str, int, int] | None = None
             try:
                 async with session_scope() as session:
                     await acquire_user_account_lock(session, uid)
@@ -360,12 +352,9 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                     ):
                         continue
 
-                    retry_key = (user.id, int(sub.expires_at.timestamp()))
-                    retry_state = _wi_autorenew_retry_state.get(retry_key)
-                    if retry_state is not None:
-                        attempts, next_retry_at = retry_state
-                        if attempts >= _WI_AUTORENEW_MAX_ATTEMPTS or time.monotonic() < next_retry_at:
-                            continue
+                    retry_key = ("wi", user.id, int(sub.expires_at.timestamp()))
+                    if _should_skip_autorenew_retry(retry_key):
+                        continue
 
                     if await _has_active_pending_order(session, user.id, "white_internet", current_time):
                         continue
@@ -404,7 +393,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                             idempotency_key=wi_idem_key,
                         )
                         if res.get("status") == "paid":
-                            _wi_autorenew_retry_state.pop(retry_key, None)
+                            _autorenew_retry_state.pop(retry_key, None)
                             if not res.get("idempotent") and not user.is_bot_blocked:
                                 await session.refresh(sub)
                                 push_tg_id = user.telegram_id
@@ -415,12 +404,12 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                                 )
             except Exception as exc:
                 if retry_key is not None:
-                    attempts = _record_wi_autorenew_failure(retry_key)
+                    attempts = _record_autorenew_failure(retry_key)
                     logger.warning(
                         "WI auto-renew failed for sub_id=%s (attempt %d/%d): %s",
                         sid,
                         attempts,
-                        _WI_AUTORENEW_MAX_ATTEMPTS,
+                        _AUTORENEW_MAX_ATTEMPTS,
                         exc,
                     )
                 else:
@@ -465,7 +454,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
             push_tg_id = None
             push_text = None
             push_kb = None
-            std_retry_key: tuple[int, int] | None = None
+            std_retry_key: tuple[str, int, int] | None = None
             try:
                 async with session_scope() as session:
                     await acquire_user_account_lock(session, uid)
@@ -491,12 +480,9 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                     ):
                         continue
 
-                    std_retry_key = (user.id, int(vless_sub.expires_at.timestamp()))
-                    std_retry_state = _std_autorenew_retry_state.get(std_retry_key)
-                    if std_retry_state is not None:
-                        attempts, next_retry_at = std_retry_state
-                        if attempts >= _STD_AUTORENEW_MAX_ATTEMPTS or time.monotonic() < next_retry_at:
-                            continue
+                    std_retry_key = ("std", user.id, int(vless_sub.expires_at.timestamp()))
+                    if _should_skip_autorenew_retry(std_retry_key):
+                        continue
 
                     if await _has_active_pending_order(session, user.id, "standard", current_time):
                         continue
@@ -560,7 +546,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                             idempotency_key=idem_key,
                         )
                         if res.get("status") == "paid":
-                            _std_autorenew_retry_state.pop(std_retry_key, None)
+                            _autorenew_retry_state.pop(std_retry_key, None)
                             if not res.get("idempotent") and not user.is_bot_blocked:
                                 await session.refresh(vless_sub)
                                 push_tg_id = user.telegram_id
@@ -571,12 +557,12 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                                 )
             except Exception as exc:
                 if std_retry_key is not None:
-                    attempts = _record_std_autorenew_failure(std_retry_key)
+                    attempts = _record_autorenew_failure(std_retry_key)
                     logger.warning(
                         "Standard auto-renew failed for user_id=%s (attempt %d/%d): %s",
                         uid,
                         attempts,
-                        _STD_AUTORENEW_MAX_ATTEMPTS,
+                        _AUTORENEW_MAX_ATTEMPTS,
                         exc,
                     )
                 else:

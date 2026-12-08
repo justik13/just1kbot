@@ -3,9 +3,10 @@ import {
     copyText,
     escapeHtml,
     formatBytesGb,
-    formatDate,
+    isPermanentIso,
     openExternalLink,
     remountAppRoot,
+    safeFormatDate,
     setCabinetNavVisible,
     setPageBackButton,
     showConfirmModal,
@@ -99,19 +100,6 @@ function _restoreDetailStates(container, states) {
             : `sum:${(det.querySelector("summary")?.textContent || "").trim()}`;
         if (states.has(key)) det.open = states.get(key);
     });
-}
-
-function _safeFormatDate(iso) {
-    if (!iso) return "";
-    const formatted = formatDate(iso);
-    if (!formatted || formatted === "—" || /invalid/i.test(String(formatted))) return "";
-    return String(formatted);
-}
-
-function _isPermanentIso(iso) {
-    if (!iso) return false;
-    const dt = new Date(iso);
-    return Number.isFinite(dt.getTime()) && dt.getUTCFullYear() >= 2099;
 }
 
 function _getWiTrafficMetrics(wi) {
@@ -674,7 +662,7 @@ function _renderConnectTab(body, d, reload, root) {
     }
 
     const { isStdGrace, graceHoursLeft } = _getStdGraceInfo(d, std);
-    const stdIsPermanent = _isPermanentIso(std.expires_at);
+    const stdIsPermanent = isPermanentIso(std.expires_at);
 
     const wiStatus = String(wi.status || "").toUpperCase();
     const wiPending = Boolean(wiHasPeriod && wiStatus === "PENDING");
@@ -685,7 +673,7 @@ function _renderConnectTab(body, d, reload, root) {
     const wiExhausted = Boolean(wiHasPeriod && wiMetrics.exhausted);
 
     const _shortDate = (iso) => {
-        const dStr = _safeFormatDate(iso);
+        const dStr = safeFormatDate(iso);
         return dStr ? dStr.split(",")[0].trim() : "";
     };
     const stdShortDate = _shortDate(std.expires_at);
@@ -1072,7 +1060,7 @@ function _renderTariffsTab(body, d, reload, root) {
     const welcomeDiscountEligible = Boolean(ref.welcome_discount_eligible);
     const welcomeDiscountPct = Number(ref.welcome_discount_pct || 25);
 
-    const stdIsPermanent = _isPermanentIso(std.expires_at);
+    const stdIsPermanent = isPermanentIso(std.expires_at);
     const stdLimit = Number(std.device_limit || 2);
     const stdPendingLimit = std.pending_device_limit ? Number(std.pending_device_limit) : null;
     const stdRenewLimit = stdPendingLimit || stdLimit;
@@ -1088,8 +1076,8 @@ function _renderTariffsTab(body, d, reload, root) {
     const stdMin7 = _calcStdPrice(d, 2, 7);
     const stdMin30 = _calcStdPrice(d, 2, 30);
     const { isStdGrace, graceHoursLeft } = _getStdGraceInfo(d, std);
-    const stdExpStr = _safeFormatDate(std.expires_at);
-    const wiExpStr = _safeFormatDate(wi.expires_at);
+    const stdExpStr = safeFormatDate(std.expires_at);
+    const wiExpStr = safeFormatDate(wi.expires_at);
 
     const wiBase = Number(pricing.wi_base_price_rub || 250);
     const wiExtra = Number(pricing.wi_extra_device_price_rub || 200);
@@ -1469,7 +1457,7 @@ function _buildDevicesSectionHtml(d) {
             const isBi = Boolean(wiActive && dev.is_bi_assigned);
 
             const leftMeta = meta || shortHwid;
-            const dateLabel = _safeFormatDate(dev.last_seen_at);
+            const dateLabel = safeFormatDate(dev.last_seen_at);
             const metaLine = [leftMeta, dateLabel].filter(Boolean).join(" · ");
 
             let stdRowHtml = "";
@@ -1850,7 +1838,7 @@ function _renderMoreTab(body, d, reload, root) {
                                         <span style="font-size:13px; font-weight:500;">${escapeHtml(u.label)}</span>
                                         <span class="chip ${u.is_active ? "chip-ok" : "chip-muted"}">${u.is_active ? (earned > 0 ? `+${earned} ₽` : "Активен") : "Ожидает"}</span>
                                     </div>
-                                    <div class="muted" style="font-size:12px;">${_safeFormatDate(u.created_at) || "—"} · ${escapeHtml(statusSub)}</div>
+                                    <div class="muted" style="font-size:12px;">${safeFormatDate(u.created_at) || "—"} · ${escapeHtml(statusSub)}</div>
                                 </div>
                             `;
                         }).join("")}
@@ -1937,11 +1925,11 @@ function _resolveNextAutoRenew(d) {
     const nowMs = _serverNowMs();
     const std = d.standard || {};
     const { isStdGrace } = _getStdGraceInfo(d, std);
-    if (std.active && !isStdGrace && std.auto_renew_enabled && std.expires_at && !_isPermanentIso(std.expires_at)) {
+    if (std.active && !isStdGrace && std.auto_renew_enabled && std.expires_at && !isPermanentIso(std.expires_at)) {
         const ms = Date.parse(std.expires_at);
         const amt = Number(std.autorenew_price_rub || 0);
         if (Number.isFinite(ms) && ms > nowMs && amt > 0) {
-            candidates.push({ ms, date: _safeFormatDate(std.expires_at), amountRub: amt });
+            candidates.push({ ms, date: safeFormatDate(std.expires_at), amountRub: amt });
         }
     }
     const wi = d.wi || {};
@@ -1949,7 +1937,7 @@ function _resolveNextAutoRenew(d) {
         const ms = Date.parse(wi.expires_at);
         const amt = Number(wi.autorenew_price_rub || 0);
         if (Number.isFinite(ms) && ms > nowMs && amt > 0) {
-            candidates.push({ ms, date: _safeFormatDate(wi.expires_at), amountRub: amt });
+            candidates.push({ ms, date: safeFormatDate(wi.expires_at), amountRub: amt });
         }
     }
     if (!candidates.length) return null;
@@ -2023,7 +2011,7 @@ function _renderProfileTab(body, d, reload, onBack, root) {
                     <span style="font-weight:600;">Гостевой пропуск для друга</span>
                     <span class="chip chip-ok">Активен</span>
                 </div>
-                <p class="meta-text">Пропуск на ${Number(nyEv.friend_pass_days || 7)} дней для нового участника${nyEv.gift_expires_at ? ` · до ${escapeHtml(_safeFormatDate(nyEv.gift_expires_at))}` : ""}</p>
+                <p class="meta-text">Пропуск на ${Number(nyEv.friend_pass_days || 7)} дней для нового участника${nyEv.gift_expires_at ? ` · до ${escapeHtml(safeFormatDate(nyEv.gift_expires_at))}` : ""}</p>
                 <button type="button" id="profileCopyGiftBtn" class="btn btn-secondary btn-sm" style="width:100%;">${_ICONS.copy} Скопировать ссылку другу</button>
             </section>
         ` : `
@@ -2254,7 +2242,7 @@ function _renderProfileTab(body, d, reload, onBack, root) {
                     <span class="${cls} history-amount">${sign}${amt}&nbsp;₽</span>
                 </div>
                 <div class="history-meta-row">
-                    <span class="device-meta">${_safeFormatDate(op.created_at) || "—"}</span>
+                    <span class="device-meta">${safeFormatDate(op.created_at) || "—"}</span>
                     <span class="history-bucket-tag ${isBonus ? "is-bonus" : ""}">${bucketLabel}</span>
                 </div>
             `;

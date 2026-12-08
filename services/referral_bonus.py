@@ -13,57 +13,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.constants import (
     REFERRAL_ACTIVE_MIN_TOPUP_RUB,
     REFERRAL_DEFAULT_RATE,
-    REFERRAL_TIERS,
 )
 from config.enums import AdminAuditAction
+from config.tariffs import get_referral_tier
 from database.models import User
 
 _logger = logging.getLogger(__name__)
 
 REFERRAL_BONUS_SOURCE = "referral_bonus"
-
-
-@dataclass(frozen=True)
-class ReferralTierInfo:
-    rate: Decimal
-    name: str
-    needed_for_next: int | None = None
-    next_tier_name: str | None = None
-    next_rate: Decimal | None = None
-
-
-def get_referral_tier(active_count: int) -> ReferralTierInfo:
-    """Determine referral tier, rate, and progress to next tier based on active referrals count."""
-    count = max(0, int(active_count))
-    tiers = sorted(REFERRAL_TIERS, key=lambda t: t[0])
-    current_tier = tiers[0]
-    next_tier = None
-
-    for i, tier in enumerate(tiers):
-        threshold, _rate, _name = tier
-        if count >= threshold:
-            current_tier = tier
-            next_tier = tiers[i + 1] if i + 1 < len(tiers) else None
-        else:
-            break
-
-    _threshold, rate, name = current_tier
-    if next_tier is not None:
-        next_threshold, next_rate, next_name = next_tier
-        return ReferralTierInfo(
-            rate=rate,
-            name=name,
-            needed_for_next=next_threshold - count,
-            next_tier_name=next_name,
-            next_rate=next_rate,
-        )
-    return ReferralTierInfo(
-        rate=rate,
-        name=name,
-        needed_for_next=None,
-        next_tier_name=None,
-        next_rate=None,
-    )
 
 
 @dataclass(frozen=True)

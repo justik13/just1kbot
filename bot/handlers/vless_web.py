@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import contextlib
 import functools
 import html
 import logging
@@ -16,7 +15,6 @@ import urllib.parse
 from aiohttp import web
 
 from bot import texts
-from bot.texts import get_tariff_display_name
 from config import constants
 from config.enums import (
     WhiteInternetProvisioningStatus,
@@ -130,15 +128,77 @@ def get_vless_landing_active_html() -> str:
     return rendered
 
 
-@functools.lru_cache(maxsize=1)
-def get_vless_landing_inactive_html() -> str:
-    return (
+_PENDING_REFRESH_SCRIPT = """let refreshTimer = setTimeout(function() { location.reload(); }, 5000);
+        function pauseAutoRefresh() {
+            if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
+        }
+        function resumeAutoRefresh() {
+            if (!refreshTimer) { refreshTimer = setTimeout(function() { location.reload(); }, 5000); }
+        }"""
+
+
+def _render_status_template(
+    *,
+    page_title: str,
+    head_extra: str = "",
+    extra_script: str = "",
+    status_badge: str | None = None,
+    status_title: str | None = None,
+    status_description: str | None = None,
+    extra_hint: str | None = None,
+) -> str:
+    rendered = (
         (_TEMPLATES_DIR / "vless_landing_status.html")
         .read_text(encoding="utf-8")
         .replace("/* {{SHARED_TOKENS_CSS}} */", get_shared_design_tokens_css())
-        .replace("{page_title}", "Подключение к сервису")
-        .replace("{head_extra}", "")
-        .replace("{extra_script}", "")
+        .replace("{page_title}", page_title)
+        .replace("{head_extra}", head_extra)
+        .replace("{extra_script}", extra_script)
+    )
+    if status_badge is not None:
+        rendered = rendered.replace("{status_badge}", status_badge)
+    if status_title is not None:
+        rendered = rendered.replace("{status_title}", status_title)
+    if status_description is not None:
+        rendered = rendered.replace("{status_description}", status_description)
+    if extra_hint is not None:
+        rendered = rendered.replace("{extra_hint}", extra_hint)
+    return rendered
+
+
+@functools.lru_cache(maxsize=1)
+def get_vless_landing_inactive_html() -> str:
+    return _render_status_template(page_title="Подключение к сервису")
+
+
+@functools.lru_cache(maxsize=1)
+def get_white_internet_pending_html() -> str:
+    return _render_status_template(
+        page_title="Настройка подключения",
+        head_extra='<noscript><meta http-equiv="refresh" content="5"></noscript>',
+        status_badge="Настройка доступа",
+        status_title="Настройка шлюза",
+        status_description=(
+            "Идёт подготовка защищённого шлюза. Обычно это занимает несколько секунд. Страница проверяет статус каждые 5 секунд."
+        ),
+        extra_hint='<p class="hint-note">Если Telegram не открывается, напишите нам через форму поддержки ниже</p>',
+        extra_script=_PENDING_REFRESH_SCRIPT,
+    )
+
+
+def _render_white_internet_pending_landing_html(bot_username: str = "") -> str:
+    """Render landing page for PENDING state with auto-refresh."""
+    clean_bot = (
+        html.escape(bot_username.strip().lstrip("@"))
+        if bot_username
+        else constants.DEFAULT_FALLBACK_BOT_USERNAME
+    )
+    bot_link = f"https://t.me/{clean_bot}"
+    repls = {"{clean_bot}": clean_bot, "{bot_link}": bot_link}
+    return re.sub(
+        r"\{(?:clean_bot|bot_link)\}",
+        lambda m: repls[m.group(0)],
+        get_white_internet_pending_html(),
     )
 
 
@@ -309,9 +369,6 @@ async def _resolve_bot_username(request: web.Request) -> str:
     username = await resolve_bot_username(bot)
     if username:
         _cached_bot_username = username
-        if hasattr(request, "app") and not getattr(request.app, "frozen", False):
-            with contextlib.suppress(Exception):
-                request.app["bot_username"] = username
         return username
 
     return constants.DEFAULT_FALLBACK_BOT_USERNAME
@@ -349,11 +406,9 @@ async def _resolve_clean_tariff_name(
     user,
     total_device_limit: int | None = None,
 ) -> str:
-    """Resolve human-readable tariff name for user, sanitized for headers and UI display."""
-    if total_device_limit is None:
-        total_device_limit = await SubscriptionService.get_effective_device_limit(session, user)
-    tariff_name = get_tariff_display_name(total_device_limit)
-    return re.sub(r"^[^\w\u0400-\u04ffa-zA-Z0-9]+", "", str(tariff_name)).strip()[:40]
+    """Return canonical display tariff label sanitized for headers and UI display."""
+    _ = session, user, total_device_limit
+    return re.sub(r"^[^\w\u0400-\u04ffa-zA-Z0-9]+", "", str(texts.TARIFF_DISPLAY_STANDARD)).strip()[:40]
 
 
 def _render_vless_landing_html(
@@ -764,7 +819,6 @@ async def serve_unified_subscription_feed(
         if not std_active and not wi_active:
             if wi_is_pending:
                 if not raw_hwid and _is_browser_request(request):
-                    from bot.handlers.white_internet_web import _render_white_internet_pending_landing_html
                     html_body = _render_white_internet_pending_landing_html(bot_username=bot_username)
                     landing_headers = {
                         **common_headers,
@@ -1499,7 +1553,7 @@ async def vless_report_handler(request: web.Request) -> web.Response:
             user_tag = f"@{html.escape(user.username)}" if user.username else "—"
             user_info = f"ID: <code>{user.telegram_id}</code> ({user_tag})"
             dev_limit = await SubscriptionService.get_effective_device_limit(session, user)
-            tariff_name = get_tariff_display_name(dev_limit)
+            tariff_name = texts.TARIFF_DISPLAY_STANDARD
             slot_usage = await SubscriptionService.get_device_slot_usage(
                 session, user, vless_sub=vless_sub, wi_sub=wi_sub
             )

@@ -8,20 +8,21 @@ import {
     formatOrderAmountLabel,
     formatOrderPaymentBreakdown,
 } from "../admin_labels.js?v=2.8.0";
-import { escapeHtml, formatDate, openModal, showToast, withButtonLoading } from "../ui.js?v=2.8.0";
-
-function _newRefundIdemKey() {
-    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-        return crypto.randomUUID();
-    }
-    return `rd-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
+import {
+    escapeHtml,
+    formatDate,
+    formatShortHwid,
+    newIdempotencyKey,
+    openModal,
+    showToast,
+    withButtonLoading,
+} from "../ui.js?v=2.8.0";
 
 export function openRefundDebitModal({ userId, orderId, defaultAmount, maxAmount, userLabel = "", onSuccess = null }) {
     const safeMax = Math.max(1, Math.floor(Number(maxAmount || 0)));
     const safeDefault = Math.min(safeMax, Math.max(1, Math.floor(Number(defaultAmount || safeMax))));
     const shortId = String(orderId || "").slice(0, 8);
-    let idemKey = _newRefundIdemKey();
+    let idemKey = newIdempotencyKey("rd");
 
     const form = document.createElement("form");
     form.className = "field";
@@ -49,7 +50,7 @@ export function openRefundDebitModal({ userId, orderId, defaultAmount, maxAmount
     const submitBtn = form.querySelector("#refundDebitSubmitBtn");
 
     amtInput.addEventListener("input", () => {
-        idemKey = _newRefundIdemKey();
+        idemKey = newIdempotencyKey("rd");
         amtInput.removeAttribute("aria-invalid");
         const val = Number(amtInput.value);
         if (Number.isInteger(val) && val >= 1 && val <= safeMax) {
@@ -88,12 +89,6 @@ export function openRefundDebitModal({ userId, orderId, defaultAmount, maxAmount
             showToast(err.message || "Не удалось списать возврат", "error");
         }
     });
-}
-
-function _formatShortHwid(hwid) {
-    const raw = String(hwid || "");
-    if (raw.length <= 20) return raw;
-    return `${raw.slice(0, 10)}…${raw.slice(-8)}`;
 }
 
 export function renderHistoryTabContent(tab, details) {
@@ -233,7 +228,7 @@ export function renderHistoryTabContent(tab, details) {
                         </div>
                         ${
                             ev.hwid
-                                ? `<div style="margin-top:4px;"><button type="button" class="mono-copy" data-copy-val="${escapeHtml(ev.hwid)}" data-copy-msg="HWID скопирован">${escapeHtml(_formatShortHwid(ev.hwid))}</button></div>`
+                                ? `<div style="margin-top:4px;"><button type="button" class="mono-copy" data-copy-val="${escapeHtml(ev.hwid)}" data-copy-msg="HWID скопирован">${escapeHtml(formatShortHwid(ev.hwid, 20, 10, 8))}</button></div>`
                                 : ""
                         }
                     </div>

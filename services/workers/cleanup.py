@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import logging
 import os
 import time
@@ -47,6 +46,8 @@ _pending_webhook_backoff_cache: TTLCache[Any, float] = TTLCache(maxsize=2000, tt
 
 async def cleanup_expired_subscriptions_loop(
     shutdown_event: asyncio.Event | None = None,
+    *,
+    bot: Any = None,
 ):
     global _last_old_cleanup, _last_vless_reconcile
 
@@ -73,8 +74,8 @@ async def cleanup_expired_subscriptions_loop(
                 await _apply_due_standard_downgrades()
                 _last_vless_reconcile = now
 
-            await _reconcile_stale_pending_orders()
-            await _retry_pending_webhooks()
+            await _reconcile_stale_pending_orders(bot=bot)
+            await _retry_pending_webhooks(bot=bot)
 
             if now - _last_old_cleanup > OLD_RECORDS_INTERVAL:
                 await _cleanup_old_records()
@@ -120,11 +121,11 @@ async def _apply_due_white_internet_downgrades() -> None:
 
 async def _apply_due_standard_downgrades() -> None:
     """Apply scheduled Standard device limit downgrades when pending_from is reached."""
-    from database.repositories import vless_subscription_repo
+    from services.vless_subscription_service import VlessSubscriptionService
 
     try:
         async with session_scope() as session:
-            applied = await vless_subscription_repo.apply_due_standard_downgrades(
+            applied = await VlessSubscriptionService.apply_due_standard_downgrades(
                 session, now=now_utc()
             )
             if applied:
@@ -375,87 +376,18 @@ async def _disable_orphaned_std_uuids_on_server(
     node_epoch: str | None = None,
 ) -> int:
     """Deprovision orphaned Standard (:std) UUIDs on a single ru_hub with safe minimal monotonic versions."""
-    from services.xray_node_client import SyncResult, is_node_wide_batch_failure
+    from services.xray_node_client import deprovision_stale_uuids_on_server
 
-    version_by_uuid: dict[str, int] = {
-        u: (inv_versions_by_uuid[u] + 1) if inv_versions_by_uuid.get(u, 0) > 0 else 2
-        for u in stale_uuids
-    }
-    batch_payload: list[dict[str, Any]] = []
-    for u in stale_uuids:
-        item: dict[str, Any] = {
-            "uuid": u,
-            "is_active": False,
-            "desired_state": "disabled",
-            "version": version_by_uuid[u],
-            "service": "vless",
-        }
-        if node_epoch:
-            item["expected_node_epoch"] = node_epoch
-        batch_payload.append(item)
-
-    batch_supported, batch_succeeded, batch_failed = await client.batch_sync_clients(
-        api_url, api_key, batch_payload
+    return await deprovision_stale_uuids_on_server(
+        client,
+        server_id,
+        api_url,
+        api_key,
+        stale_uuids,
+        inv_versions_by_uuid,
+        service="vless",
+        node_epoch=node_epoch,
     )
-    deprovisioned = 0
-    if batch_supported:
-        deprovisioned += len(batch_succeeded)
-        if batch_failed and not batch_succeeded and is_node_wide_batch_failure(batch_failed):
-            logger.warning(
-                "Aborting Standard (:std) orphaned UUID cleanup on server %d due to node-wide batch failure: %s",
-                server_id,
-                next(iter(batch_failed.values())),
-            )
-            return deprovisioned
-        fallback_stale = [u for u in stale_uuids if u in batch_failed]
-    else:
-        fallback_stale = list(stale_uuids)
-
-    for stale_uuid in fallback_stale:
-        send_ver = version_by_uuid.get(stale_uuid, 2)
-        try:
-            resp = await client.sync_client(
-                api_url,
-                api_key,
-                stale_uuid,
-                is_active=False,
-                version=send_ver,
-                expected_node_epoch=node_epoch,
-                service="vless",
-            )
-            res = resp.result if hasattr(resp, "result") else resp[0]
-            if res == SyncResult.FENCED:
-                break
-            if res == SyncResult.ALREADY_NEWER:
-                raw_data = getattr(resp, "raw_data", None) or {}
-                if raw_data.get("state") == "disabled" and raw_data.get("all_inbounds_verified") is True:
-                    res = SyncResult.APPLIED
-                else:
-                    raw_v = raw_data.get("version")
-                    retry_ver = max(send_ver, int(raw_v) if isinstance(raw_v, int) else send_ver) + 1
-                    retry_resp = await client.sync_client(
-                        api_url,
-                        api_key,
-                        stale_uuid,
-                        is_active=False,
-                        version=retry_ver,
-                        expected_node_epoch=node_epoch,
-                        service="vless",
-                    )
-                    res = retry_resp.result if hasattr(retry_resp, "result") else retry_resp[0]
-                    if res == SyncResult.FENCED:
-                        break
-            if res == SyncResult.APPLIED:
-                deprovisioned += 1
-        except Exception as exc:
-            logger.warning(
-                "Failed deprovisioning orphaned Standard UUID %s*** on server %d: %s",
-                stale_uuid[:8],
-                server_id,
-                exc,
-            )
-
-    return deprovisioned
 
 
 async def _reconcile_vless_inventory_drift() -> int:
@@ -712,15 +644,13 @@ async def _cleanup_old_records():
         )
 
 
-async def _retry_pending_webhooks() -> None:
+async def _retry_pending_webhooks(*, bot: Any = None) -> None:
     """Auto-retry pending/retry WebhookInbox rows before escalating stale failures to dead."""
-    from bot.handlers.webhook import (
-        _dispatch_yookassa_notifications,
-        _process_yookassa_payload_in_session,
-        _validate_webhook_payload,
-    )
     from config.enums import WebhookInboxStatus
     from config.settings import get_settings
+    from integrations.payment_gateways.yookassa import validate_yookassa_webhook_payload
+    from services.order_service import process_yookassa_payload_in_session
+    from services.workers.credit_notifications import dispatch_yookassa_notifications
 
     now_dt = now_utc()
     min_age_cutoff = now_dt - timedelta(minutes=2)
@@ -768,7 +698,7 @@ async def _retry_pending_webhooks() -> None:
 
             request_id = f"auto-retry-{wh_id}"
             try:
-                event, obj, _provider_obj_id, pay_ext_id = _validate_webhook_payload(raw_payload)
+                event, obj, _provider_obj_id, pay_ext_id = validate_yookassa_webhook_payload(raw_payload)
             except ValueError:
                 async with session_scope() as bad_session:
                     bad_row = await bad_session.get(WebhookInbox, wh_id, with_for_update=True)
@@ -788,69 +718,34 @@ async def _retry_pending_webhooks() -> None:
                 from integrations.payment_gateways.factory import get_payment_gateway
 
                 gateway = get_payment_gateway("yookassa")
-                try:
-                    status_res = await asyncio.wait_for(
-                        gateway.check_payment_status(pay_ext_id),
-                        timeout=4.5,
-                    )
-                except Exception as verify_exc:
-                    logger.warning(
-                        "[%s] YooKassa API verification failed for %s: %s",
-                        request_id,
-                        pay_ext_id,
-                        verify_exc,
-                    )
+                v_res = await gateway.verify_succeeded_webhook(pay_ext_id, obj)
+                if v_res.outcome.startswith("retry_"):
+                    if v_res.outcome in ("retry_network", "retry_error"):
+                        logger.warning(
+                            "[%s] YooKassa API verification failed for %s: %s",
+                            request_id,
+                            pay_ext_id,
+                            v_res.detail,
+                        )
                     _pending_webhook_backoff_cache[wh_id] = time.monotonic()
                     continue
-                if status_res.is_temporary_error or status_res.status_str in (
-                    "pending",
-                    "waiting_for_capture",
-                ):
-                    _pending_webhook_backoff_cache[wh_id] = time.monotonic()
-                    continue
-                verified_refunded = bool(status_res.is_refunded)
-                verified_partial_refund = bool(getattr(status_res, "is_partial_refund", False))
-                verified_refunded_amount_rub = getattr(status_res, "refunded_amount_rub", None)
-                if not (
-                    status_res.is_paid
-                    or verified_refunded
-                    or verified_partial_refund
-                ):
+                if v_res.outcome != "ok":
                     logger.warning(
-                        "[%s] YooKassa API rejected payment.succeeded retry for %s (status=%s); marking dead",
+                        "[%s] YooKassa API rejected payment.succeeded retry for %s (outcome=%s, status=%s, detail=%s); marking dead",
                         request_id,
                         pay_ext_id,
-                        status_res.status_str,
+                        v_res.outcome,
+                        v_res.status_str,
+                        v_res.detail,
                     )
                     async with session_scope() as dead_session:
                         dead_row = await dead_session.get(WebhookInbox, wh_id, with_for_update=True)
                         if dead_row is not None:
                             dead_row.status = WebhookInboxStatus.DEAD.value
                     continue
-                if status_res.amount_rub is not None:
-                    from decimal import Decimal, InvalidOperation
-
-                    amount_obj = obj.get("amount") or {}
-                    raw_amt = amount_obj.get("value") if isinstance(amount_obj, dict) else None
-                    raw_cur = amount_obj.get("currency") if isinstance(amount_obj, dict) else None
-                    try:
-                        payload_amt = Decimal(str(raw_amt)) if raw_amt is not None else None
-                    except (InvalidOperation, TypeError, ValueError):
-                        payload_amt = None
-                    if raw_cur != "RUB" or payload_amt != status_res.amount_rub:
-                        logger.warning(
-                            "[%s] YooKassa API amount/currency mismatch on retry for %s (payload=%s %s, api=%s); marking dead",
-                            request_id,
-                            pay_ext_id,
-                            raw_amt,
-                            raw_cur,
-                            status_res.amount_rub,
-                        )
-                        async with session_scope() as dead_session:
-                            dead_row = await dead_session.get(WebhookInbox, wh_id, with_for_update=True)
-                            if dead_row is not None:
-                                dead_row.status = WebhookInboxStatus.DEAD.value
-                        continue
+                verified_refunded = v_res.is_refunded
+                verified_partial_refund = v_res.is_partial_refund
+                verified_refunded_amount_rub = v_res.refunded_amount_rub
 
             async with session_scope() as session:
                 row = await session.scalar(
@@ -877,7 +772,7 @@ async def _retry_pending_webhooks() -> None:
                             notify_order_info,
                             admin_alert_info,
                             refund_alert_info,
-                        ) = await _process_yookassa_payload_in_session(
+                        ) = await process_yookassa_payload_in_session(
                             session,
                             row.payload,
                             event=event,
@@ -931,7 +826,7 @@ async def _retry_pending_webhooks() -> None:
                         "admin_alert_info": admin_alert_info,
                         "refund_alert_info": refund_alert_info,
                     })
-                elif order is not None and getattr(order, "_webhook_amount_mismatch", False):
+                elif inbox_status == WebhookInboxStatus.DEAD.value:
                     row.status = WebhookInboxStatus.DEAD.value
                 else:
                     is_old_retry = (
@@ -949,25 +844,32 @@ async def _retry_pending_webhooks() -> None:
             _pending_webhook_backoff_cache[wh_id] = time.monotonic()
 
     if notify_contexts:
-        settings = get_settings()
-        bot_token = getattr(settings, "BOT_TOKEN", None)
-        if bot_token:
-            from aiogram import Bot
+        if bot is not None:
+            for ctx in notify_contexts:
+                try:
+                    await dispatch_yookassa_notifications(bot, **ctx)
+                except Exception as notify_exc:
+                    logger.warning(
+                        "Post-retry webhook notification failed (%s): %s",
+                        ctx.get("request_id"),
+                        notify_exc,
+                    )
+        else:
+            settings = get_settings()
+            bot_token = getattr(settings, "BOT_TOKEN", None)
+            if bot_token:
+                from aiogram import Bot
 
-            bot = Bot(token=bot_token)
-            try:
-                for ctx in notify_contexts:
-                    try:
-                        await _dispatch_yookassa_notifications(bot, **ctx)
-                    except Exception as notify_exc:
-                        logger.warning(
-                            "Post-retry webhook notification failed (%s): %s",
-                            ctx.get("request_id"),
-                            notify_exc,
-                        )
-            finally:
-                with contextlib.suppress(Exception):
-                    await bot.session.close()
+                async with Bot(token=bot_token) as fallback_bot:
+                    for ctx in notify_contexts:
+                        try:
+                            await dispatch_yookassa_notifications(fallback_bot, **ctx)
+                        except Exception as notify_exc:
+                            logger.warning(
+                                "Post-retry webhook notification failed (%s): %s",
+                                ctx.get("request_id"),
+                                notify_exc,
+                            )
 
 
 async def _send_reconciliation_admin_alert(
@@ -976,22 +878,18 @@ async def _send_reconciliation_admin_alert(
     amount_rub: Any,
     reason: str,
     external_id: str | None = None,
+    *,
+    bot: Any = None,
 ) -> None:
     """Send a one-time admin alert for a payment mismatch or partial refund."""
     try:
-        from aiogram import Bot
         from bot.keyboards.notifications import get_admin_finances_keyboard
         from config.settings import get_settings
         from utils.telegram import safe, safe_send_message
 
         settings = get_settings()
         admin_ids = getattr(settings, "ADMIN_IDS", None) or []
-        bot_token = getattr(settings, "BOT_TOKEN", None)
-        if not admin_ids or not bot_token:
-            logger.warning(
-                "Cannot send reconciliation admin alert for order %s: missing ADMIN_IDS or BOT_TOKEN",
-                order_id,
-            )
+        if not admin_ids:
             return
 
         text = (
@@ -1003,11 +901,12 @@ async def _send_reconciliation_admin_alert(
             f"Причина: <code>{safe(reason)}</code>"
         )
         reply_markup = get_admin_finances_keyboard(str(order_id))
-        async with Bot(token=bot_token) as alert_bot:
+
+        async def _deliver(target_bot: Any) -> None:
             for aid in admin_ids:
                 try:
                     await safe_send_message(
-                        alert_bot,
+                        target_bot,
                         aid,
                         text,
                         reply_markup=reply_markup,
@@ -1020,6 +919,22 @@ async def _send_reconciliation_admin_alert(
                         order_id,
                         exc,
                     )
+
+        if bot is not None:
+            await _deliver(bot)
+            return
+
+        bot_token = getattr(settings, "BOT_TOKEN", None)
+        if not bot_token:
+            logger.warning(
+                "Cannot send reconciliation admin alert for order %s: missing BOT_TOKEN",
+                order_id,
+            )
+            return
+        from aiogram import Bot
+
+        async with Bot(token=bot_token) as alert_bot:
+            await _deliver(alert_bot)
     except Exception as exc:
         logger.warning(
             "Failed to prepare reconciliation admin alert for order %s: %s",
@@ -1028,54 +943,21 @@ async def _send_reconciliation_admin_alert(
         )
 
 
-def _extract_manual_review_alert_after_mark_paid(
-    order: Order,
-    external_id: str | None,
-) -> tuple[Any, int | None, Any, str, str | None] | None:
-    """Return one-time admin alert payload if mark_order_paid quarantined the order."""
-    from services.order_service import extract_manual_review_alert
-
-    info = extract_manual_review_alert(order)
-    if info is None:
-        return None
-    return (
-        info["order_id"],
-        info["user_id"],
-        info["amount_rub"],
-        str(info["mismatch"]),
-        external_id,
-    )
-
-
-def _flag_order_manual_review(
-    order: Order,
-    *,
-    reason: str,
-    is_partial_refund: bool,
-    external_id: str | None,
-    extra_meta: dict[str, Any] | None = None,
-) -> tuple[Any, int | None, Any, str, str | None] | None:
-    """Mark order metadata for manual review and return alert payload once."""
-    order_meta = dict(order.metadata_ or {})
-    order_meta["requires_manual_review"] = True
-    order_meta["payment_mismatch_reason"] = reason
-    if is_partial_refund:
-        order_meta["is_partial_refund"] = True
-    if extra_meta:
-        order_meta.update(extra_meta)
-    alert_payload: tuple[Any, int | None, Any, str, str | None] | None = None
-    if not order_meta.get("mismatch_alert_sent"):
-        order_meta["mismatch_alert_sent"] = True
-        alert_payload = (order.id, order.user_id, order.amount_rub, reason, external_id)
-    order.metadata_ = order_meta
-    return alert_payload
-
-
-async def _send_reconciliation_refund_alert(refund_alert_info: dict) -> None:
+async def _send_reconciliation_refund_alert(
+    refund_alert_info: dict, *, bot: Any = None
+) -> None:
     """Deliver a rich refund alert from background reconciliation via Bot."""
     try:
+        from services.workers.credit_notifications import send_rich_refund_admin_alert
+
+        if bot is not None:
+            await send_rich_refund_admin_alert(
+                bot,
+                refund_alert_info=refund_alert_info,
+                request_id="reconcile-refund",
+            )
+            return
         from aiogram import Bot
-        from bot.handlers.webhook import send_rich_refund_admin_alert
         from config.settings import get_settings
 
         bot_token = getattr(get_settings(), "BOT_TOKEN", None)
@@ -1091,7 +973,7 @@ async def _send_reconciliation_refund_alert(refund_alert_info: dict) -> None:
         logger.warning("Failed to send reconciliation refund alert: %s", exc)
 
 
-async def _reconcile_stale_pending_orders() -> None:
+async def _reconcile_stale_pending_orders(*, bot: Any = None) -> None:
     """Safety net: reconcile pending orders whose webhooks were dropped or missed.
 
     Decoupled transaction & network boundary:
@@ -1100,8 +982,8 @@ async def _reconcile_stale_pending_orders() -> None:
     3. Settle, record refund, or cancel each order in its own isolated transaction boundary.
     4. Expire orphaned/ancient pending orders (> 24 hours old or > 30 min without external_id).
     """
-    from bot.handlers.webhook import _build_refund_alert_info_from_order
     from integrations.payment_gateways.factory import get_payment_gateway
+    from services.order_notifications import build_refund_alert_info_from_order
     from services.order_service import OrderService, acquire_user_account_lock
 
     now = now_utc()
@@ -1148,7 +1030,6 @@ async def _reconcile_stale_pending_orders() -> None:
             status_res = await gateway.check_payment_status(external_id)
             is_refunded = bool(getattr(status_res, "is_refunded", False))
             is_partial_refund = bool(getattr(status_res, "is_partial_refund", False))
-            refunded_amt = getattr(status_res, "refunded_amount_rub", None)
             mismatch_reason = getattr(status_res, "mismatch_reason", None)
             any_refund = is_refunded or is_partial_refund
             needs_mismatch_review = (not any_refund) and bool(mismatch_reason)
@@ -1183,75 +1064,65 @@ async def _reconcile_stale_pending_orders() -> None:
                     _pending_order_backoff_cache[order_id] = time.monotonic()
                     continue
 
-                if any_refund:
-                    updated_ord, should_alert = await OrderService.record_gateway_refund(
-                        order_session,
-                        order,
-                        refunded_amount_rub=refunded_amt or order.amount_rub,
-                        is_partial=is_partial_refund,
-                        cumulative_absolute=True,
-                        source="reconciliation",
+                apply_res = await OrderService.apply_gateway_status(
+                    order_session,
+                    order,
+                    status_res,
+                    external_id=external_id,
+                    source="reconciliation",
+                )
+                target_order = apply_res.order
+                if apply_res.refund_alert_needed:
+                    refund_alert_info = build_refund_alert_info_from_order(
+                        target_order, fallback_payment_id=external_id
                     )
-                    if should_alert:
-                        refund_alert_info = _build_refund_alert_info_from_order(
-                            updated_ord, fallback_payment_id=external_id
-                        )
                     _pending_order_backoff_cache.pop(order_id, None)
-                elif needs_mismatch_review:
-                    reason_text = str(mismatch_reason or "payment_status_mismatch")
-                    alert_payload = _flag_order_manual_review(
-                        order,
-                        reason=reason_text,
-                        is_partial_refund=False,
-                        external_id=external_id,
+                elif apply_res.manual_review_alert is not None and target_order.status == "pending":
+                    alert_payload = (
+                        apply_res.manual_review_alert["order_id"],
+                        apply_res.manual_review_alert["user_id"],
+                        apply_res.manual_review_alert["amount_rub"],
+                        str(apply_res.manual_review_alert["mismatch"]),
+                        external_id,
                     )
                     _pending_order_backoff_cache[order_id] = time.monotonic()
-                    logger.warning(
-                        "Reconciliation flagged pending order %s for manual review (reason=%s)",
-                        order.id,
-                        reason_text,
+                elif target_order.status == "paid":
+                    if apply_res.manual_review_alert is not None:
+                        alert_payload = (
+                            apply_res.manual_review_alert["order_id"],
+                            apply_res.manual_review_alert["user_id"],
+                            apply_res.manual_review_alert["amount_rub"],
+                            str(apply_res.manual_review_alert["mismatch"]),
+                            external_id,
+                        )
+                    _pending_order_backoff_cache.pop(order_id, None)
+                    logger.info(
+                        "Reconciliation settled stale pending order %s (amount=%s rub)",
+                        target_order.id,
+                        target_order.amount_rub,
                     )
                 elif status_res.is_paid:
-                    paid_order = await OrderService.mark_order_paid(
-                        order_session,
-                        order.id,
-                        external_id=external_id,
-                        paid_amount_rub=status_res.amount_rub,
-                    )
-                    target_order = paid_order or order
-                    alert_payload = _extract_manual_review_alert_after_mark_paid(
-                        target_order, external_id
-                    )
-                    if paid_order and paid_order.status == "paid":
-                        _pending_order_backoff_cache.pop(order_id, None)
-                        logger.info(
-                            "Reconciliation settled stale pending order %s (amount=%s rub)",
-                            order.id,
-                            order.amount_rub,
+                    if apply_res.manual_review_alert is not None:
+                        alert_payload = (
+                            apply_res.manual_review_alert["order_id"],
+                            apply_res.manual_review_alert["user_id"],
+                            apply_res.manual_review_alert["amount_rub"],
+                            str(apply_res.manual_review_alert["mismatch"]),
+                            external_id,
                         )
-                    else:
-                        _pending_order_backoff_cache[order_id] = time.monotonic()
-                        logger.info(
-                            "Reconciliation deferred stale pending order %s (underpaid or quarantined)",
-                            order.id,
-                        )
+                    _pending_order_backoff_cache[order_id] = time.monotonic()
                 elif status_res.is_canceled:
-                    OrderService.mark_order_canceled(
-                        order,
-                        reason="gateway_canceled",
-                        gateway_reason=status_res.cancellation_reason,
-                    )
                     _pending_order_backoff_cache.pop(order_id, None)
                     logger.info(
                         "Reconciliation canceled stale pending order %s (reason=%s)",
-                        order.id,
+                        target_order.id,
                         status_res.cancellation_reason,
                     )
 
             if refund_alert_info is not None:
-                await _send_reconciliation_refund_alert(refund_alert_info)
+                await _send_reconciliation_refund_alert(refund_alert_info, bot=bot)
             elif alert_payload is not None:
-                await _send_reconciliation_admin_alert(*alert_payload)
+                await _send_reconciliation_admin_alert(*alert_payload, bot=bot)
         except Exception as exc:
             _pending_order_backoff_cache[order_id] = time.monotonic()
             logger.warning(
@@ -1290,29 +1161,18 @@ async def _reconcile_stale_pending_orders() -> None:
             ]
 
         for exp_id, exp_user_id, exp_ext_id, exp_pm in expired_candidates:
-            paid_status = None
-            refunded_status = None
-            manual_review_reason: str | None = None
+            exp_status_res = None
             if exp_ext_id:
                 try:
                     gateway = get_payment_gateway(exp_pm)
-                    status_res = await gateway.check_payment_status(exp_ext_id)
-                    if getattr(status_res, "is_temporary_error", False):
+                    exp_status_res = await gateway.check_payment_status(exp_ext_id)
+                    if getattr(exp_status_res, "is_temporary_error", False):
                         logger.warning(
                             "Gateway temporary error before expiry for order %s (status=%s); skipping expiry",
                             exp_id,
-                            getattr(status_res, "status_str", "error"),
+                            getattr(exp_status_res, "status_str", "error"),
                         )
                         continue
-                    exp_is_partial = bool(getattr(status_res, "is_partial_refund", False))
-                    exp_is_refunded = bool(getattr(status_res, "is_refunded", False))
-                    exp_mismatch = getattr(status_res, "mismatch_reason", None)
-                    if exp_is_refunded or exp_is_partial:
-                        refunded_status = status_res
-                    elif exp_mismatch:
-                        manual_review_reason = str(exp_mismatch)
-                    elif status_res.is_paid:
-                        paid_status = status_res
                 except Exception as gw_exc:
                     logger.warning(
                         "Gateway check before expiry failed for order %s: %s; skipping expiry",
@@ -1338,63 +1198,34 @@ async def _reconcile_stale_pending_orders() -> None:
                     exp_order.metadata_.get("underpaid") or exp_order.metadata_.get("requires_manual_review")
                 ):
                     continue
-                if refunded_status is not None:
-                    updated_exp, should_alert = await OrderService.record_gateway_refund(
-                        order_session,
-                        exp_order,
-                        refunded_amount_rub=getattr(refunded_status, "refunded_amount_rub", None)
-                        or exp_order.amount_rub,
-                        is_partial=bool(getattr(refunded_status, "is_partial_refund", False)),
-                        cumulative_absolute=True,
-                        source="reconciliation_expiry",
+                fallback_reason = (
+                    "ambiguous_creation_timeout" if not exp_order.external_id else "order_expired_24h"
+                )
+                apply_res = await OrderService.apply_gateway_status(
+                    order_session,
+                    exp_order,
+                    exp_status_res,
+                    external_id=exp_ext_id,
+                    source="reconciliation_expiry",
+                    fallback_cancel_reason=fallback_reason,
+                )
+                if apply_res.refund_alert_needed:
+                    exp_refund_alert = build_refund_alert_info_from_order(
+                        apply_res.order, fallback_payment_id=exp_ext_id
                     )
-                    if should_alert:
-                        exp_refund_alert = _build_refund_alert_info_from_order(
-                            updated_exp, fallback_payment_id=exp_ext_id
-                        )
-                    logger.info("Reconciliation recorded refund on 24h+ pending order %s", exp_order.id)
-                elif manual_review_reason is not None:
-                    exp_alert_payload = _flag_order_manual_review(
-                        exp_order,
-                        reason=manual_review_reason,
-                        is_partial_refund=False,
-                        external_id=exp_ext_id,
-                    )
-                    logger.warning(
-                        "Reconciliation flagged 24h+ pending order %s for manual review (reason=%s)",
-                        exp_order.id,
-                        manual_review_reason,
-                    )
-                elif paid_status is not None:
-                    paid_order = await OrderService.mark_order_paid(
-                        order_session,
-                        exp_order.id,
-                        external_id=exp_ext_id,
-                        paid_amount_rub=paid_status.amount_rub,
-                    )
-                    exp_alert_payload = _extract_manual_review_alert_after_mark_paid(
-                        paid_order or exp_order, exp_ext_id
-                    )
-                    if paid_order and paid_order.status == "paid":
-                        logger.info("Reconciliation settled 24h+ pending order %s before expiry", exp_order.id)
-                    else:
-                        logger.warning(
-                            "Reconciliation deferred 24h+ pending order %s before expiry (quarantined)",
-                            exp_order.id,
-                        )
-                else:
-                    reason = "ambiguous_creation_timeout" if not exp_order.external_id else "order_expired_24h"
-                    OrderService.mark_order_canceled(exp_order, reason=reason)
-                    logger.info(
-                        "Reconciliation expired pending order %s (reason=%s)",
-                        exp_order.id,
-                        reason,
+                elif apply_res.manual_review_alert is not None:
+                    exp_alert_payload = (
+                        apply_res.manual_review_alert["order_id"],
+                        apply_res.manual_review_alert["user_id"],
+                        apply_res.manual_review_alert["amount_rub"],
+                        str(apply_res.manual_review_alert["mismatch"]),
+                        exp_ext_id,
                     )
 
             if exp_refund_alert is not None:
-                await _send_reconciliation_refund_alert(exp_refund_alert)
+                await _send_reconciliation_refund_alert(exp_refund_alert, bot=bot)
             elif exp_alert_payload is not None:
-                await _send_reconciliation_admin_alert(*exp_alert_payload)
+                await _send_reconciliation_admin_alert(*exp_alert_payload, bot=bot)
     except Exception as exc:
         logger.error("Error expiring ancient pending orders: %s", exc)
 

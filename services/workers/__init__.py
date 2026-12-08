@@ -5,7 +5,6 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 
-import aiohttp
 from aiogram import Bot
 from bot.texts.runtime.alerts import (
     ALERT_TITLE_CRITICAL_STOP,
@@ -25,31 +24,6 @@ from .notifications import subscription_notifications_loop
 from .traffic import traffic_sync_loop
 from .white_internet_reconciliation import white_internet_reconciliation_loop
 
-
-class _ExpectedNodeMonitorNetworkWarningFilter(logging.Filter):
-    """Keep expected healthcheck network failures out of WARNING logs."""
-
-    _EXPECTED = (aiohttp.ClientError, asyncio.TimeoutError, ConnectionError, OSError)
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if record.name != "services.workers.node_monitor" or record.levelno < logging.WARNING:
-            return True
-        if record.msg in {
-            "Healthcheck exception for server %s (%s): %s",
-            "Error reading server load for server %s: %s",
-        }:
-            args = record.args
-            exc = args[-1] if args else None
-            if isinstance(exc, self._EXPECTED):
-                return False
-        return True
-
-
-_node_monitor_logger = logging.getLogger("services.workers.node_monitor")
-
-
-if not any(isinstance(f, _ExpectedNodeMonitorNetworkWarningFilter) for f in _node_monitor_logger.filters):
-    _node_monitor_logger.addFilter(_ExpectedNodeMonitorNetworkWarningFilter())
 
 logger = logging.getLogger(__name__)
 shutdown_event = asyncio.Event()
@@ -94,7 +68,7 @@ _ALERT_SHUTDOWN_GRACE = 1.0
 
 
 def _traffic(bot): return traffic_sync_loop(bot, shutdown_event)
-def _cleanup(bot): return cleanup_expired_subscriptions_loop(shutdown_event)
+def _cleanup(bot): return cleanup_expired_subscriptions_loop(shutdown_event, bot=bot)
 def _notifications(bot): return subscription_notifications_loop(bot, shutdown_event)
 def _credit_notifications(bot): return credit_notifications_loop(bot, shutdown_event)
 def _heartbeat(bot): return heartbeat_loop(shutdown_event, heartbeat_allowed)

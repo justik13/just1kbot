@@ -62,6 +62,7 @@ from services.order_service import acquire_user_account_lock
 from services.referral_bonus import get_referral_tier
 from services.subscription import SubscriptionService
 from services.vless_subscription_service import VlessSubscriptionService
+from services.white_internet_service import WhiteInternetService
 from utils.datetime_helpers import now_utc
 
 
@@ -540,15 +541,14 @@ async def _revoke_wi_device_uuids(
     """Bump WI subscription version and queue revocation + inline sync for removed device UUIDs."""
     if wi_sub is None or not uuids:
         return
-    wi_sub = await white_internet_repo.get_subscription_with_lock(session, wi_sub.id) or wi_sub
-    await white_internet_repo.add_pending_revocation_uuids(session, wi_sub.id, uuids)
-    wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
-    if wi_sub.status in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.PENDING):
-        wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
-    await session.flush()
-    await queue_wi_revoke_uuids(session, wi_sub, uuids, context=context)
-    if wi_sub.status in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.PENDING):
-        await queue_wi_inline_sync(session, wi_sub, reason)
+    await WhiteInternetService.revoke_device_uuids(
+        session,
+        wi_sub,
+        uuids,
+        context=context,
+        reason=f"admin_{reason}",
+        sync_remaining=True,
+    )
 
 
 async def api_admin_user_devices_reset_handler(request: web.Request) -> web.Response:

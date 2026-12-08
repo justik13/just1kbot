@@ -736,74 +736,8 @@ function _moveNodeAtomically(container, node, referenceNode) {
     }
 }
 
-export async function renderSubscriptionSettingsView(body, state = null, onReloadNodes = null) {
-    const reqId = ++_subSettingsReqId;
-    if (_subViewAbortCtrl) {
-        _subViewAbortCtrl.abort();
-        _subViewAbortCtrl = null;
-    }
-    document.body?.classList.remove("is-reordering");
-    document.getElementById("subOrderMoveMenu")?.remove();
-
-    body.innerHTML = `<section class="card card-center"><div class="muted">Загрузка настроек подписки...</div></section>`;
-
-    const [incyResult, orderResult] = await Promise.allSettled([
-        api.getIncySettings(),
-        api.getSubscriptionOrder(),
-    ]);
-    if (reqId !== _subSettingsReqId || !body.isConnected || (state && (state.adminTab !== "subscription" || state.mode !== "admin"))) {
-        return;
-    }
-
-    if (incyResult.status !== "fulfilled") {
-        const err = incyResult.reason;
-        if (err && err.code === "init_data_expired") return;
-        showToast((err && err.message) || "Не удалось загрузить настройки подписки", "error");
-        body.innerHTML = `
-            <section class="card card-center">
-                <h2 class="card-title">Не удалось загрузить настройки подписки</h2>
-                <p class="muted">${escapeHtml((err && err.message) || "Ошибка запроса")}</p>
-                <button id="subSettingsRetryBtn" type="button" class="btn btn-primary btn-sm">Повторить</button>
-            </section>
-        `;
-        body.querySelector("#subSettingsRetryBtn")?.addEventListener("click", () => {
-            renderSubscriptionSettingsView(body, state, onReloadNodes);
-        });
-        return;
-    }
-
-    let current = (incyResult.value && incyResult.value.settings) || {};
-    const savedOrders = { combo: [], standard: [], bi: [] };
-    if (orderResult.status === "fulfilled") {
-        const rawOrders = orderResult.value?.orders;
-        if (rawOrders && typeof rawOrders === "object") {
-            savedOrders.combo = Array.isArray(rawOrders.combo) ? [...rawOrders.combo] : [];
-            savedOrders.standard = Array.isArray(rawOrders.standard) ? [...rawOrders.standard] : [];
-            savedOrders.bi = Array.isArray(rawOrders.bi) ? [...rawOrders.bi] : [];
-        } else if (Array.isArray(orderResult.value?.order)) {
-            savedOrders.combo = [...orderResult.value.order];
-        }
-    } else {
-        const orderErr = orderResult.reason;
-        if (orderErr && orderErr.code === "init_data_expired") return;
-        showToast("Не удалось загрузить сохранённый порядок серверов", "error");
-    }
-    const draftOrders = { combo: null, standard: null, bi: null };
-    const intervalValNum = Number(current.profile_update_interval || 6);
-    const intervalOptionsHtml = (() => {
-        const hasPreset = _UPDATE_INTERVAL_PRESETS.some((p) => p.value === intervalValNum);
-        const opts = _UPDATE_INTERVAL_PRESETS.map(
-            (p) => `<option value="${p.value}" ${p.value === intervalValNum ? "selected" : ""}>${escapeHtml(p.label)}</option>`
-        );
-        if (!hasPreset) {
-            opts.unshift(`<option value="${intervalValNum}" selected>${intervalValNum} ч (текущее)</option>`);
-        }
-        return opts.join("");
-    })();
-
-    const getAllNodes = () => (state && Array.isArray(state.nodes) ? state.nodes : []);
-
-    body.innerHTML = `
+function _buildSubSettingsViewHtml(current, intervalOptionsHtml) {
+    return `
         <section class="card">
             <h2 class="card-title">Оформление подписки (INCY / Happ)</h2>
             <div class="notice-box" id="subCardNoticePreview" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;"></div>
@@ -902,23 +836,9 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             <div id="subStubsList" class="stub-list"></div>
         </section>
     `;
+}
 
-    const abortCtrl = new AbortController();
-    _subViewAbortCtrl = abortCtrl;
-    const { signal } = abortCtrl;
-
-    const orderListEl = body.querySelector("#subOrderList");
-    const hiddenNodesEl = body.querySelector("#subHiddenNodesBlock");
-    const saveBarEl = body.querySelector("#subOrderSaveBar");
-    const saveOrderBtn = body.querySelector("#subOrderSaveBtn");
-    const resetOrderBtn = body.querySelector("#subOrderResetBtn");
-    const totalChipEl = body.querySelector("#subOrderTotalChip");
-    const liveStatusEl = body.querySelector("#subOrderLiveStatus");
-    const profileHintEl = body.querySelector("#subOrderProfileHint");
-    const presetsRowEl = body.querySelector("#subOrderPresetsRow");
-    const stubsListEl = body.querySelector("#subStubsList");
-    const resetAllStubsBtn = body.querySelector("#resetAllStubsBtn");
-
+function _renderSubNoticePreview(body) {
     const noticeEl = body.querySelector("#subCardNoticePreview");
     const announceModeEl = body.querySelector("#subAnnounceMode");
     const announceTextareaEl = body.querySelector("#subAnnounce");
@@ -926,48 +846,51 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
     const announceCounterEl = body.querySelector("#subAnnounceCounter");
     const announceHintEl = body.querySelector("#subAnnounceHint");
 
-    const renderNoticePreview = () => {
-        const title = String(body.querySelector("#subProfileTitle")?.value || "\u2726 Just1k").trim() || "\u2726 Just1k";
-        const interval = Number(body.querySelector("#subUpdateInterval")?.value ?? 6);
-        const showDev = Boolean(body.querySelector("#subShowDevices")?.checked);
-        const annMode = String(announceModeEl?.value || "append");
-        const customAnnounce = String(announceTextareaEl?.value || "").trim();
+    const title = String(body.querySelector("#subProfileTitle")?.value || "\u2726 Just1k").trim() || "\u2726 Just1k";
+    const interval = Number(body.querySelector("#subUpdateInterval")?.value ?? 6);
+    const showDev = Boolean(body.querySelector("#subShowDevices")?.checked);
+    const annMode = String(announceModeEl?.value || "append");
+    const customAnnounce = String(announceTextareaEl?.value || "").trim();
 
-        if (annMode === "replace") {
-            announceLabelEl.textContent = "Текст баннера (вместо авто-статуса)";
-            announceTextareaEl.placeholder = "Заменит авто-статус полностью. Пусто = останется авто-статус.";
-        } else {
-            announceLabelEl.textContent = "Дополнительный текст баннера";
-            announceTextareaEl.placeholder = "Оставьте пустым — будет только авто-статус (дни + ГБ). Напишете текст — допишется снизу.";
-        }
+    if (annMode === "replace") {
+        announceLabelEl.textContent = "Текст баннера (вместо авто-статуса)";
+        announceTextareaEl.placeholder = "Заменит авто-статус полностью. Пусто = останется авто-статус.";
+    } else {
+        announceLabelEl.textContent = "Дополнительный текст баннера";
+        announceTextareaEl.placeholder = "Оставьте пустым — будет только авто-статус (дни + ГБ). Напишете текст — допишется снизу.";
+    }
 
-        const composed = _composeAnnouncePreviewText({
-            mode: annMode,
-            customText: customAnnounce,
-            showDev,
-        });
-        announceCounterEl.textContent = `${composed.length} / 200`;
-        announceCounterEl.style.color = composed.length >= 200 ? "var(--accent-amber)" : "";
-        if (annMode === "append" && customAnnounce && composed.length >= 200) {
-            announceHintEl.textContent = "В сумме с авто-статусом достигнут лимит Happ (200 симв.) — хвост обрежется.";
-            announceHintEl.style.color = "var(--accent-amber)";
-        } else {
-            announceHintEl.textContent = "Максимум 200 символов суммарно в Happ.";
-            announceHintEl.style.color = "";
-        }
+    const composed = _composeAnnouncePreviewText({ mode: annMode, customText: customAnnounce, showDev });
+    announceCounterEl.textContent = `${composed.length} / 200`;
+    announceCounterEl.style.color = composed.length >= 200 ? "var(--accent-amber)" : "";
+    if (annMode === "append" && customAnnounce && composed.length >= 200) {
+        announceHintEl.textContent = "В сумме с авто-статусом достигнут лимит Happ (200 симв.) — хвост обрежется.";
+        announceHintEl.style.color = "var(--accent-amber)";
+    } else {
+        announceHintEl.textContent = "Максимум 200 символов суммарно в Happ.";
+        announceHintEl.style.color = "";
+    }
 
-        const annHtml = escapeHtml(composed).replaceAll("\n", "<br>");
-        noticeEl.innerHTML = `
-            <strong>Пример карточки в INCY / Happ:</strong>
-            <span><b>${escapeHtml(title)}</b> <span class="muted">(Profile-Title, автообновление ${escapeHtml(String(interval))} ч)</span></span>
-            <span><span class="mono">${annHtml}</span> <span class="muted">(Announce)</span></span>
-            <span>Кнопки: <b>Поддержка</b> (Support-Url) • <b>Канал / Бот</b> (Announce-Url)</span>
-        `;
-    };
-    body.querySelector("#subSettingsForm")?.addEventListener("input", renderNoticePreview);
-    body.querySelector("#subSettingsForm")?.addEventListener("change", renderNoticePreview);
-    renderNoticePreview();
+    const annHtml = escapeHtml(composed).replaceAll("\n", "<br>");
+    noticeEl.innerHTML = `
+        <strong>Пример карточки в INCY / Happ:</strong>
+        <span><b>${escapeHtml(title)}</b> <span class="muted">(Profile-Title, автообновление ${escapeHtml(String(interval))} ч)</span></span>
+        <span><span class="mono">${annHtml}</span> <span class="muted">(Announce)</span></span>
+        <span>Кнопки: <b>Поддержка</b> (Support-Url) • <b>Канал / Бот</b> (Announce-Url)</span>
+    `;
+}
 
+function _createSubOrderSortable({
+    body,
+    orderListEl,
+    saveBarEl,
+    totalChipEl,
+    liveStatusEl,
+    draftOrders,
+    onEditItem,
+    signal,
+    abortCtrl,
+}) {
     const moveMenuEl = document.createElement("div");
     moveMenuEl.id = "subOrderMoveMenu";
     moveMenuEl.className = "sub-move-menu";
@@ -994,10 +917,7 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
     const getCurrentKeys = () => getOrderRows().map((el) => el.dataset.key);
     const isOrderDirty = () => {
         const cur = getCurrentKeys();
-        return (
-            cur.length !== baselineOrder.length ||
-            cur.some((k, idx) => k !== baselineOrder[idx])
-        );
+        return cur.length !== baselineOrder.length || cur.some((k, idx) => k !== baselineOrder[idx]);
     };
 
     const syncPositionsAndControls = () => {
@@ -1123,9 +1043,7 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         const pointerInListY = clientY - listRect.top - orderListEl.clientTop;
         const rows = getOrderRows().filter((el) => el !== activeDrag.row);
         for (const sibling of rows) {
-            if (pointerInListY < sibling.offsetTop + sibling.offsetHeight / 2) {
-                return sibling;
-            }
+            if (pointerInListY < sibling.offsetTop + sibling.offsetHeight / 2) return sibling;
         }
         return null;
     };
@@ -1144,13 +1062,9 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
                 ? dragged.previousElementSibling
                 : refNode.previousElementSibling;
             const refRect = refNode.getBoundingClientRect();
-            markerY = prev
-                ? (prev.getBoundingClientRect().bottom + refRect.top) / 2
-                : refRect.top - 4;
+            markerY = prev ? (prev.getBoundingClientRect().bottom + refRect.top) / 2 : refRect.top - 4;
         } else {
-            const last = rows[rows.length - 1] === dragged
-                ? dragged.previousElementSibling
-                : rows[rows.length - 1];
+            const last = rows[rows.length - 1] === dragged ? dragged.previousElementSibling : rows[rows.length - 1];
             markerY = last ? last.getBoundingClientRect().bottom + 4 : listRect.bottom;
         }
         orderListEl.setAttribute("data-drop", "");
@@ -1262,14 +1176,7 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             </span>
             <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
         `;
-        editBtn.addEventListener("click", () => {
-            if (item.isAuto) {
-                _openAutoCardModal(item.autoCfg, current, getAllNodes(), renderOrderSection);
-            } else {
-                const focusRoute = item.contour === "standard" ? "standard" : item.cdn;
-                openLocationSubModal(item.node, handleLocationSaved, { focusRoute });
-            }
-        });
+        editBtn.addEventListener("click", () => onEditItem(item));
 
         handleBtn.addEventListener("pointerdown", (e) => {
             if (e.button !== 0 || activeDrag) return;
@@ -1364,121 +1271,6 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         return row;
     };
 
-    const renderOrderSection = () => {
-        if (!orderListEl.isConnected) return;
-        closeMoveMenu();
-        const prof = currentOrderProfile || "combo";
-        body.querySelectorAll("[data-sub-order-profile]").forEach((btn) => {
-            const active = btn.dataset.subOrderProfile === prof;
-            btn.classList.toggle("active", active);
-            btn.setAttribute("aria-selected", String(active));
-        });
-        if (profileHintEl) {
-            profileHintEl.textContent = _PROFILE_HINTS[prof] || "";
-        }
-        if (presetsRowEl) {
-            const presetButtons = prof === "combo"
-                ? [
-                    ["std_first", "Стандарт, затем БИ"],
-                    ["bi_first", "БИ, затем Стандарт"],
-                    ["by_country", "По странам"],
-                ]
-                : prof === "standard"
-                    ? [
-                        ["auto_top", "Авто наверх"],
-                        ["by_country", "По странам"],
-                    ]
-                    : [
-                        ["yandex_first", "Сначала Yandex"],
-                        ["auto_top", "Авто наверх"],
-                        ["by_country", "По странам"],
-                    ];
-            presetsRowEl.innerHTML = `<span class="meta-text">Собрать:</span>${presetButtons.map(([id, label]) => `<button type="button" class="pill-btn" data-sub-preset="${id}">${escapeHtml(label)}</button>`).join("")}`;
-        }
-
-        const { itemsMap, activeOrder, normalizedSaved, hiddenNodes, hiddenAutoCards } = _buildSubscriptionRouteItems(
-            getAllNodes(),
-            savedOrders,
-            draftOrders,
-            current,
-            prof
-        );
-        currentItemsMap = itemsMap;
-        baselineOrder = normalizedSaved;
-        orderListEl.innerHTML = "";
-        if (!activeOrder.length) {
-            orderListEl.innerHTML = `<div class="muted" style="text-align:center; padding:16px;">Нет маршрутов для этого тарифа. Включите Стандарт, БИ или карточку «Авто».</div>`;
-        } else {
-            activeOrder.forEach((key) => {
-                const item = itemsMap.get(key);
-                if (item) orderListEl.appendChild(buildOrderRow(item));
-            });
-        }
-
-        if (hiddenAutoCards.length || hiddenNodes.length) {
-            hiddenNodesEl.hidden = false;
-            hiddenNodesEl.innerHTML = `<div class="meta-text">Скрыты для «${escapeHtml(_PROFILE_LABELS[prof] || prof)}» (тап — настроить)</div>`;
-            hiddenAutoCards.forEach((cfg) => {
-                const btn = document.createElement("button");
-                btn.type = "button";
-                btn.className = "sub-hidden-node-row";
-                const autoTitle = cfg.title || cfg.default_title || (cfg.contour === "standard" ? "⚡ Авто · Стандарт" : "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ");
-                btn.innerHTML = `
-                    <span style="display:flex; align-items:center; gap:8px; min-width:0;">
-                        <span class="auto-bolt-badge" aria-hidden="true">${_BOLT_ICON}</span>
-                        <span style="font-weight:600; color:var(--text-primary);">${escapeHtml(autoTitle)}</span>
-                        <span class="chip chip-muted" style="padding:2px 8px; font-size:11px;">Авто · Выкл</span>
-                    </span>
-                    <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
-                `;
-                btn.addEventListener("click", () => _openAutoCardModal(cfg, current, getAllNodes(), renderOrderSection));
-                hiddenNodesEl.appendChild(btn);
-            });
-            hiddenNodes.forEach((node) => {
-                const btn = document.createElement("button");
-                btn.type = "button";
-                btn.className = "sub-hidden-node-row";
-                btn.innerHTML = `
-                    <span style="display:flex; align-items:center; gap:8px; min-width:0;">
-                        ${renderFlagHtml(node.country_flag || node.location_code || "", 18)}
-                        <span style="font-weight:600; color:var(--text-primary);">${escapeHtml(node.vless_name || node.name)}</span>
-                        <span class="chip chip-muted" style="padding:2px 8px; font-size:11px;">Скрыта</span>
-                    </span>
-                    <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
-                `;
-                btn.addEventListener("click", () => openLocationSubModal(node, handleLocationSaved));
-                hiddenNodesEl.appendChild(btn);
-            });
-        } else {
-            hiddenNodesEl.hidden = true;
-            hiddenNodesEl.innerHTML = "";
-        }
-
-        syncPositionsAndControls();
-    };
-
-    async function handleLocationSaved() {
-        // Re-render only the server order card so unsaved edits in #subSettingsForm stay intact
-        renderOrderSection();
-        if (state && Array.isArray(state.nodes)) {
-            try {
-                const res = await api.listNodes();
-                if (reqId !== _subSettingsReqId || !body.isConnected || state.adminTab !== "subscription" || state.mode !== "admin") {
-                    return;
-                }
-                if (res && Array.isArray(res.nodes)) {
-                    state.nodes = res.nodes;
-                    state.nodesLoaded = true;
-                    renderOrderSection();
-                }
-            } catch {
-                // Local updated node fields are already rendered above
-            }
-        } else if (typeof onReloadNodes === "function") {
-            await onReloadNodes({ skipRender: true });
-        }
-    }
-
     const applySortedOrder = (newKeys) => {
         const rowByKey = new Map(getOrderRows().map((el) => [el.dataset.key, el]));
         newKeys.forEach((k) => {
@@ -1488,196 +1280,156 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         syncPositionsAndControls();
     };
 
-    body.querySelectorAll("[data-sub-order-profile]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            const nextProfile = btn.dataset.subOrderProfile;
-            if (!nextProfile || nextProfile === currentOrderProfile) return;
-            currentOrderProfile = nextProfile;
-            renderOrderSection();
-        });
-    });
-
-    presetsRowEl?.addEventListener("click", (e) => {
-        const btn = e.target.closest("[data-sub-preset]");
-        if (!btn || btn.disabled) return;
-        const curKeys = getCurrentKeys();
-        const cur = curKeys.map((k) => currentItemsMap.get(k)).filter(Boolean);
-        const preset = btn.dataset.subPreset;
-        const rankByPreset = (item) => {
-            if (preset === "std_first") {
-                return item.isAuto
-                    ? (item.contour === "standard" ? 0 : 2)
-                    : (item.contour === "standard" ? 1 : item.cdn === "cdn_yandex" ? 3 : 4);
-            }
-            if (preset === "bi_first") {
-                return item.isAuto
-                    ? (item.contour === "bi" ? 0 : 3)
-                    : (item.cdn === "cdn_yandex" ? 1 : item.cdn === "cdn_turboflare" ? 2 : 4);
-            }
-            if (preset === "yandex_first") {
-                return item.isAuto ? 0 : (item.cdn === "cdn_yandex" ? 1 : 2);
-            }
-            if (preset === "auto_top") {
-                return item.isAuto ? 0 : 1;
-            }
-            return item.isAuto
-                ? (item.contour === "standard" ? 0 : 1)
-                : (item.contour === "standard" ? 2 : item.cdn === "cdn_yandex" ? 3 : 4);
-        };
-        const sorted = [...cur].sort((a, b) => {
-            if (preset === "by_country") {
-                if (a.isAuto !== b.isAuto) return a.isAuto ? -1 : 1;
-                if (a.isAuto && b.isAuto) return rankByPreset(a) - rankByPreset(b);
-                return Number(a.node?.id || 0) - Number(b.node?.id || 0) || rankByPreset(a) - rankByPreset(b);
-            }
-            return rankByPreset(a) - rankByPreset(b) || Number(a.node?.id || 0) - Number(b.node?.id || 0);
-        });
-        const nextKeys = sorted.map((x) => x.key);
-        const unchanged = nextKeys.length === curKeys.length && nextKeys.every((k, i) => k === curKeys[i]);
-        if (unchanged) {
-            showToast("Список уже отсортирован по этому шаблону");
-            return;
-        }
-        showConfirmModal({
-            title: `Собрать список: «${btn.textContent.trim()}»?`,
-            message: `Текущий порядок на вкладке «${_PROFILE_LABELS[currentOrderProfile]}» будет перестроен (изменения применятся после нажатия «Сохранить порядок»).`,
-            confirmText: "Применить шаблон",
-            cancelText: "Отмена",
-            onConfirm: () => {
-                applySortedOrder(nextKeys);
-                showToast(`Применён шаблон «${btn.textContent.trim()}»`);
-            },
-        });
-    });
-
-    saveOrderBtn.addEventListener("click", async () => {
-        const orderToSave = getCurrentKeys();
-        const targetProfile = currentOrderProfile || "combo";
-        await withButtonLoading(saveOrderBtn, "Сохранение...", async () => {
-            try {
-                const res = await api.updateSubscriptionOrder(orderToSave, targetProfile);
-                savedOrders[targetProfile] = Array.isArray(res?.order) ? [...res.order] : [...orderToSave];
-                draftOrders[targetProfile] = null;
-                renderOrderSection();
-                showToast(`Порядок для «${_PROFILE_LABELS[targetProfile]}» сохранён`);
-            } catch (err) {
-                showToast((err && err.message) || "Ошибка сохранения порядка", "error");
-            }
-        });
-    });
-
-    resetOrderBtn.addEventListener("click", () => {
-        showConfirmModal({
-            title: "Сбросить несохранённый порядок?",
-            message: `Перестановки на вкладке «${_PROFILE_LABELS[currentOrderProfile]}» вернутся к последнему сохранённому варианту.`,
-            confirmText: "Сбросить",
-            cancelText: "Отмена",
-            isDestructive: true,
-            onConfirm: () => {
-                draftOrders[currentOrderProfile] = null;
-                applySortedOrder(baselineOrder);
-                showToast("Изменения порядка сброшены");
-            },
-        });
-    });
-
-    function renderStubsSection() {
-        const activeGroup = currentStubGroup || "full";
-        body.querySelectorAll("[data-sub-stub-group]").forEach((btn) => {
-            const active = btn.dataset.subStubGroup === activeGroup;
-            btn.classList.toggle("active", active);
-            btn.setAttribute("aria-selected", String(active));
-        });
-        const allStubs = Array.isArray(current.stubs) ? current.stubs : [];
-        const anyModified = allStubs.some(
-            (s) =>
-                s.title !== s.default_title ||
-                (s.desc || "") !== (s.default_desc || "") ||
-                (s.announce ?? null) !== (s.default_announce ?? null)
-        );
-        if (resetAllStubsBtn) resetAllStubsBtn.disabled = !anyModified;
-
-        const items = allStubs.filter((s) => s.group === activeGroup);
-        stubsListEl.innerHTML = "";
-        items.forEach((stub) => {
-            const isModified =
-                stub.title !== stub.default_title ||
-                (stub.desc || "") !== (stub.default_desc || "") ||
-                (stub.announce ?? null) !== (stub.default_announce ?? null);
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "stub-row";
-            const subLine =
-                stub.default_announce != null
-                    ? `${_formatStubPreviewText(stub.title)} · ${_formatStubPreviewText(stub.announce)}`
-                    : `${_formatStubPreviewText(stub.title)} (${_formatStubPreviewText(stub.desc)})`;
-            btn.innerHTML = `
-                <span class="stub-row-main">
-                    <span class="stub-row-title">
-                        <span>${escapeHtml(stub.label)}</span>
-                        ${isModified ? `<span class="chip chip-ok" style="padding:1px 6px; font-size:10px;">Изменено</span>` : ""}
-                    </span>
-                    <span class="stub-row-sub">${escapeHtml(subLine)}</span>
-                </span>
-                <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
-            `;
-            btn.addEventListener("click", () => _openStubModal(stub, current, renderStubsSection));
-            stubsListEl.appendChild(btn);
-        });
-    }
-
-    body.querySelectorAll("[data-sub-stub-group]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            currentStubGroup = btn.dataset.subStubGroup;
-            renderStubsSection();
-        });
-    });
-
-    resetAllStubsBtn?.addEventListener("click", () => {
-        const allStubs = Array.isArray(current.stubs) ? current.stubs : [];
-        if (!allStubs.length) return;
-        showConfirmModal({
-            title: "Сбросить все тексты заглушек?",
-            message: "Все отредактированные названия и баннеры заглушек вернутся к исходным текстам по умолчанию.",
-            confirmText: "Сбросить все",
-            cancelText: "Отмена",
-            isDestructive: true,
-            onConfirm: async () => {
-                const resetPayload = {};
-                allStubs.forEach((s) => {
-                    const entry = { title: s.default_title, desc: s.default_desc };
-                    if (s.default_announce != null) entry.announce = s.default_announce;
-                    resetPayload[s.key] = entry;
+    return {
+        closeMoveMenu,
+        getCurrentKeys,
+        getCurrentItemsMap: () => currentItemsMap,
+        getBaselineOrder: () => baselineOrder,
+        applySortedOrder,
+        renderList(itemsMap, activeOrder, normalizedSaved) {
+            currentItemsMap = itemsMap;
+            baselineOrder = normalizedSaved;
+            orderListEl.innerHTML = "";
+            if (!activeOrder.length) {
+                orderListEl.innerHTML = `<div class="muted" style="text-align:center; padding:16px;">Нет маршрутов для этого тарифа. Включите Стандарт, БИ или карточку «Авто».</div>`;
+            } else {
+                activeOrder.forEach((key) => {
+                    const item = itemsMap.get(key);
+                    if (item) orderListEl.appendChild(buildOrderRow(item));
                 });
-                try {
-                    const res = await api.updateIncySettings({ stub_texts: resetPayload });
-                    if (res && res.settings) Object.assign(current, res.settings);
-                    renderStubsSection();
-                    showToast("Все заглушки сброшены до дефолта");
-                } catch (err) {
-                    showToast(err.message || "Не удалось сбросить заглушки", "error");
-                }
-            },
-        });
-    });
+            }
+            syncPositionsAndControls();
+        },
+    };
+}
 
-    renderOrderSection();
-    renderStubsSection();
-
-    if (state && state.pendingSubscriptionNodeId != null) {
-        const targetId = state.pendingSubscriptionNodeId;
-        state.pendingSubscriptionNodeId = null;
-        const targetNode = getAllNodes().find((n) => Number(n.id) === Number(targetId));
-        if (targetNode) {
-            requestAnimationFrame(() => {
-                body.querySelector("#subOrderCard")?.scrollIntoView({ behavior: "auto", block: "start" });
-                openLocationSubModal(targetNode, handleLocationSaved);
-            });
-        }
+function _renderHiddenSubNodesBlock({
+    hiddenNodesEl,
+    hiddenAutoCards,
+    hiddenNodes,
+    prof,
+    current,
+    getAllNodes,
+    renderOrderSection,
+    handleLocationSaved,
+}) {
+    if (!hiddenAutoCards.length && !hiddenNodes.length) {
+        hiddenNodesEl.hidden = true;
+        hiddenNodesEl.innerHTML = "";
+        return;
     }
+    hiddenNodesEl.hidden = false;
+    hiddenNodesEl.innerHTML = `<div class="meta-text">Скрыты для «${escapeHtml(_PROFILE_LABELS[prof] || prof)}» (тап — настроить)</div>`;
+    hiddenAutoCards.forEach((cfg) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "sub-hidden-node-row";
+        const autoTitle = cfg.title || cfg.default_title || (cfg.contour === "standard" ? "⚡ Авто · Стандарт" : "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ");
+        btn.innerHTML = `
+            <span style="display:flex; align-items:center; gap:8px; min-width:0;">
+                <span class="auto-bolt-badge" aria-hidden="true">${_BOLT_ICON}</span>
+                <span style="font-weight:600; color:var(--text-primary);">${escapeHtml(autoTitle)}</span>
+                <span class="chip chip-muted" style="padding:2px 8px; font-size:11px;">Авто · Выкл</span>
+            </span>
+            <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
+        `;
+        btn.addEventListener("click", () => _openAutoCardModal(cfg, current, getAllNodes(), renderOrderSection));
+        hiddenNodesEl.appendChild(btn);
+    });
+    hiddenNodes.forEach((node) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "sub-hidden-node-row";
+        btn.innerHTML = `
+            <span style="display:flex; align-items:center; gap:8px; min-width:0;">
+                ${renderFlagHtml(node.country_flag || node.location_code || "", 18)}
+                <span style="font-weight:600; color:var(--text-primary);">${escapeHtml(node.vless_name || node.name)}</span>
+                <span class="chip chip-muted" style="padding:2px 8px; font-size:11px;">Скрыта</span>
+            </span>
+            <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
+        `;
+        btn.addEventListener("click", () => openLocationSubModal(node, handleLocationSaved));
+        hiddenNodesEl.appendChild(btn);
+    });
+}
 
+function _presetSortRank(preset, item) {
+    if (preset === "std_first") {
+        return item.isAuto
+            ? (item.contour === "standard" ? 0 : 2)
+            : (item.contour === "standard" ? 1 : item.cdn === "cdn_yandex" ? 3 : 4);
+    }
+    if (preset === "bi_first") {
+        return item.isAuto
+            ? (item.contour === "bi" ? 0 : 3)
+            : (item.cdn === "cdn_yandex" ? 1 : item.cdn === "cdn_turboflare" ? 2 : 4);
+    }
+    if (preset === "yandex_first") {
+        return item.isAuto ? 0 : (item.cdn === "cdn_yandex" ? 1 : 2);
+    }
+    if (preset === "auto_top") {
+        return item.isAuto ? 0 : 1;
+    }
+    return item.isAuto
+        ? (item.contour === "standard" ? 0 : 1)
+        : (item.contour === "standard" ? 2 : item.cdn === "cdn_yandex" ? 3 : 4);
+}
+
+function _renderSubStubsSection(body, current) {
+    const stubsListEl = body.querySelector("#subStubsList");
+    const resetAllStubsBtn = body.querySelector("#resetAllStubsBtn");
+    const activeGroup = currentStubGroup || "full";
+    body.querySelectorAll("[data-sub-stub-group]").forEach((btn) => {
+        const active = btn.dataset.subStubGroup === activeGroup;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", String(active));
+    });
+    const allStubs = Array.isArray(current.stubs) ? current.stubs : [];
+    const anyModified = allStubs.some(
+        (s) =>
+            s.title !== s.default_title ||
+            (s.desc || "") !== (s.default_desc || "") ||
+            (s.announce ?? null) !== (s.default_announce ?? null)
+    );
+    if (resetAllStubsBtn) resetAllStubsBtn.disabled = !anyModified;
+
+    const items = allStubs.filter((s) => s.group === activeGroup);
+    stubsListEl.innerHTML = "";
+    items.forEach((stub) => {
+        const isModified =
+            stub.title !== stub.default_title ||
+            (stub.desc || "") !== (stub.default_desc || "") ||
+            (stub.announce ?? null) !== (stub.default_announce ?? null);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "stub-row";
+        const subLine =
+            stub.default_announce != null
+                ? `${_formatStubPreviewText(stub.title)} · ${_formatStubPreviewText(stub.announce)}`
+                : `${_formatStubPreviewText(stub.title)} (${_formatStubPreviewText(stub.desc)})`;
+        btn.innerHTML = `
+            <span class="stub-row-main">
+                <span class="stub-row-title">
+                    <span>${escapeHtml(stub.label)}</span>
+                    ${isModified ? `<span class="chip chip-ok" style="padding:1px 6px; font-size:10px;">Изменено</span>` : ""}
+                </span>
+                <span class="stub-row-sub">${escapeHtml(subLine)}</span>
+            </span>
+            <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
+        `;
+        btn.addEventListener("click", () => _openStubModal(stub, current, () => _renderSubStubsSection(body, current)));
+        stubsListEl.appendChild(btn);
+    });
+}
+
+function _bindSubSettingsForm(body, current, renderOrderSection) {
     const form = body.querySelector("#subSettingsForm");
-    form.addEventListener("submit", async (e) => {
+    const onInputChange = () => _renderSubNoticePreview(body);
+    form?.addEventListener("input", onInputChange);
+    form?.addEventListener("change", onInputChange);
+    _renderSubNoticePreview(body);
+
+    form?.addEventListener("submit", async (e) => {
         e.preventDefault();
         const fd = new FormData(form);
         const intervalInput = form.querySelector("#subUpdateInterval");
@@ -1707,12 +1459,8 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         await withButtonLoading(btn, "Сохранение...", async () => {
             try {
                 const res = await api.updateIncySettings(payload);
-                if (res && res.settings) {
-                    Object.assign(current, res.settings);
-                } else {
-                    Object.assign(current, payload);
-                }
-                renderNoticePreview();
+                Object.assign(current, (res && res.settings) || payload);
+                _renderSubNoticePreview(body);
                 renderOrderSection();
                 showToast("Настройки оформления сохранены");
             } catch (err) {
@@ -1720,6 +1468,292 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             }
         });
     });
+}
+
+export async function renderSubscriptionSettingsView(body, state = null, onReloadNodes = null) {
+    const reqId = ++_subSettingsReqId;
+    if (_subViewAbortCtrl) {
+        _subViewAbortCtrl.abort();
+        _subViewAbortCtrl = null;
+    }
+    document.body?.classList.remove("is-reordering");
+    document.getElementById("subOrderMoveMenu")?.remove();
+
+    body.innerHTML = `<section class="card card-center"><div class="muted">Загрузка настроек подписки...</div></section>`;
+
+    const [incyResult, orderResult] = await Promise.allSettled([
+        api.getIncySettings(),
+        api.getSubscriptionOrder(),
+    ]);
+    if (reqId !== _subSettingsReqId || !body.isConnected || (state && (state.adminTab !== "subscription" || state.mode !== "admin"))) {
+        return;
+    }
+
+    if (incyResult.status !== "fulfilled") {
+        const err = incyResult.reason;
+        if (err && err.code === "init_data_expired") return;
+        showToast((err && err.message) || "Не удалось загрузить настройки подписки", "error");
+        body.innerHTML = `
+            <section class="card card-center">
+                <h2 class="card-title">Не удалось загрузить настройки подписки</h2>
+                <p class="muted">${escapeHtml((err && err.message) || "Ошибка запроса")}</p>
+                <button id="subSettingsRetryBtn" type="button" class="btn btn-primary btn-sm">Повторить</button>
+            </section>
+        `;
+        body.querySelector("#subSettingsRetryBtn")?.addEventListener("click", () => {
+            renderSubscriptionSettingsView(body, state, onReloadNodes);
+        });
+        return;
+    }
+
+    const current = (incyResult.value && incyResult.value.settings) || {};
+    const savedOrders = { combo: [], standard: [], bi: [] };
+    if (orderResult.status === "fulfilled") {
+        const rawOrders = orderResult.value?.orders;
+        if (rawOrders && typeof rawOrders === "object") {
+            savedOrders.combo = Array.isArray(rawOrders.combo) ? [...rawOrders.combo] : [];
+            savedOrders.standard = Array.isArray(rawOrders.standard) ? [...rawOrders.standard] : [];
+            savedOrders.bi = Array.isArray(rawOrders.bi) ? [...rawOrders.bi] : [];
+        } else if (Array.isArray(orderResult.value?.order)) {
+            savedOrders.combo = [...orderResult.value.order];
+        }
+    } else {
+        const orderErr = orderResult.reason;
+        if (orderErr && orderErr.code === "init_data_expired") return;
+        showToast("Не удалось загрузить сохранённый порядок серверов", "error");
+    }
+
+    const draftOrders = { combo: null, standard: null, bi: null };
+    const intervalValNum = Number(current.profile_update_interval || 6);
+    const hasPreset = _UPDATE_INTERVAL_PRESETS.some((p) => p.value === intervalValNum);
+    const intervalOptions = _UPDATE_INTERVAL_PRESETS.map(
+        (p) => `<option value="${p.value}" ${p.value === intervalValNum ? "selected" : ""}>${escapeHtml(p.label)}</option>`
+    );
+    if (!hasPreset) {
+        intervalOptions.unshift(`<option value="${intervalValNum}" selected>${intervalValNum} ч (текущее)</option>`);
+    }
+
+    body.innerHTML = _buildSubSettingsViewHtml(current, intervalOptions.join(""));
+
+    const abortCtrl = new AbortController();
+    _subViewAbortCtrl = abortCtrl;
+    const { signal } = abortCtrl;
+    const getAllNodes = () => (state && Array.isArray(state.nodes) ? state.nodes : []);
+
+    const orderListEl = body.querySelector("#subOrderList");
+    const hiddenNodesEl = body.querySelector("#subHiddenNodesBlock");
+    const saveBarEl = body.querySelector("#subOrderSaveBar");
+    const saveOrderBtn = body.querySelector("#subOrderSaveBtn");
+    const resetOrderBtn = body.querySelector("#subOrderResetBtn");
+    const totalChipEl = body.querySelector("#subOrderTotalChip");
+    const liveStatusEl = body.querySelector("#subOrderLiveStatus");
+    const profileHintEl = body.querySelector("#subOrderProfileHint");
+    const presetsRowEl = body.querySelector("#subOrderPresetsRow");
+    const resetAllStubsBtn = body.querySelector("#resetAllStubsBtn");
+
+    let sortable;
+    async function handleLocationSaved() {
+        renderOrderSection();
+        if (state && Array.isArray(state.nodes)) {
+            try {
+                const res = await api.listNodes();
+                if (reqId !== _subSettingsReqId || !body.isConnected || state.adminTab !== "subscription" || state.mode !== "admin") {
+                    return;
+                }
+                if (res && Array.isArray(res.nodes)) {
+                    state.nodes = res.nodes;
+                    state.nodesLoaded = true;
+                    renderOrderSection();
+                }
+            } catch {
+                // Local updated node fields are already rendered above
+            }
+        } else if (typeof onReloadNodes === "function") {
+            await onReloadNodes({ skipRender: true });
+        }
+    }
+
+    function renderOrderSection() {
+        if (!orderListEl.isConnected) return;
+        sortable.closeMoveMenu();
+        const prof = currentOrderProfile || "combo";
+        body.querySelectorAll("[data-sub-order-profile]").forEach((btn) => {
+            const active = btn.dataset.subOrderProfile === prof;
+            btn.classList.toggle("active", active);
+            btn.setAttribute("aria-selected", String(active));
+        });
+        if (profileHintEl) profileHintEl.textContent = _PROFILE_HINTS[prof] || "";
+        if (presetsRowEl) {
+            const presetButtons = prof === "combo"
+                ? [["std_first", "Стандарт, затем БИ"], ["bi_first", "БИ, затем Стандарт"], ["by_country", "По странам"]]
+                : prof === "standard"
+                    ? [["auto_top", "Авто наверх"], ["by_country", "По странам"]]
+                    : [["yandex_first", "Сначала Yandex"], ["auto_top", "Авто наверх"], ["by_country", "По странам"]];
+            presetsRowEl.innerHTML = `<span class="meta-text">Собрать:</span>${presetButtons.map(([id, label]) => `<button type="button" class="pill-btn" data-sub-preset="${id}">${escapeHtml(label)}</button>`).join("")}`;
+        }
+
+        const { itemsMap, activeOrder, normalizedSaved, hiddenNodes, hiddenAutoCards } = _buildSubscriptionRouteItems(
+            getAllNodes(),
+            savedOrders,
+            draftOrders,
+            current,
+            prof
+        );
+        sortable.renderList(itemsMap, activeOrder, normalizedSaved);
+        _renderHiddenSubNodesBlock({
+            hiddenNodesEl,
+            hiddenAutoCards,
+            hiddenNodes,
+            prof,
+            current,
+            getAllNodes,
+            renderOrderSection,
+            handleLocationSaved,
+        });
+    }
+
+    sortable = _createSubOrderSortable({
+        body,
+        orderListEl,
+        saveBarEl,
+        totalChipEl,
+        liveStatusEl,
+        draftOrders,
+        signal,
+        abortCtrl,
+        onEditItem: (item) => {
+            if (item.isAuto) {
+                _openAutoCardModal(item.autoCfg, current, getAllNodes(), renderOrderSection);
+            } else {
+                const focusRoute = item.contour === "standard" ? "standard" : item.cdn;
+                openLocationSubModal(item.node, handleLocationSaved, { focusRoute });
+            }
+        },
+    });
+
+    body.querySelectorAll("[data-sub-order-profile]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const nextProfile = btn.dataset.subOrderProfile;
+            if (!nextProfile || nextProfile === currentOrderProfile) return;
+            currentOrderProfile = nextProfile;
+            renderOrderSection();
+        });
+    });
+
+    presetsRowEl?.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-sub-preset]");
+        if (!btn || btn.disabled) return;
+        const curKeys = sortable.getCurrentKeys();
+        const itemsMap = sortable.getCurrentItemsMap();
+        const cur = curKeys.map((k) => itemsMap.get(k)).filter(Boolean);
+        const preset = btn.dataset.subPreset;
+        const sorted = [...cur].sort((a, b) => {
+            if (preset === "by_country") {
+                if (a.isAuto !== b.isAuto) return a.isAuto ? -1 : 1;
+                if (a.isAuto && b.isAuto) return _presetSortRank(preset, a) - _presetSortRank(preset, b);
+                return Number(a.node?.id || 0) - Number(b.node?.id || 0) || _presetSortRank(preset, a) - _presetSortRank(preset, b);
+            }
+            return _presetSortRank(preset, a) - _presetSortRank(preset, b) || Number(a.node?.id || 0) - Number(b.node?.id || 0);
+        });
+        const nextKeys = sorted.map((x) => x.key);
+        const unchanged = nextKeys.length === curKeys.length && nextKeys.every((k, i) => k === curKeys[i]);
+        if (unchanged) {
+            showToast("Список уже отсортирован по этому шаблону");
+            return;
+        }
+        showConfirmModal({
+            title: `Собрать список: «${btn.textContent.trim()}»?`,
+            message: `Текущий порядок на вкладке «${_PROFILE_LABELS[currentOrderProfile]}» будет перестроен (изменения применятся после нажатия «Сохранить порядок»).`,
+            confirmText: "Применить шаблон",
+            cancelText: "Отмена",
+            onConfirm: () => {
+                sortable.applySortedOrder(nextKeys);
+                showToast(`Применён шаблон «${btn.textContent.trim()}»`);
+            },
+        });
+    });
+
+    saveOrderBtn.addEventListener("click", async () => {
+        const orderToSave = sortable.getCurrentKeys();
+        const targetProfile = currentOrderProfile || "combo";
+        await withButtonLoading(saveOrderBtn, "Сохранение...", async () => {
+            try {
+                const res = await api.updateSubscriptionOrder(orderToSave, targetProfile);
+                savedOrders[targetProfile] = Array.isArray(res?.order) ? [...res.order] : [...orderToSave];
+                draftOrders[targetProfile] = null;
+                renderOrderSection();
+                showToast(`Порядок для «${_PROFILE_LABELS[targetProfile]}» сохранён`);
+            } catch (err) {
+                showToast((err && err.message) || "Ошибка сохранения порядка", "error");
+            }
+        });
+    });
+
+    resetOrderBtn.addEventListener("click", () => {
+        showConfirmModal({
+            title: "Сбросить несохранённый порядок?",
+            message: `Перестановки на вкладке «${_PROFILE_LABELS[currentOrderProfile]}» вернутся к последнему сохранённому варианту.`,
+            confirmText: "Сбросить",
+            cancelText: "Отмена",
+            isDestructive: true,
+            onConfirm: () => {
+                draftOrders[currentOrderProfile] = null;
+                sortable.applySortedOrder(sortable.getBaselineOrder());
+                showToast("Изменения порядка сброшены");
+            },
+        });
+    });
+
+    body.querySelectorAll("[data-sub-stub-group]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            currentStubGroup = btn.dataset.subStubGroup;
+            _renderSubStubsSection(body, current);
+        });
+    });
+
+    resetAllStubsBtn?.addEventListener("click", () => {
+        const allStubs = Array.isArray(current.stubs) ? current.stubs : [];
+        if (!allStubs.length) return;
+        showConfirmModal({
+            title: "Сбросить все тексты заглушек?",
+            message: "Все отредактированные названия и баннеры заглушек вернутся к исходным текстам по умолчанию.",
+            confirmText: "Сбросить все",
+            cancelText: "Отмена",
+            isDestructive: true,
+            onConfirm: async () => {
+                const resetPayload = {};
+                allStubs.forEach((s) => {
+                    const entry = { title: s.default_title, desc: s.default_desc };
+                    if (s.default_announce != null) entry.announce = s.default_announce;
+                    resetPayload[s.key] = entry;
+                });
+                try {
+                    const res = await api.updateIncySettings({ stub_texts: resetPayload });
+                    if (res && res.settings) Object.assign(current, res.settings);
+                    _renderSubStubsSection(body, current);
+                    showToast("Все заглушки сброшены до дефолта");
+                } catch (err) {
+                    showToast(err.message || "Не удалось сбросить заглушки", "error");
+                }
+            },
+        });
+    });
+
+    _bindSubSettingsForm(body, current, renderOrderSection);
+    renderOrderSection();
+    _renderSubStubsSection(body, current);
+
+    if (state && state.pendingSubscriptionNodeId != null) {
+        const targetId = state.pendingSubscriptionNodeId;
+        state.pendingSubscriptionNodeId = null;
+        const targetNode = getAllNodes().find((n) => Number(n.id) === Number(targetId));
+        if (targetNode) {
+            requestAnimationFrame(() => {
+                body.querySelector("#subOrderCard")?.scrollIntoView({ behavior: "auto", block: "start" });
+                openLocationSubModal(targetNode, handleLocationSaved);
+            });
+        }
+    }
 }
 
 function _nodeScopeBadges(node) {

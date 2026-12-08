@@ -3,10 +3,13 @@
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from enum import Enum
 import logging
 import os
+import socket
 import time
-from decimal import Decimal, InvalidOperation
+from typing import Generic, TypeVar
 
 import aiohttp
 
@@ -18,25 +21,133 @@ from integrations.payment_gateways.base import (
     PaymentStatusResult,
     WebhookResult,
 )
-from services.yookassa_service import (
-    CHECK_STATUS_TIMEOUT,
-    CREATE_PAYMENT_TIMEOUT,
-    YooKassaErrorKind,
-    YooKassaResult,
-    _get_client_session,
-)
 
 logger = logging.getLogger(__name__)
 
+OFFICIAL_YOOKASSA_EVENTS = {
+    "payment.waiting_for_capture",
+    "payment.succeeded",
+    "payment.canceled",
+    "refund.succeeded",
+}
+REFUND_EVENTS = {"refund.succeeded"}
+
+
+def validate_yookassa_webhook_object(obj: dict, event: str) -> tuple[str, str]:
+    provider_object_id = obj.get("id")
+    payment_external_id = (
+        obj.get("payment_id") if event in REFUND_EVENTS else provider_object_id
+    )
+    if not provider_object_id or not payment_external_id:
+        raise ValueError("identity")
+    return str(provider_object_id), str(payment_external_id)
+
+
+def validate_yookassa_webhook_payload(payload: object) -> tuple[str, dict, str, str]:
+    if not isinstance(payload, dict):
+        raise ValueError("structure")
+    if payload.get("type") != "notification":
+        raise ValueError("notification_type")
+
+    event = payload.get("event")
+    obj = payload.get("object")
+    if event not in OFFICIAL_YOOKASSA_EVENTS:
+        raise ValueError("unsupported_event")
+    if not isinstance(event, str) or not isinstance(obj, dict):
+        raise ValueError("structure")
+
+    provider_object_id, payment_external_id = validate_yookassa_webhook_object(obj, event)
+    return event, obj, provider_object_id, payment_external_id
+
+T = TypeVar("T")
+_client_session: aiohttp.ClientSession | None = None
+_client_session_factory = None
+_client_session_lock: asyncio.Lock | None = None
+
+CHECK_STATUS_TIMEOUT = aiohttp.ClientTimeout(total=7.0, connect=3.0, sock_read=5.0)
+CREATE_PAYMENT_TIMEOUT = aiohttp.ClientTimeout(total=10.0, connect=5.0, sock_read=7.0)
+
+
+def _get_client_session_lock() -> asyncio.Lock:
+    global _client_session_lock
+    if _client_session_lock is None:
+        _client_session_lock = asyncio.Lock()
+    return _client_session_lock
+
+
+def _create_tcp_connector() -> aiohttp.TCPConnector:
+    return aiohttp.TCPConnector(family=socket.AF_INET, ttl_dns_cache=10)
+
+
+async def _get_client_session() -> aiohttp.ClientSession:
+    global _client_session, _client_session_factory
+    session_factory = aiohttp.ClientSession
+    is_closed = bool(getattr(_client_session, "closed", True))
+    if (
+        _client_session is None
+        or is_closed
+        or _client_session_factory is not session_factory
+    ):
+        async with _get_client_session_lock():
+            is_closed = bool(getattr(_client_session, "closed", True))
+            if (
+                _client_session is None
+                or is_closed
+                or _client_session_factory is not session_factory
+            ):
+                if _client_session is not None and not is_closed:
+                    close = getattr(_client_session, "close", None)
+                    if close is not None:
+                        await close()
+                _client_session = session_factory(
+                    connector=_create_tcp_connector(),
+                    timeout=CREATE_PAYMENT_TIMEOUT,
+                )
+                _client_session_factory = session_factory
+    return _client_session
+
+
+async def close_yookassa_client() -> None:
+    global _client_session, _client_session_factory
+    if _client_session is not None and not getattr(_client_session, "closed", False):
+        close = getattr(_client_session, "close", None)
+        if close is not None:
+            await close()
+    _client_session = None
+    _client_session_factory = None
+
+
+class YooKassaErrorKind(str, Enum):
+    AUTH_FAILED = "auth_failed"
+    VALIDATION_FAILED = "validation_failed"
+    NOT_FOUND = "not_found"
+    RATE_LIMITED = "rate_limited"
+    SERVER_ERROR = "server_error"
+    NETWORK_ERROR = "network_error"
+    TIMEOUT = "timeout"
+    INVALID_RESPONSE = "invalid_response"
+    UNKNOWN = "unknown"
+
 
 @dataclass(frozen=True)
-class YooKassaWebhookResult(WebhookResult):
-    mismatch_reason: str | None = None
+class YooKassaResult(Generic[T]):
+    ok: bool
+    value: T | None = None
+    error_kind: YooKassaErrorKind | None = None
+    status_code: int | None = None
+    retryable: bool = False
+    ambiguous: bool = False
 
 
 @dataclass(frozen=True)
-class YooKassaPaymentStatusResult(PaymentStatusResult):
-    mismatch_reason: str | None = None
+class SucceededWebhookVerification:
+    outcome: str  # "ok" | "retry_timeout" | "retry_temp" | "retry_pending" | "retry_network" | "retry_error" | "reject_status" | "reject_amount"
+    is_refunded: bool = False
+    is_partial_refund: bool = False
+    refunded_amount_rub: Decimal | None = None
+    status_str: str = ""
+    api_amount_rub: Decimal | None = None
+    detail: str = ""
 
 
 class YooKassaGateway(BasePaymentGateway):
@@ -451,7 +562,7 @@ class YooKassaGateway(BasePaymentGateway):
             is_paid = False
             is_refunded = False
 
-        return YooKassaWebhookResult(
+        return WebhookResult(
             order_id=order_id,
             is_paid=is_paid,
             is_refunded=is_refunded,
@@ -549,7 +660,7 @@ class YooKassaGateway(BasePaymentGateway):
                     is_refunded = False
                     is_partial_refund = False
                     refunded_amount_rub = None
-        return YooKassaPaymentStatusResult(
+        return PaymentStatusResult(
             is_paid=(
                 status == "succeeded"
                 and not is_refunded
@@ -567,4 +678,64 @@ class YooKassaGateway(BasePaymentGateway):
             is_temporary_error=False,
             refunded_amount_rub=refunded_amount_rub,
             mismatch_reason=mismatch_reason,
+        )
+
+    async def verify_succeeded_webhook(
+        self,
+        payment_external_id: str,
+        payload_obj: dict,
+        *,
+        timeout: float = 4.5,
+    ) -> SucceededWebhookVerification:
+        """Verify payment.succeeded payload against YooKassa API outside DB transactions."""
+        try:
+            status_res = await asyncio.wait_for(
+                self.check_payment_status(payment_external_id),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            return SucceededWebhookVerification(outcome="retry_timeout")
+        except (aiohttp.ClientError, OSError) as exc:
+            return SucceededWebhookVerification(outcome="retry_network", detail=str(exc))
+        except Exception as exc:
+            return SucceededWebhookVerification(outcome="retry_error", detail=str(exc))
+
+        if status_res.is_temporary_error:
+            return SucceededWebhookVerification(
+                outcome="retry_temp", status_str=status_res.status_str
+            )
+        if status_res.status_str in ("pending", "waiting_for_capture"):
+            return SucceededWebhookVerification(
+                outcome="retry_pending", status_str=status_res.status_str
+            )
+
+        is_refunded = bool(status_res.is_refunded)
+        is_partial = bool(status_res.is_partial_refund)
+        if not (status_res.is_paid or is_refunded or is_partial):
+            return SucceededWebhookVerification(
+                outcome="reject_status", status_str=status_res.status_str
+            )
+
+        if status_res.amount_rub is not None:
+            amount_obj = payload_obj.get("amount") or {}
+            raw_amt = amount_obj.get("value") if isinstance(amount_obj, dict) else None
+            raw_cur = amount_obj.get("currency") if isinstance(amount_obj, dict) else None
+            try:
+                payload_amt = Decimal(str(raw_amt)) if raw_amt is not None else None
+            except (InvalidOperation, ValueError, TypeError):
+                payload_amt = None
+            if payload_amt is None or raw_cur != "RUB" or payload_amt != status_res.amount_rub:
+                return SucceededWebhookVerification(
+                    outcome="reject_amount",
+                    api_amount_rub=status_res.amount_rub,
+                    detail=f"webhook={payload_amt} {raw_cur}",
+                )
+
+        return SucceededWebhookVerification(
+            outcome="ok",
+            is_refunded=is_refunded,
+            is_partial_refund=is_partial,
+            refunded_amount_rub=status_res.refunded_amount_rub,
+            status_str=status_res.status_str,
+            api_amount_rub=status_res.amount_rub,
         )

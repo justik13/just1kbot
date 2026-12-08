@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 import logging
 import math
 import uuid
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
@@ -22,23 +23,17 @@ from config.constants import (
     STANDARD_MIN_DEVICES,
     STANDARD_PLANS,
     VPN_ACCESS_GRACE_HOURS,
-    WHITE_INTERNET_BASE_DURATION_DAYS,
-    WHITE_INTERNET_MAX_DEVICE_LIMIT,
-    WHITE_INTERNET_MAX_EXPIRY_DAYS,
-    WHITE_INTERNET_MAX_QUOTA_BYTES,
-    WHITE_INTERNET_TOPUP_PACKS,
 )
-from config.enums import OrderStatus, WhiteInternetProvisioningStatus, WhiteInternetStatus
+from config.enums import OrderStatus
 from config.tariffs import (
     calculate_standard_price,
     calculate_standard_upgrade_price,
-    calculate_wi_add_slot_quote,
-    calculate_wi_tier_price,
 )
 from database.connection import savepoint
 from database.models import Order, User
 from database.repositories.account_ledger_repo import (
     InsufficientAccountBalanceError,
+    acquire_user_account_lock,
     create_order_credit,
     create_order_debit,
     get_account_balance,
@@ -47,10 +42,9 @@ from database.repositories.servers_repo import has_available_service_capacity
 from database.repositories.user_devices_repo import count_active_user_devices
 from database.repositories.users_repo import is_eligible_for_referral_first_discount
 from database.repositories.white_internet_repo import (
-    get_available_quota_bytes as get_wi_available_quota_bytes,
     get_subscription_by_user_id as get_wi_sub_by_user_id,
 )
-from integrations.payment_gateways.base import PaymentCreationAmbiguousError
+from integrations.payment_gateways.base import PaymentCreationAmbiguousError, PaymentStatusResult
 from integrations.payment_gateways.factory import get_payment_gateway
 from services.fulfillment_service import FulfillmentFailedError, FulfillmentService
 from services.order_notifications import mark_notify_pending
@@ -78,14 +72,20 @@ class PaymentRetryRequiredError(ValueError):
     pass
 
 
-async def acquire_user_account_lock(session: AsyncSession, user_id: int) -> None:
-    """Acquire canonical per-user transaction advisory lock (-user_id) on PostgreSQL."""
-    bind = session.get_bind() if hasattr(session, "get_bind") else None
-    if bind and getattr(bind, "dialect", None) and bind.dialect.name == "postgresql":
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(:key)"),
-            {"key": -int(user_id)},
-        )
+@dataclass(frozen=True)
+class WebhookProcessResult:
+    order: Order | None
+    newly_paid: bool = False
+    refund_alert_needed: bool = False
+    amount_mismatch: bool = False
+
+
+@dataclass(frozen=True)
+class GatewayStatusApplyResult:
+    order: Order
+    newly_paid: bool = False
+    refund_alert_needed: bool = False
+    manual_review_alert: dict[str, object] | None = None
 
 
 def extract_manual_review_alert(
@@ -195,6 +195,17 @@ class OrderService:
         )
 
     @staticmethod
+    async def _apply_welcome_discount(
+        session: AsyncSession, user_id: int, base_cost: Decimal
+    ) -> tuple[Decimal, Decimal]:
+        if await is_eligible_for_referral_first_discount(session, user_id):
+            discount = (base_cost * REFERRAL_WELCOME_DISCOUNT_PERCENT).quantize(
+                Decimal(1), rounding=ROUND_DOWN
+            )
+            return max(Decimal(1), base_cost - discount), discount
+        return base_cost, Decimal(0)
+
+    @staticmethod
     async def _prepare_service_purchase(
         session: AsyncSession,
         *,
@@ -244,163 +255,32 @@ class OrderService:
                 description = f"Доступ на {d_days} дн. ({d_limit} устр.)"
 
         elif service_type == "white_internet":
-            now = now_utc()
-            wi_sub = await get_wi_sub_by_user_id(session, user_id)
-            op = operation or ("renew" if wi_sub else "purchase")
-            if wi_sub is not None:
-                if (
-                    wi_sub.status == WhiteInternetStatus.DISABLED
-                    and op in ("add_device_slot", "topup", "topup_gb")
-                ):
-                    raise ValueError(texts.WL_SUB_DISABLED)
-                if (
-                    getattr(wi_sub, "provisioning_status", None)
-                    == WhiteInternetProvisioningStatus.PENDING_DELETE
-                    and not (
-                        op == "renew"
-                        and wi_sub.status == WhiteInternetStatus.EXPIRED
-                    )
-                ):
-                    raise ValueError(texts.WL_DEACTIVATION_PENDING)
+            from services.white_internet_service import WhiteInternetService
 
-            if op == "add_device_slot":
-                if wi_sub is None:
-                    raise ValueError(texts.WL_NO_SUB)
-                if wi_sub.status == WhiteInternetStatus.PENDING:
-                    raise ValueError(texts.WL_SUB_NOT_READY)
-                if wi_sub.status == WhiteInternetStatus.EXPIRED or (
-                    wi_sub.expires_at and wi_sub.expires_at <= now
-                ):
-                    raise ValueError(texts.WL_SUB_EXPIRED)
-                cur_wi_limit = max(1, int(getattr(wi_sub, "device_limit", 1) or 1))
-                if cur_wi_limit >= WHITE_INTERNET_MAX_DEVICE_LIMIT:
-                    raise ValueError(texts.WL_DEVICE_LIMIT_MAX_REACHED)
-                total_cost, gb_added = calculate_wi_add_slot_quote(
-                    wi_sub.expires_at, now=now
+            wi_quote = await WhiteInternetService.prepare_checkout_quote(
+                session,
+                user_id,
+                device_limit=device_limit,
+                gb=gb,
+                operation=operation,
+                allow_early_downgrade=allow_early_downgrade,
+            )
+            op = wi_quote["op"]
+            base_cost = Decimal(wi_quote["base_cost"])
+            if wi_quote["welcome_eligible"]:
+                total_cost, discount = await OrderService._apply_welcome_discount(
+                    session, user_id, base_cost
                 )
-                final_devices = min(WHITE_INTERNET_MAX_DEVICE_LIMIT, cur_wi_limit + 1)
-                traffic_bytes = gb_added * (1024**3)
-                description = "Доп. устройство высокой устойчивости"
-
-            elif op in ("topup", "topup_gb"):
-                op = "topup"
-                if gb is None or int(gb) not in WHITE_INTERNET_TOPUP_PACKS:
-                    raise ValueError(f"Unsupported traffic pack: {gb}")
-                if wi_sub is None:
-                    raise ValueError(texts.WL_NO_SUB)
-                if wi_sub.status == WhiteInternetStatus.PENDING:
-                    raise ValueError(texts.WL_SUB_NOT_READY)
-                if wi_sub.status == WhiteInternetStatus.EXPIRED or (
-                    wi_sub.expires_at and wi_sub.expires_at <= now
-                ):
-                    raise ValueError(texts.WL_SUB_EXPIRED)
-                pack_gb = int(gb)
-                pack_bytes = pack_gb * (1024**3)
-                cur_wi_limit = max(1, int(getattr(wi_sub, "device_limit", 1) or 1))
-                max_quota_allowed = cur_wi_limit * WHITE_INTERNET_MAX_QUOTA_BYTES
-                current_available = await get_wi_available_quota_bytes(
-                    session, wi_sub.id, now
-                )
-                if current_available + pack_bytes > max_quota_allowed:
-                    raise ValueError(
-                        texts.WL_CAP_EXCEEDED.format(
-                            gb=pack_gb,
-                            limit=max_quota_allowed // (1024**3),
-                            available=current_available // (1024**3),
-                        )
-                    )
-                total_cost = WHITE_INTERNET_TOPUP_PACKS[pack_gb]
-                traffic_bytes = pack_bytes
-                description = f"Доп. пакет трафика {pack_gb} ГБ"
-
-            else:
-                if wi_sub is not None and wi_sub.status == WhiteInternetStatus.DISABLED:
-                    op = "purchase"
-                elif wi_sub is not None and op == "purchase":
-                    if (
-                        wi_sub.status
-                        in (
-                            WhiteInternetStatus.PENDING,
-                            WhiteInternetStatus.ACTIVE,
-                        )
-                        and wi_sub.expires_at
-                        and wi_sub.expires_at > now
-                    ):
-                        raise ValueError(texts.WL_ALREADY_ACTIVE)
-                    op = "renew"
-                if op == "renew":
-                    if wi_sub is None:
-                        op = "purchase"
-                    else:
-                        if wi_sub.status == WhiteInternetStatus.PENDING:
-                            raise ValueError(texts.WL_SUB_NOT_READY)
-                        base_time = (
-                            wi_sub.expires_at
-                            if (wi_sub.expires_at and wi_sub.expires_at > now)
-                            else now
-                        )
-                        if base_time + timedelta(
-                            days=WHITE_INTERNET_BASE_DURATION_DAYS
-                        ) > now + timedelta(days=WHITE_INTERNET_MAX_EXPIRY_DAYS):
-                            raise ValueError(texts.WL_RENEWAL_HORIZON_EXCEEDED)
-
-                is_active_period = bool(
-                    wi_sub is not None
-                    and wi_sub.expires_at is not None
-                    and wi_sub.expires_at > now
-                    and wi_sub.status
-                    not in (WhiteInternetStatus.EXPIRED, WhiteInternetStatus.DISABLED)
-                )
-                if op == "renew" and wi_sub is not None:
-                    cur_limit = max(
-                        1, min(WHITE_INTERNET_MAX_DEVICE_LIMIT, int(wi_sub.device_limit or 1))
-                    )
-                    if device_limit is not None:
-                        d_limit = max(
-                            1, min(WHITE_INTERNET_MAX_DEVICE_LIMIT, int(device_limit))
-                        )
-                        if is_active_period and not allow_early_downgrade and d_limit < cur_limit:
-                            raise ValueError(
-                                "Снизить число слотов можно со следующего периода в разделе «Слоты и трафик»."
-                            )
-                    elif (
-                        not is_active_period or allow_early_downgrade
-                    ) and wi_sub.pending_device_limit is not None:
-                        d_limit = max(
-                            1,
-                            min(
-                                WHITE_INTERNET_MAX_DEVICE_LIMIT,
-                                int(wi_sub.pending_device_limit),
-                            ),
-                        )
-                    else:
-                        d_limit = cur_limit
-                else:
-                    d_limit = max(
-                        1, min(WHITE_INTERNET_MAX_DEVICE_LIMIT, int(device_limit or 1))
-                    )
-                base_cost = calculate_wi_tier_price(d_limit)
-                # Allow 25% welcome discount on first REAL paid WI order even if a previous
-                # admin-gifted WI sub is EXPIRED or DISABLED.
-                welcome_eligible_op = op == "purchase" or (
-                    op == "renew" and not is_active_period
-                )
-                if welcome_eligible_op and await is_eligible_for_referral_first_discount(
-                    session, user_id
-                ):
-                    discount = (base_cost * REFERRAL_WELCOME_DISCOUNT_PERCENT).quantize(
-                        Decimal(1), rounding=ROUND_DOWN
-                    )
-                    total_cost = max(Decimal(1), base_cost - discount)
+                if discount > 0:
                     order_meta["is_referral_discount"] = True
                     order_meta["discount_rub"] = int(discount)
                     order_meta["original_price_rub"] = int(base_cost)
-                else:
-                    total_cost = base_cost
-                final_devices = d_limit
-                final_duration = WHITE_INTERNET_BASE_DURATION_DAYS
-                description = f"Доп. опция высокой устойчивости ({d_limit} устр., 30 дн.)"
-
+            else:
+                total_cost = base_cost
+            final_devices = wi_quote["final_devices"]
+            final_duration = wi_quote["final_duration"]
+            traffic_bytes = wi_quote["traffic_bytes"]
+            description = wi_quote["description"]
             order_meta["operation"] = op
         else:
             raise ValueError(f"Unsupported service_type: {service_type}")
@@ -744,6 +624,103 @@ class OrderService:
         return None
 
     @staticmethod
+    async def _attach_yookassa_invoice(
+        session: AsyncSession,
+        *,
+        user_id: int,
+        order: Order,
+        amount_rub: Decimal,
+        description: str,
+        return_url: str | None,
+        bot_username: str | None,
+        log_label: str,
+    ) -> Order:
+        """Create external YooKassa invoice outside locks and bind payment URL onto pending Order."""
+        order_id = order.id
+        if hasattr(session, "commit"):
+            await session.commit()
+
+        gateway = get_payment_gateway("yookassa")
+        try:
+            invoice = await gateway.create_payment_url(
+                order_id=str(order_id),
+                amount_rub=amount_rub,
+                description=description,
+                return_url=return_url,
+                bot_username=bot_username,
+            )
+            await acquire_user_account_lock(session, user_id)
+            locked_order = await session.scalar(
+                select(Order).where(Order.id == order_id).with_for_update()
+            )
+            target_order = locked_order if locked_order is not None else order
+            target_meta = dict(target_order.metadata_ or {})
+            can_restore = (
+                target_order.status == OrderStatus.CANCELED
+                and target_meta.get("cancellation_reason") == "gateway_create_failed"
+            )
+            if target_order.status == OrderStatus.PENDING or can_restore:
+                if can_restore:
+                    target_order.status = OrderStatus.PENDING
+                    target_meta.pop("cancellation_reason", None)
+                    target_meta.pop("canceled_at", None)
+                    target_meta.pop("gateway_canceled", None)
+                    target_order.metadata_ = target_meta
+                    if hasattr(target_order, "_sa_instance_state"):
+                        flag_modified(target_order, "metadata_")
+                target_order.external_id = invoice.external_id
+                target_order.payment_url = invoice.payment_url
+                if getattr(invoice, "expires_at", None) is not None:
+                    target_order.expires_at = invoice.expires_at
+                await session.flush()
+                if hasattr(session, "commit"):
+                    await session.commit()
+            return target_order
+        except PaymentCreationAmbiguousError:
+            await acquire_user_account_lock(session, user_id)
+            locked_order = await session.scalar(
+                select(Order).where(Order.id == order_id).with_for_update()
+            )
+            target_order = locked_order if locked_order is not None else order
+            if target_order.status == OrderStatus.PENDING:
+                held_meta = dict(target_order.metadata_ or {})
+                held_meta["payment_creation_ambiguous"] = True
+                target_order.metadata_ = held_meta
+                if hasattr(target_order, "_sa_instance_state"):
+                    flag_modified(target_order, "metadata_")
+                await session.flush()
+                if hasattr(session, "commit"):
+                    await session.commit()
+            raise
+        except Exception as exc:
+            logger.exception(
+                "Gateway failed to create payment for %s order %s: %s",
+                log_label,
+                order_id,
+                exc,
+            )
+            try:
+                await acquire_user_account_lock(session, user_id)
+                locked_order = await session.scalar(
+                    select(Order).where(Order.id == order_id).with_for_update()
+                )
+                target_order = locked_order if locked_order is not None else order
+                if target_order.status == OrderStatus.PENDING and not target_order.payment_url:
+                    OrderService.mark_order_canceled(
+                        target_order, reason="gateway_create_failed"
+                    )
+                    await session.flush()
+                    if hasattr(session, "commit"):
+                        await session.commit()
+            except Exception:
+                logger.exception(
+                    "Failed to clean up %s order %s after gateway create failure",
+                    log_label,
+                    order_id,
+                )
+            raise
+
+    @staticmethod
     async def _create_yookassa_topup_order(
         session: AsyncSession,
         *,
@@ -771,91 +748,17 @@ class OrderService:
         if cand is not None:
             if cand.payment_url:
                 return cand, False
-            cand_id = cand.id
-            cand_amount = cand.amount_rub
-            cand_desc = cand.description or description
-            if hasattr(session, "commit"):
-                await session.commit()
-            gateway = get_payment_gateway("yookassa")
-            try:
-                invoice = await gateway.create_payment_url(
-                    order_id=str(cand_id),
-                    amount_rub=cand_amount,
-                    description=cand_desc,
-                    return_url=return_url,
-                    bot_username=bot_username,
-                )
-                await acquire_user_account_lock(session, user_id)
-                locked_order = await session.scalar(
-                    select(Order).where(Order.id == cand_id).with_for_update()
-                )
-                target_order = locked_order if locked_order is not None else cand
-                target_meta = dict(target_order.metadata_ or {})
-                can_restore = (
-                    target_order.status == OrderStatus.CANCELED
-                    and target_meta.get("cancellation_reason") == "gateway_create_failed"
-                )
-                if target_order.status == OrderStatus.PENDING or can_restore:
-                    if can_restore:
-                        target_order.status = OrderStatus.PENDING
-                        target_meta.pop("cancellation_reason", None)
-                        target_meta.pop("canceled_at", None)
-                        target_meta.pop("gateway_canceled", None)
-                        target_order.metadata_ = target_meta
-                        if hasattr(target_order, "_sa_instance_state"):
-                            flag_modified(target_order, "metadata_")
-                    target_order.external_id = invoice.external_id
-                    target_order.payment_url = invoice.payment_url
-                    if getattr(invoice, "expires_at", None) is not None:
-                        target_order.expires_at = invoice.expires_at
-                    await session.flush()
-                    if hasattr(session, "commit"):
-                        await session.commit()
-                return target_order, False
-            except PaymentCreationAmbiguousError:
-                await acquire_user_account_lock(session, user_id)
-                locked_order = await session.scalar(
-                    select(Order).where(Order.id == cand_id).with_for_update()
-                )
-                target_order = locked_order if locked_order is not None else cand
-                if target_order.status == OrderStatus.PENDING:
-                    held_meta = dict(target_order.metadata_ or {})
-                    held_meta["payment_creation_ambiguous"] = True
-                    target_order.metadata_ = held_meta
-                    if hasattr(target_order, "_sa_instance_state"):
-                        flag_modified(target_order, "metadata_")
-                    await session.flush()
-                    if hasattr(session, "commit"):
-                        await session.commit()
-                raise
-            except Exception as exc:
-                logger.exception(
-                    "Gateway failed to create payment for deduplicated order %s: %s",
-                    cand_id,
-                    exc,
-                )
-                try:
-                    await acquire_user_account_lock(session, user_id)
-                    locked_order = await session.scalar(
-                        select(Order).where(Order.id == cand_id).with_for_update()
-                    )
-                    target_order = locked_order if locked_order is not None else cand
-                    if (
-                        target_order.status == OrderStatus.PENDING
-                        and not target_order.payment_url
-                    ):
-                        OrderService.mark_order_canceled(
-                            target_order, reason="gateway_create_failed"
-                        )
-                        await session.flush()
-                        if hasattr(session, "commit"):
-                            await session.commit()
-                except Exception:
-                    logger.exception(
-                        "Failed to clean up deduplicated order %s after gateway create failure",
-                        cand_id,
-                    )
-                raise
+            target_order = await OrderService._attach_yookassa_invoice(
+                session,
+                user_id=user_id,
+                order=cand,
+                amount_rub=cand.amount_rub,
+                description=cand.description or description,
+                return_url=return_url,
+                bot_username=bot_username,
+                log_label="deduplicated",
+            )
+            return target_order, False
 
         # Gentle rate-limit without canceling existing valid payment tabs
         recent_pending_count = int(
@@ -892,83 +795,17 @@ class OrderService:
         session.add(order)
         await session.flush()
 
-        # Commit pending order BEFORE calling external YooKassa HTTP API so locks are not held across I/O
-        order_id = order.id
-        if hasattr(session, "commit"):
-            await session.commit()
-
-        gateway = get_payment_gateway("yookassa")
-        try:
-            invoice = await gateway.create_payment_url(
-                order_id=str(order_id),
-                amount_rub=order.amount_rub,
-                description=description,
-                return_url=return_url,
-                bot_username=bot_username,
-            )
-            await acquire_user_account_lock(session, user_id)
-            locked_order = await session.scalar(
-                select(Order).where(Order.id == order_id).with_for_update()
-            )
-            target_order = locked_order if locked_order is not None else order
-            target_meta = dict(target_order.metadata_ or {})
-            can_restore = (
-                target_order.status == OrderStatus.CANCELED
-                and target_meta.get("cancellation_reason") == "gateway_create_failed"
-            )
-            if target_order.status == OrderStatus.PENDING or can_restore:
-                if can_restore:
-                    target_order.status = OrderStatus.PENDING
-                    target_meta.pop("cancellation_reason", None)
-                    target_meta.pop("canceled_at", None)
-                    target_meta.pop("gateway_canceled", None)
-                    target_order.metadata_ = target_meta
-                    if hasattr(target_order, "_sa_instance_state"):
-                        flag_modified(target_order, "metadata_")
-                target_order.external_id = invoice.external_id
-                target_order.payment_url = invoice.payment_url
-                if getattr(invoice, "expires_at", None) is not None:
-                    target_order.expires_at = invoice.expires_at
-                await session.flush()
-                if hasattr(session, "commit"):
-                    await session.commit()
-            return target_order, True
-        except PaymentCreationAmbiguousError:
-            await acquire_user_account_lock(session, user_id)
-            locked_order = await session.scalar(
-                select(Order).where(Order.id == order_id).with_for_update()
-            )
-            target_order = locked_order if locked_order is not None else order
-            if target_order.status == OrderStatus.PENDING:
-                held_meta = dict(target_order.metadata_ or {})
-                held_meta["payment_creation_ambiguous"] = True
-                target_order.metadata_ = held_meta
-                await session.flush()
-                if hasattr(session, "commit"):
-                    await session.commit()
-            raise
-        except Exception as exc:
-            logger.exception(
-                "Gateway failed to create payment for order %s: %s", order_id, exc
-            )
-            try:
-                await acquire_user_account_lock(session, user_id)
-                locked_order = await session.scalar(
-                    select(Order).where(Order.id == order_id).with_for_update()
-                )
-                target_order = locked_order if locked_order is not None else order
-                if target_order.status == OrderStatus.PENDING:
-                    OrderService.mark_order_canceled(
-                        target_order, reason="gateway_create_failed"
-                    )
-                    await session.flush()
-                    if hasattr(session, "commit"):
-                        await session.commit()
-            except Exception:
-                logger.exception(
-                    "Failed to clean up order %s after gateway create failure", order_id
-                )
-            raise
+        target_order = await OrderService._attach_yookassa_invoice(
+            session,
+            user_id=user_id,
+            order=order,
+            amount_rub=order.amount_rub,
+            description=description,
+            return_url=return_url,
+            bot_username=bot_username,
+            log_label="new",
+        )
+        return target_order, True
 
     _LOCAL_CANCEL_REASONS = frozenset({
         "order_expired_24h",
@@ -1035,6 +872,23 @@ class OrderService:
         paid_amount_rub: Decimal | None = None,
     ) -> Order | None:
         """Idempotent, atomic order settlement with canonical advisory + row-level locking."""
+        order, _newly_paid = await OrderService._mark_order_paid_with_flag(
+            session,
+            order_id,
+            external_id=external_id,
+            paid_amount_rub=paid_amount_rub,
+        )
+        return order
+
+    @staticmethod
+    async def _mark_order_paid_with_flag(
+        session: AsyncSession,
+        order_id: uuid.UUID | str,
+        *,
+        external_id: str | None = None,
+        paid_amount_rub: Decimal | None = None,
+    ) -> tuple[Order | None, bool]:
+        """Settle order idempotently and return ``(order_or_none, newly_paid)``."""
         order_uuid = (
             uuid.UUID(str(order_id))
             if not isinstance(order_id, uuid.UUID)
@@ -1056,16 +910,14 @@ class OrderService:
         )
         if not order:
             logger.warning("mark_order_paid: Order %s not found", order_id)
-            return None
+            return None, False
 
         if order.status == "paid":
-            order._newly_paid = False
-            return order
+            return order, False
 
         if order.status in ("refunded", "partially_refunded"):
             logger.warning("Cannot mark %s order %s as paid", order.status, order.id)
-            order._newly_paid = False
-            return order
+            return order, False
 
         if order.status == "canceled":
             order_meta = dict(order.metadata_ or {})
@@ -1079,9 +931,8 @@ class OrderService:
                     str(external_id) if external_id else True
                 )
                 order.metadata_ = order_meta
-                order._newly_paid = False
                 await session.flush()
-                return order
+                return order, False
             if OrderService.is_gateway_canceled(order_meta):
                 logger.warning(
                     "Cannot mark order %s paid: order was canceled by payment gateway (reason=%s)",
@@ -1093,9 +944,8 @@ class OrderService:
                     str(external_id) if external_id else True
                 )
                 order.metadata_ = order_meta
-                order._newly_paid = False
                 await session.flush()
-                return None
+                return None, False
             logger.info(
                 "Settling locally expired order %s on valid payment received", order.id
             )
@@ -1123,9 +973,8 @@ class OrderService:
                 order.metadata_ = order_meta
                 if hasattr(order, "_sa_instance_state"):
                     flag_modified(order, "metadata_")
-                order._newly_paid = False
                 await session.flush()
-                return order
+                return order, False
             order.external_id = external_id
 
         if paid_amount_rub is not None and paid_amount_rub < order.amount_rub:
@@ -1145,9 +994,8 @@ class OrderService:
                 f"Underpaid: expected {order.amount_rub} RUB, received {paid_amount_rub} RUB"
             )
             order.metadata_ = order_meta
-            order._newly_paid = False
             await session.flush()
-            return order
+            return order, False
 
         if paid_amount_rub is not None and paid_amount_rub > order.amount_rub:
             logger.warning(
@@ -1171,13 +1019,14 @@ class OrderService:
 
         order.status = "paid"
         order.paid_at = now_utc()
-        order._newly_paid = True
+        if settlement_user is not None:
+            settlement_user.last_payment_at = order.paid_at
 
         await OrderService._settle_benefits(
             session, order, settlement_user=settlement_user
         )
         logger.info("Order %s marked paid and settled successfully", order.id)
-        return order
+        return order, True
 
     @staticmethod
     async def quote_standard_change(
@@ -1251,12 +1100,9 @@ class OrderService:
             base_price = Decimal(
                 calculate_standard_price(target_device_limit, target_duration_days)
             )
-            discount = Decimal(0)
-            if await is_eligible_for_referral_first_discount(session, user_id):
-                discount = (base_price * REFERRAL_WELCOME_DISCOUNT_PERCENT).quantize(
-                    Decimal(1), rounding=ROUND_DOWN
-                )
-            due = max(Decimal(1), base_price - discount)
+            due, discount = await OrderService._apply_welcome_discount(
+                session, user_id, base_price
+            )
             projected_end = now + timedelta(days=target_duration_days)
             return {
                 "operation": "purchase",
@@ -1312,12 +1158,9 @@ class OrderService:
             base_due = Decimal(
                 calculate_standard_price(target_device_limit, target_duration_days)
             )
-            discount = Decimal(0)
-            if await is_eligible_for_referral_first_discount(session, user_id):
-                discount = (base_due * REFERRAL_WELCOME_DISCOUNT_PERCENT).quantize(
-                    Decimal(1), rounding=ROUND_DOWN
-                )
-            due = max(Decimal(1), base_due - discount)
+            due, discount = await OrderService._apply_welcome_discount(
+                session, user_id, base_due
+            )
             max_expiry = now + timedelta(days=STANDARD_MAX_EXPIRY_DAYS)
             base_end = max(sub_end, now) if sub_end else now
             projected_end = base_end + timedelta(days=target_duration_days)
@@ -2009,6 +1852,97 @@ class OrderService:
         return order, True
 
     @staticmethod
+    def flag_order_manual_review(
+        order: Order,
+        *,
+        reason: str,
+        is_partial_refund: bool = False,
+        extra_meta: dict[str, object] | None = None,
+    ) -> dict[str, object] | None:
+        """Mark pending/quarantined order for manual review and return one-time alert dict."""
+        order_meta = dict(order.metadata_ or {})
+        order_meta["requires_manual_review"] = True
+        order_meta["payment_mismatch_reason"] = reason
+        if is_partial_refund:
+            order_meta["is_partial_refund"] = True
+        if extra_meta:
+            order_meta.update(extra_meta)
+        order.metadata_ = order_meta
+        if hasattr(order, "_sa_instance_state"):
+            flag_modified(order, "metadata_")
+        return extract_manual_review_alert(order)
+
+    @staticmethod
+    async def apply_gateway_status(
+        session: AsyncSession,
+        order: Order,
+        status_res: PaymentStatusResult | None,
+        *,
+        external_id: str | None,
+        source: str,
+        fallback_cancel_reason: str | None = None,
+    ) -> GatewayStatusApplyResult:
+        """Apply direct YooKassa status result (check_payment_status) onto a locked pending Order."""
+        is_refunded = bool(getattr(status_res, "is_refunded", False)) if status_res else False
+        is_partial = bool(getattr(status_res, "is_partial_refund", False)) if status_res else False
+        refunded_amt = getattr(status_res, "refunded_amount_rub", None) if status_res else None
+        mismatch_reason = getattr(status_res, "mismatch_reason", None) if status_res else None
+
+        if status_res is not None and (is_refunded or is_partial):
+            updated_ord, should_alert = await OrderService.record_gateway_refund(
+                session,
+                order,
+                refunded_amount_rub=refunded_amt or order.amount_rub,
+                is_partial=is_partial,
+                cumulative_absolute=True,
+                source=source,
+            )
+            return GatewayStatusApplyResult(
+                order=updated_ord,
+                refund_alert_needed=should_alert,
+            )
+
+        if status_res is not None and mismatch_reason:
+            alert_info = OrderService.flag_order_manual_review(
+                order, reason=str(mismatch_reason)
+            )
+            await session.flush()
+            return GatewayStatusApplyResult(
+                order=order,
+                manual_review_alert=alert_info,
+            )
+
+        if status_res is not None and status_res.is_paid:
+            paid_order, newly_paid = await OrderService._mark_order_paid_with_flag(
+                session,
+                order.id,
+                external_id=external_id,
+                paid_amount_rub=status_res.amount_rub,
+            )
+            target_order = paid_order or order
+            if newly_paid and target_order.status == "paid":
+                mark_notify_pending(target_order)
+            alert_info = extract_manual_review_alert(target_order)
+            await session.flush()
+            return GatewayStatusApplyResult(
+                order=target_order,
+                newly_paid=newly_paid and target_order.status == "paid",
+                manual_review_alert=alert_info,
+            )
+
+        if status_res is not None and status_res.is_canceled:
+            OrderService.mark_order_canceled(
+                order,
+                reason="gateway_canceled",
+                gateway_reason=status_res.cancellation_reason,
+            )
+            await session.flush()
+        elif fallback_cancel_reason:
+            OrderService.mark_order_canceled(order, reason=fallback_cancel_reason)
+            await session.flush()
+        return GatewayStatusApplyResult(order=order)
+
+    @staticmethod
     async def process_webhook_event(
         session: AsyncSession,
         payload: dict,
@@ -2016,7 +1950,7 @@ class OrderService:
         verified_refunded: bool = False,
         verified_partial_refund: bool = False,
         verified_refunded_amount_rub: Decimal | None = None,
-    ) -> Order | None:
+    ) -> WebhookProcessResult:
         """Handle incoming webhook event (payment succeeded, canceled, or refund succeeded)."""
         gateway = get_payment_gateway("yookassa")
         result = await gateway.parse_webhook(payload)
@@ -2024,7 +1958,7 @@ class OrderService:
             logger.warning(
                 "Received webhook without order_id or external_id: %s", payload
             )
-            return None
+            return WebhookProcessResult(order=None)
 
         order_row = None
         if result.order_id:
@@ -2038,9 +1972,7 @@ class OrderService:
             except (ValueError, TypeError):
                 pass
 
-        related_id = getattr(result, "related_external_id", None) or getattr(
-            result, "payment_id", None
-        )
+        related_id = result.related_external_id
         if not order_row and related_id:
             order_row = (
                 await session.execute(
@@ -2065,7 +1997,7 @@ class OrderService:
                 result.order_id,
                 result.external_id,
             )
-            return None
+            return WebhookProcessResult(order=None)
 
         target_order_id, target_user_id = order_row
         if target_user_id is not None:
@@ -2078,9 +2010,7 @@ class OrderService:
             select(Order).where(Order.id == target_order_id).with_for_update()
         )
         if not order:
-            return None
-        order._webhook_amount_mismatch = False
-        order._refund_alert_needed = False
+            return WebhookProcessResult(order=None)
 
         # Verify gateway payment identity matches order.external_id
         if order.external_id:
@@ -2099,9 +2029,8 @@ class OrderService:
                 order_meta["requires_manual_review"] = True
                 order_meta["payment_id_mismatch"] = str(result.external_id)
                 order.metadata_ = order_meta
-                order._newly_paid = False
                 await session.flush()
-                return order
+                return WebhookProcessResult(order=order)
             if result.is_refunded and related_id and order.external_id != related_id:
                 logger.warning(
                     "Order %s refund payment_id mismatch: order.external_id=%s, webhook.payment_id=%s",
@@ -2113,9 +2042,8 @@ class OrderService:
                 order_meta["requires_manual_review"] = True
                 order_meta["refund_payment_id_mismatch"] = str(related_id)
                 order.metadata_ = order_meta
-                order._refund_alert_needed = True
                 await session.flush()
-                return order
+                return WebhookProcessResult(order=order, refund_alert_needed=True)
             if (
                 result.is_canceled
                 and result.external_id
@@ -2132,7 +2060,7 @@ class OrderService:
                 order_meta["cancel_payment_id_mismatch"] = str(result.external_id)
                 order.metadata_ = order_meta
                 await session.flush()
-                return order
+                return WebhookProcessResult(order=order)
 
         if result.is_paid:
             if (verified_refunded or verified_partial_refund) and order.status in (
@@ -2143,7 +2071,6 @@ class OrderService:
                 order_meta = dict(order.metadata_ or {})
                 order_meta["late_payment_after_api_refund"] = ext_marker
                 order.metadata_ = order_meta
-                order._newly_paid = False
                 updated, should_alert = await OrderService.record_gateway_refund(
                     session,
                     order,
@@ -2152,10 +2079,9 @@ class OrderService:
                     cumulative_absolute=True,
                     source="late_payment_after_api_refund",
                 )
-                updated._refund_alert_needed = should_alert
-                return updated
+                return WebhookProcessResult(order=updated, refund_alert_needed=should_alert)
 
-            paid_order = await OrderService.mark_order_paid(
+            paid_order, newly_paid = await OrderService._mark_order_paid_with_flag(
                 session,
                 order.id,
                 external_id=result.external_id,
@@ -2168,12 +2094,11 @@ class OrderService:
                         order.id,
                         result.external_id,
                     )
-                    return order
+                    return WebhookProcessResult(order=order)
                 if (order.metadata_ or {}).get("underpaid"):
-                    order._newly_paid = False
-                    return order
-                return None
-            return paid_order
+                    return WebhookProcessResult(order=order)
+                return WebhookProcessResult(order=None)
+            return WebhookProcessResult(order=paid_order, newly_paid=newly_paid)
 
         if result.is_canceled:
             if order.status == "pending":
@@ -2184,26 +2109,20 @@ class OrderService:
                     order.id,
                     result.external_id,
                 )
-            return order
+            return WebhookProcessResult(order=order)
 
         if result.is_refunded:
-            return await OrderService.process_refund_webhook(
+            updated_ord, should_alert = await OrderService.process_refund_webhook(
                 session,
                 order,
                 refund_amount=result.amount_rub,
                 refund_external_id=result.external_id,
                 already_locked=True,
             )
+            return WebhookProcessResult(order=updated_ord, refund_alert_needed=should_alert)
 
-        mismatch_reason = getattr(result, "mismatch_reason", None) or getattr(
-            result, "error", None
-        )
-        is_mismatch = bool(
-            getattr(result, "is_amount_mismatch", False)
-            or mismatch_reason
-            or (result.event_type == "payment.succeeded" and not result.is_paid)
-        )
-        if is_mismatch:
+        mismatch_reason = result.mismatch_reason
+        if mismatch_reason or (result.event_type == "payment.succeeded" and not result.is_paid):
             logger.critical(
                 "Webhook currency/amount/status mismatch for order %s (ext_id=%s, event=%s, amount=%s, reason=%s)",
                 order.id,
@@ -2219,17 +2138,15 @@ class OrderService:
                 or f"event={result.event_type}, amount={result.amount_rub}"
             )
             order.metadata_ = order_meta
-            order._newly_paid = False
-            order._webhook_amount_mismatch = True
             await session.flush()
-            return order
+            return WebhookProcessResult(order=order, amount_mismatch=True)
 
         logger.info(
             "Webhook event %s for order %s has no actionable transition, acknowledging",
             result.event_type,
             order.id,
         )
-        return order
+        return WebhookProcessResult(order=order)
 
     @staticmethod
     async def process_refund_webhook(
@@ -2239,7 +2156,7 @@ class OrderService:
         refund_amount: Decimal | None,
         refund_external_id: str | None = None,
         already_locked: bool = False,
-    ) -> Order | None:
+    ) -> tuple[Order | None, bool]:
         """Owner-first refund webhook handler: records refund & flags manual review for ANY order status."""
         if not already_locked:
             if order.user_id is not None:
@@ -2251,7 +2168,7 @@ class OrderService:
                 select(Order).where(Order.id == order.id).with_for_update()
             )
             if not locked_order:
-                return None
+                return None, False
             order = locked_order
 
         updated, should_alert = await OrderService.record_gateway_refund(
@@ -2262,5 +2179,90 @@ class OrderService:
             cumulative_absolute=False,
             source="yookassa_refund_webhook",
         )
-        updated._refund_alert_needed = should_alert
-        return updated
+        return updated, should_alert
+
+
+async def process_yookassa_payload_in_session(
+    session: AsyncSession,
+    payload: dict,
+    *,
+    event: str,
+    request_id: str,
+    is_existing_event: bool,
+    verified_refunded: bool = False,
+    verified_partial_refund: bool = False,
+    verified_refunded_amount_rub: Decimal | None = None,
+):
+    """Apply a validated YooKassa webhook payload in a DB session and prepare alert/notify payloads."""
+    from config.enums import WebhookInboxStatus
+    from services.order_notifications import build_refund_alert_info_from_order
+
+    obj = payload.get("object") or {}
+    outcome = await OrderService.process_webhook_event(
+        session,
+        payload,
+        verified_refunded=verified_refunded,
+        verified_partial_refund=verified_partial_refund,
+        verified_refunded_amount_rub=verified_refunded_amount_rub,
+    )
+    order = outcome.order
+    order_meta = (order.metadata_ or {}) if order else {}
+    refund_alert_info = None
+
+    if not order:
+        if event == "refund.succeeded":
+            amount_obj = obj.get("amount") or {}
+            metadata = obj.get("metadata") or {}
+            refund_alert_info = {
+                "order_id": metadata.get("order_id"),
+                "user_id": None,
+                "service_type": "unknown",
+                "status": "not_found",
+                "order_amount_rub": None,
+                "refunded_amount_rub": amount_obj.get("value") if isinstance(amount_obj, dict) else None,
+                "payment_id": obj.get("payment_id") or "",
+                "refund_id": obj.get("id") or "",
+                "order_not_found": True,
+                "note": "Заказ не найден в БД при получении refund.succeeded",
+            }
+            inbox_status = WebhookInboxStatus.DEAD.value
+        elif event in ("payment.succeeded", "payment.canceled"):
+            inbox_status = WebhookInboxStatus.PENDING.value
+        elif is_existing_event:
+            inbox_status = WebhookInboxStatus.DEAD.value
+        else:
+            inbox_status = WebhookInboxStatus.PENDING.value
+    elif outcome.amount_mismatch:
+        logger.critical(
+            "[%s] YooKassa webhook %s for order %s flagged payment_amount_mismatch (%s); marking inbox dead",
+            request_id,
+            event,
+            order.id,
+            order_meta.get("payment_amount_mismatch"),
+        )
+        inbox_status = WebhookInboxStatus.DEAD.value
+    else:
+        inbox_status = WebhookInboxStatus.SUCCEEDED.value
+
+    notify_order_info = None
+    if order and order.status == "paid" and outcome.newly_paid:
+        mark_notify_pending(order)
+        notify_order_info = (order.id, order.user_id)
+        await session.flush()
+
+    if order is not None and (
+        outcome.refund_alert_needed
+        or (event == "refund.succeeded" and order_meta.get("refund_payment_id_mismatch"))
+    ):
+        refund_alert_info = build_refund_alert_info_from_order(
+            order,
+            fallback_refund_id=str(obj.get("id") or "") if event == "refund.succeeded" else None,
+            fallback_payment_id=str(obj.get("payment_id") or obj.get("id") or ""),
+        )
+
+    admin_alert_info = (
+        None
+        if refund_alert_info is not None
+        else extract_manual_review_alert(order, require_mismatch_key=True)
+    )
+    return order, inbox_status, notify_order_info, admin_alert_info, refund_alert_info

@@ -60,12 +60,8 @@ async def init_db():
             _sessionmaker = None
 
         settings = get_settings()
-        # P1 #8: Reduced pool_size from 50 to 10 for single-process deployment
-        # 50 connections was excessive for a single bot process
-        #
-        # P2 #6 (audit): pool_recycle bounds connection lifetime so a silently
-        # dropped TCP peer cannot pin a pooled slot forever; statement_timeout
-        # guarantees no runaway query holds row/advisory locks indefinitely.
+        # Bounded asyncpg pool for single-process bot + HTTP + workers (up to 35 connections)
+        # with connection recycling and runaway-query statement_timeout protection.
         _engine = create_async_engine(
             settings.DATABASE_URL,
             echo=False,

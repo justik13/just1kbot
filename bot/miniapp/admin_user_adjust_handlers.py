@@ -176,7 +176,9 @@ async def _adjust_forgive_debt(
     bal_after = await get_account_balance(session, user_id=user.id)
 
     # Auto-clear financial_hold if it was set due to refund_debt and debt is now zero
-    locked_user = await _lock_active_user(session, user.id)
+    locked_user = await session.scalar(
+        select(User).where(User.id == user.id, User.is_deleted.is_(False)).with_for_update()
+    )
     hold_cleared = False
     if (
         locked_user is not None
@@ -238,16 +240,6 @@ async def _adjust_grant_standard(
         return web.json_response({"ok": False, "error": "Укажите количество дней"}, status=400)
     if payload.days == 0 and payload.device_limit is None:
         return web.json_response({"ok": False, "error": "Укажите дни или лимит устройств"}, status=400)
-    if payload.device_limit is not None and not (
-        constants.STANDARD_MIN_DEVICES <= payload.device_limit <= constants.STANDARD_MAX_DEVICES
-    ):
-        return web.json_response(
-            {
-                "ok": False,
-                "error": f"Лимит устройств должен быть от {constants.STANDARD_MIN_DEVICES} до {constants.STANDARD_MAX_DEVICES}",
-            },
-            status=400,
-        )
 
     locked_user = await _lock_active_user(session, user.id)
     if locked_user is None:
@@ -590,16 +582,6 @@ async def _adjust_grant_wi(
         return web.json_response({"ok": False, "error": "Укажите количество дней"}, status=400)
     if payload.days == 0 and payload.device_limit is None:
         return web.json_response({"ok": False, "error": "Укажите дни или лимит устройств"}, status=400)
-    if payload.device_limit is not None and not (
-        1 <= payload.device_limit <= constants.WHITE_INTERNET_MAX_DEVICE_LIMIT
-    ):
-        return web.json_response(
-            {
-                "ok": False,
-                "error": f"Лимит устройств должен быть от 1 до {constants.WHITE_INTERNET_MAX_DEVICE_LIMIT}",
-            },
-            status=400,
-        )
 
     locked_user = await _lock_active_user(session, user.id)
     if locked_user is None:

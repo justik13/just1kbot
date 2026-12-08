@@ -185,7 +185,7 @@ class VlessSubscriptionService:
         return quoted_label
 
     @staticmethod
-    def _resolve_port_and_fp(extra: dict, *, client_type: str = "incy") -> tuple[int, str]:
+    def resolve_port_and_fp(extra: dict, *, client_type: str = "incy") -> tuple[int, str]:
         raw_port = extra.get("vless_port", 443)
         try:
             port = int(raw_port) if raw_port is not None else 443
@@ -199,7 +199,7 @@ class VlessSubscriptionService:
         return port, fp
 
     @staticmethod
-    def _resolve_fragment_settings(extra: dict) -> dict[str, str] | None:
+    def resolve_fragment_settings(extra: dict) -> dict[str, str] | None:
         if not bool(extra.get("fragment_enabled", False)):
             return None
         packets_raw = str(extra.get("fragment_packets") or "").strip().lower()
@@ -263,7 +263,7 @@ class VlessSubscriptionService:
         return primary_hub, [primary_hub], eligible
 
     @staticmethod
-    def _extract_sni_routes(extra: dict) -> list[dict[str, str]]:
+    def extract_sni_routes(extra: dict) -> list[dict[str, str]]:
         raw = extra.get("sni_routes")
         if not isinstance(raw, list):
             links_d = extra.get("links")
@@ -334,12 +334,12 @@ class VlessSubscriptionService:
 
         for hub in selected_hubs:
             hub_extra = hub.extra_data if isinstance(hub.extra_data, dict) else {}
-            port, fp = VlessSubscriptionService._resolve_port_and_fp(hub_extra, client_type=client_type)
-            frag_cfg = VlessSubscriptionService._resolve_fragment_settings(hub_extra)
+            port, fp = VlessSubscriptionService.resolve_port_and_fp(hub_extra, client_type=client_type)
+            frag_cfg = VlessSubscriptionService.resolve_fragment_settings(hub_extra)
             domain = str(hub_extra.get("domain") or hub_extra.get("vless_domain") or "").strip().lower()
             if not domain or not _FQDN_REGEX.match(domain):
                 continue
-            sni_routes = VlessSubscriptionService._extract_sni_routes(hub_extra)
+            sni_routes = VlessSubscriptionService.extract_sni_routes(hub_extra)
             route_by_code = {r["bridge_code"]: r["sni"] for r in sni_routes}
 
             if active_exits:
@@ -1692,6 +1692,17 @@ class VlessSubscriptionService:
                 srv_id,
             )
         return synced_count
+
+    @classmethod
+    async def apply_due_standard_downgrades(
+        cls, session: AsyncSession, *, now=None
+    ) -> int:
+        """Apply deferred Standard downgrades and queue background node sync for downgraded users."""
+        return await vless_subscription_repo.apply_due_standard_downgrades(
+            session,
+            now=now,
+            on_user_downgraded=cls.ensure_synced_background,
+        )
 
     @classmethod
     def sync_all_active_to_server_background(cls, server_id: int) -> asyncio.Task:

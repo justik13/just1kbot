@@ -391,7 +391,7 @@ async def apply_due_downgrades(
 ) -> int:
     """Apply deferred White Internet downgrades whose pending_from timestamp has arrived."""
     from database.connection import savepoint
-    from services.order_service import acquire_user_account_lock
+    from database.repositories.account_ledger_repo import acquire_user_account_lock
 
     now = now or now_utc()
     if now.tzinfo is None:
