@@ -49,6 +49,7 @@ from services.order_notifications import (
     LATE_NOTIFY_PENDING_KEY,
     REFERRER_ATTEMPTS_KEY,
     REFERRER_PENDING_KEY,
+    is_notify_pending,
     mark_notified,
     mark_referrer_notified,
 )
@@ -944,8 +945,6 @@ async def dispatch_yookassa_notifications(
     if notify_order_info:
         n_order_id, n_user_id = notify_order_info
         try:
-            from services.order_notifications import is_notify_pending
-
             async with session_scope() as notify_session:
                 loaded_order = await notify_session.scalar(
                     select(Order)

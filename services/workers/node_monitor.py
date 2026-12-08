@@ -2105,7 +2105,7 @@ async def _check_single_server(ctx: _MonitorCycleContext, server: Server) -> Non
     hosting_auto_disabled = False
     if is_healthy:
         _advance_server_health_state(server, st, now_m, True, alerts_to_send)
-        if st.health_state in (ServerHealthState.WAITING_CONFIRMATION, ServerHealthState.ONLINE):
+        if st.health_state == ServerHealthState.ONLINE:
             hosting_auto_disabled, limit_dirty = await _evaluate_disk_and_hosting_limits(
                 ctx.bot, server, st, now_m, xray_data, is_xray_node, alerts_to_send,
             )

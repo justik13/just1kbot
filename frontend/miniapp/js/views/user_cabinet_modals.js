@@ -6,6 +6,7 @@ import {
     newIdempotencyKey,
     openExternalLink,
     openModal,
+    safeFormatDate as _uiSafeFormatDate,
     showConfirmModal,
     showToast,
 } from "../ui.js?v=2.8.0";
@@ -353,7 +354,7 @@ export function openTopupModal(minTopup, onReload, onTabSwitch, initialAmount = 
 }
 
 export function openStandardPlanModal(d, mode, onReload, helpers) {
-    const { getStdGraceInfo, safeFormatDate, serverNowMs, onTabSwitch } = helpers;
+    const { getStdGraceInfo, safeFormatDate = _uiSafeFormatDate, serverNowMs, onTabSwitch } = helpers || {};
     const std = d.standard || {};
     const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
     const availBal = Math.max(0, Number(bal.total || 0));
@@ -701,7 +702,7 @@ function _createDebouncedTask(fn, delayMs = 150) {
 }
 
 export function openStandardDevicesModal(d, onReload, helpers) {
-    const { safeFormatDate, onTabSwitch } = helpers;
+    const { safeFormatDate = _uiSafeFormatDate, onTabSwitch } = helpers || {};
     const std = d.standard || {};
     const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
     const availBal = Math.max(0, Number(bal.total || 0));
@@ -996,7 +997,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
 }
 
 export function openWiPurchaseModal(d, mode, onReload, helpers) {
-    const { serverNowMs, safeFormatDate, onTabSwitch } = helpers;
+    const { serverNowMs, safeFormatDate = _uiSafeFormatDate, onTabSwitch } = helpers || {};
     const isRenew = mode === "renew";
     const wi = d.wi || {};
     const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
@@ -1226,7 +1227,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
 }
 
 export function openWiManageModal(d, onReload, helpers, initialPackGb = null) {
-    const { safeFormatDate, onTabSwitch } = helpers;
+    const { safeFormatDate = _uiSafeFormatDate, onTabSwitch } = helpers || {};
     const wi = d.wi || {};
     const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
     const availBal = Math.max(0, Number(bal.total || 0));

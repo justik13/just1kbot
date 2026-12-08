@@ -943,7 +943,7 @@ function _renderConnectTab(body, d, reload, root) {
 
     const connectModalHelpers = {
         getStdGraceInfo: _getStdGraceInfo,
-        safeFormatDate: _safeFormatDate,
+        safeFormatDate,
         serverNowMs: _serverNowMs,
         onTabSwitch: (tab) => { _state.tab = tab; },
     };
@@ -1316,7 +1316,7 @@ function _renderTariffsTab(body, d, reload, root) {
 
     const modalHelpers = {
         getStdGraceInfo: _getStdGraceInfo,
-        safeFormatDate: _safeFormatDate,
+        safeFormatDate,
         serverNowMs: _serverNowMs,
         onTabSwitch: (tab) => { _state.tab = tab; },
     };

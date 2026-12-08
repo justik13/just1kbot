@@ -401,13 +401,8 @@ def _resolve_channel_url(first_extra: dict | None, default_bot_url: str) -> str:
     return _sanitize_header_url(default_bot_url)
 
 
-async def _resolve_clean_tariff_name(
-    session,
-    user,
-    total_device_limit: int | None = None,
-) -> str:
+def _clean_standard_tariff_label() -> str:
     """Return canonical display tariff label sanitized for headers and UI display."""
-    _ = session, user, total_device_limit
     return re.sub(r"^[^\w\u0400-\u04ffa-zA-Z0-9]+", "", str(texts.TARIFF_DISPLAY_STANDARD)).strip()[:40]
 
 
@@ -943,7 +938,7 @@ async def serve_unified_subscription_feed(
                 from bot.miniapp.handlers_user import _build_backup_sub_url
 
                 landing_std_limit = max(1, std_limit) if std_active else max_devices
-                tariff_clean = await _resolve_clean_tariff_name(session, user, landing_std_limit) if std_active else ""
+                tariff_clean = _clean_standard_tariff_label() if std_active else ""
                 std_in_grace = bool(
                     std_active
                     and vless_sub is not None
