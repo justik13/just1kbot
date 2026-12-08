@@ -67,7 +67,7 @@ from utils.datetime_helpers import now_utc
 
 logger = logging.getLogger(__name__)
 
-_NY_EVENT_LAUNCH_LOCK_KEY = 20261210
+_NY_EVENT_LAUNCH_LOCK_KEY = 20261209
 
 _GIFT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,24}$")
 _CLUB_STATS_CACHE: TTLCache[str, tuple[float, float, float, int]] = TTLCache(
@@ -186,7 +186,7 @@ async def is_ny_winter_theme_enabled(
     *,
     now: datetime | None = None,
 ) -> bool:
-    """Winter visual theme starts on Dec 10 MSK and stays on until manually disabled."""
+    """Winter visual theme starts on Dec 9 MSK and stays on until manually disabled."""
     ref_now = now or now_utc()
     if ref_now < NY_EVENT_START_AT:
         return False
@@ -204,7 +204,7 @@ async def is_ny_event_enabled(
 
 
 def user_has_year_recap(user: User, *, qualified: bool) -> bool:
-    """Users registered before Dec 10 with >= 67 RUB paid get full 2026 Wrapped."""
+    """Users registered before Dec 9 with >= 67 RUB paid get full 2026 Wrapped."""
     return bool(
         qualified
         and user.created_at is not None
@@ -873,7 +873,7 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
     elif enabled:
         status_label = "Активен"
     elif ref_now < NY_EVENT_START_AT:
-        status_label = "Ждёт 10 дек"
+        status_label = "Ждёт 9 дек"
     else:
         status_label = "Завершён"
     if not theme_allowed:
@@ -881,7 +881,7 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
     elif theme_enabled:
         theme_status_label = "Активна"
     else:
-        theme_status_label = "Ждёт 10 дек"
+        theme_status_label = "Ждёт 9 дек"
 
     qual_ids_stmt = _qualified_user_ids_select()
     cached_qual = _QUALIFIED_TOTAL_CACHE.get(NY_EVENT_KEY)
@@ -944,7 +944,7 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
     elif not allowed:
         launch_status_label = "отключена (ивент выключен)"
     elif ref_now < NY_EVENT_LAUNCH_PUSH_AT:
-        launch_status_label = "ждёт 10 дек 10:00 МСК"
+        launch_status_label = "ждёт 9 дек 10:00 МСК"
     elif enabled:
         launch_status_label = "готова к отправке"
     else:
@@ -1391,7 +1391,7 @@ async def maybe_send_ny_event_launch_notifications(
     *,
     shutdown_event: asyncio.Event | None = None,
 ) -> int:
-    """Send a one-time launch notification starting Dec 10 10:00 MSK while the event is active."""
+    """Send a one-time launch notification starting Dec 9 10:00 MSK while the event is active."""
     if (
         bot is None
         or current_time < NY_EVENT_LAUNCH_PUSH_AT

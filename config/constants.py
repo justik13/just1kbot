@@ -275,7 +275,7 @@ CANONICAL_XHTTP_TURBOFLARE_PROFILE: dict[str, Any] = {
 }
 
 # New Year 2026 Event (Balanced prize table: 30/45/75/100/250 RUB, EV 50.75 RUB)
-# Auto-schedule: Dec 10, 2026 00:00 MSK -> Jan 1, 2027 23:59:59 MSK (exclusive Jan 2 00:00 MSK)
+# Auto-schedule: Dec 9, 2026 00:00 MSK -> Jan 1, 2027 23:59:59 MSK (exclusive Jan 2 00:00 MSK)
 NY_EVENT_MSK_TZ = timezone(timedelta(hours=3))
 NY_EVENT_KEY = "ny2026"
 NY_EVENT_YEAR = 2026
@@ -283,11 +283,11 @@ NY_EVENT_SETTING_KEY = "ny2026_event_enabled"
 NY_WINTER_THEME_SETTING_KEY = "ny2026_winter_theme_enabled"
 NY_EVENT_LAUNCH_NOTIFIED_KEY = "ny2026_launch_notified_at"
 NY_EVENT_LAUNCH_COUNT_KEY = "ny2026_launch_notified_count"
-NY_EVENT_START_AT = datetime(2026, 12, 10, 0, 0, 0, tzinfo=NY_EVENT_MSK_TZ)
-NY_EVENT_LAUNCH_PUSH_AT = datetime(2026, 12, 10, 10, 0, 0, tzinfo=NY_EVENT_MSK_TZ)
+NY_EVENT_START_AT = datetime(2026, 12, 9, 0, 0, 0, tzinfo=NY_EVENT_MSK_TZ)
+NY_EVENT_LAUNCH_PUSH_AT = datetime(2026, 12, 9, 10, 0, 0, tzinfo=NY_EVENT_MSK_TZ)
 NY_EVENT_END_AT = datetime(2027, 1, 2, 0, 0, 0, tzinfo=NY_EVENT_MSK_TZ)
 NY_EVENT_END_LABEL = "По 1 января"
-NY_EVENT_SCHEDULE_LABEL = "10 дек — 1 янв (МСК)"
+NY_EVENT_SCHEDULE_LABEL = "9 дек — 1 янв (МСК)"
 NY_EVENT_FRIEND_PASS_DAYS = 7
 NY_EVENT_FRIEND_PASS_CLAIM_TTL_DAYS = 7
 NY_EVENT_FRIEND_PASS_DEVICES = STANDARD_MIN_DEVICES
