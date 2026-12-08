@@ -308,6 +308,11 @@ body.ny-theme .progress-fill.wi {
     gap: 8px;
 }
 
+.ny-end-note {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
 .ny-banner-badge {
     display: inline-flex;
     align-items: center;

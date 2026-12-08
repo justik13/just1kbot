@@ -36,100 +36,25 @@ const _ICONS = {
     crest: `<svg class="ny-crest-emblem" aria-hidden="true" viewBox="0 0 56 56" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="28" cy="28" r="24" stroke-opacity="0.28"/><path d="M28 8v40M10.7 18l34.6 20M45.3 18L10.7 38" stroke-opacity="0.65"/><polygon points="28 14 32.2 22.8 42 24.2 35 31 36.6 40.6 28 36 19.4 40.6 21 31 14 24.2 23.8 22.8" fill="currentColor" fill-opacity="0.16"/></svg>`,
 };
 
-const _DAY_MS = 86_400_000;
-let _countdownTimerId = null;
-let _countdownBoundVis = false;
-
-function _daysUntilLocalNewYear(targetYear, now = null) {
-    const targetY = Math.max(2027, Number(targetYear) || 2027);
-    if (now === null && typeof globalThis.Temporal?.Now?.plainDateISO === "function") {
-        try {
-            const today = globalThis.Temporal.Now.plainDateISO();
-            const target = globalThis.Temporal.PlainDate.from({
-                year: targetY,
-                month: 1,
-                day: 1,
-                calendar: "iso8601",
-            });
-            return today.until(target, { largestUnit: "day" }).days;
-        } catch {
-            /* fallback to calendar UTC arithmetic below */
-        }
-    }
-    const ref = now instanceof Date ? now : new Date();
-    const todayUtc = Date.UTC(ref.getFullYear(), ref.getMonth(), ref.getDate());
-    const targetUtc = Date.UTC(targetY, 0, 1);
-    return Math.round((targetUtc - todayUtc) / _DAY_MS);
-}
-
-export function getNewYearCountdown(targetYear = 2027, now = null) {
-    const nextYear = Math.max(2027, Number(targetYear) || 2027);
-    const days = _daysUntilLocalNewYear(nextYear, now);
+export function getNewYearCountdown(nextYear, now = new Date()) {
+    const targetYear = Number(nextYear) || (now.getFullYear() + 1);
+    const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    const targetUtc = Date.UTC(targetYear, 0, 1);
+    const days = Math.round((targetUtc - todayUtc) / 86_400_000);
     if (days <= 0) {
         return {
             days: 0,
             arrived: true,
-            label: `С ${nextYear} годом!`,
-            heading: `С наступившим ${nextYear} годом`,
+            label: `С ${targetYear} годом!`,
+            heading: `С наступившим ${targetYear} годом`,
         };
     }
-    const daysWord = pluralRu(days, ["день", "дня", "дней"]);
     return {
         days,
         arrived: false,
-        label: `До ${nextYear}: ${days} ${daysWord}`,
-        heading: `С наступающим ${nextYear} годом`,
+        label: `До ${targetYear}: ${days} ${pluralRu(days, ["день", "дня", "дней"])}`,
+        heading: `С наступающим ${targetYear} годом`,
     };
-}
-
-function _stopCountdownTimer() {
-    if (_countdownTimerId !== null) {
-        clearTimeout(_countdownTimerId);
-        _countdownTimerId = null;
-    }
-}
-
-function _syncCountdownNodes() {
-    const nodes = document.querySelectorAll("[data-ny-countdown]");
-    if (!nodes.length) return false;
-    for (const el of nodes) {
-        const targetYear = Number(el.dataset.targetYear || 2027);
-        const cd = getNewYearCountdown(targetYear);
-        const role = el.dataset.nyCountdown;
-        if (role === "banner-badge") {
-            el.textContent = cd.label;
-            el.classList.toggle("is-reward", cd.arrived);
-        } else if (role === "modal-badge") {
-            el.textContent = cd.label;
-            el.classList.toggle("chip-ok", cd.arrived);
-            el.classList.toggle("ny-chip-ruby", !cd.arrived);
-        } else if (role === "heading") {
-            el.textContent = cd.heading;
-        }
-    }
-    return true;
-}
-
-function _scheduleCountdownRefresh() {
-    _stopCountdownTimer();
-    if (document.hidden || !document.querySelector("[data-ny-countdown]")) return;
-    const now = new Date();
-    const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 60);
-    const ms = Math.max(1000, Math.min(3_600_000, nextMidnight.getTime() - now.getTime()));
-    _countdownTimerId = setTimeout(() => {
-        _countdownTimerId = null;
-        if (_syncCountdownNodes()) _scheduleCountdownRefresh();
-    }, ms);
-    if (!_countdownBoundVis) {
-        _countdownBoundVis = true;
-        document.addEventListener("visibilitychange", () => {
-            if (document.hidden) {
-                _stopCountdownTimer();
-            } else if (_syncCountdownNodes()) {
-                _scheduleCountdownRefresh();
-            }
-        });
-    }
 }
 
 export function pluralRu(n, forms) {
@@ -537,9 +462,6 @@ export function syncWinterTheme({ enabled = false, isAdmin = false } = {}) {
     }
 
     _snow.syncLoop?.();
-    if (!active && !_modal.open) {
-        _stopCountdownTimer();
-    }
 }
 
 /* =========================================================
@@ -568,8 +490,8 @@ export function renderNyEventBannerHtml(nyEvent) {
                     <span class="ny-banner-title">Новогодний подарок к заказу</span>
                     <span class="meta-text">Оформите доступ от ${minPaid}&nbsp;₽, откроется коробка с бонусом от ${minPrize} до ${maxPrize}&nbsp;₽</span>
                     <div class="ny-banner-meta-row">
-                        <span class="${cdBadgeCls}" data-ny-countdown="banner-badge" data-target-year="${nextYear}">${cd.label}</span>
-                        <span class="meta-text" style="font-size:11px;">${endLabel}</span>
+                        <span class="${cdBadgeCls}">${cd.label}</span>
+                        <span class="ny-end-note">${endLabel}</span>
                     </div>
                 </div>
                 <div class="ny-banner-thumb" aria-hidden="true">
@@ -589,11 +511,11 @@ export function renderNyEventBannerHtml(nyEvent) {
     const metaBadgesHtml = openedPrize
         ? `
             <span class="ny-banner-badge is-reward">+${openedPrize.rub}&nbsp;₽ на балансе</span>
-            <span class="${cdBadgeCls}" data-ny-countdown="banner-badge" data-target-year="${nextYear}">${cd.label}</span>
+            <span class="${cdBadgeCls}">${cd.label}</span>
         `
         : `
-            <span class="${cdBadgeCls}" data-ny-countdown="banner-badge" data-target-year="${nextYear}">${cd.label}</span>
-            <span class="meta-text" style="font-size:11px;">${endLabel}</span>
+            <span class="${cdBadgeCls}">${cd.label}</span>
+            <span class="ny-end-note">${endLabel}</span>
         `;
 
     return `
@@ -616,7 +538,6 @@ export function bindNyEventBanner(container, opts) {
     if (!container) return;
     const banner = container.querySelector("#nyBannerTriggerBtn");
     if (!banner) return;
-    _scheduleCountdownRefresh();
     banner.addEventListener("pointermove", (e) => {
         const rect = banner.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
@@ -989,9 +910,6 @@ export function closeNyEventModal() {
     _cancelModalAnimations();
     _modal.open = false;
     _snow.syncLoop?.();
-    if (!document.querySelector(".ny-banner-card [data-ny-countdown]")) {
-        _stopCountdownTimer();
-    }
     setOverlayBackButton(null);
     layer.classList.remove("is-open");
     if (_prefersReducedMotion()) {
@@ -1045,7 +963,7 @@ export function openNyEventModal({ nyEvent, devices = [], onUpdated = null, onGo
     _renderNyModal(true);
 }
 
-function _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices, hasRecap = true) {
+function _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices) {
     let boxHtml = "";
     if (_modal.isRolling && _modal.pendingPrize) {
         const { cards } = _buildReelCards(ev.prize_table || [], _modal.pendingPrize);
@@ -1125,13 +1043,11 @@ function _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices, hasRecap =
 
     const cd = getNewYearCountdown(nextYear);
     const cdChipCls = cd.arrived ? "chip-ok" : "ny-chip-ruby";
-    const endLabel = _endLabel(ev);
     return `
         <div class="ny-story-hero-block">
-            <h2 class="ny-story-hero-num ny-story-hero-title" data-ny-countdown="heading" data-target-year="${nextYear}">${cd.heading}</h2>
+            <h2 class="ny-story-hero-num ny-story-hero-title">${cd.heading}</h2>
             <div class="ny-countdown-row">
-                <span class="chip ${cdChipCls}" data-ny-countdown="modal-badge" data-target-year="${nextYear}">${cd.label}</span>
-                ${hasRecap ? `<span class="meta-text" style="font-size:12px;">${endLabel}</span>` : ""}
+                <span class="chip ${cdChipCls}">${cd.label}</span>
             </div>
         </div>
         ${boxHtml}
@@ -1152,16 +1068,15 @@ function _renderNyModal(animateOpen = false) {
     if (!ev.qualified) {
         const minPaid = Number(ev.min_paid_rub || 67);
         const passDays = Number(ev.friend_pass_days || 7);
-        const unpaidNextYear = Number(ev.next_year || Number(ev.event_year || 2026) + 1);
-        const unpaidCd = getNewYearCountdown(unpaidNextYear);
+        const unpaidCd = getNewYearCountdown(Number(ev.next_year || Number(ev.event_year || 2026) + 1));
         const unpaidChipCls = unpaidCd.arrived ? "chip-ok" : "ny-chip-ruby";
         layer.innerHTML = `
             <div class="ny-dialog-backdrop" id="nyDialogBackdrop">
                 <div class="ny-story-sheet" role="dialog" aria-modal="true" aria-label="Новогодний подарок к заказу">
                     <div class="ny-sheet-top">
                         <div class="ny-countdown-row">
-                            <span class="chip ${unpaidChipCls}" data-ny-countdown="modal-badge" data-target-year="${unpaidNextYear}">${unpaidCd.label}</span>
-                            <span class="meta-text" style="font-size:12px;">${endLabel}</span>
+                            <span class="chip ${unpaidChipCls}">${unpaidCd.label}</span>
+                            <span class="ny-end-note">${endLabel}</span>
                         </div>
                         <button type="button" id="nyModalCloseBtn" class="ny-modal-close-x" aria-label="Закрыть">×</button>
                     </div>
@@ -1185,7 +1100,6 @@ function _renderNyModal(animateOpen = false) {
         `;
         if (animateOpen) requestAnimationFrame(() => layer.classList.add("is-open"));
         else layer.classList.add("is-open");
-        _scheduleCountdownRefresh();
 
         layer.querySelector("#nyModalCloseBtn")?.addEventListener("click", closeNyEventModal);
         layer.querySelector("#nyDoneBtn")?.addEventListener("click", closeNyEventModal);
@@ -1208,7 +1122,7 @@ function _renderNyModal(animateOpen = false) {
 
     let bodyHtml = "";
     if (!hasRecap) {
-        bodyHtml = _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices, false);
+        bodyHtml = _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices);
     } else if (_modal.slide === 0) {
         const days = Math.max(1, Number(st.days_with_us || 1));
         const memberNum = Math.max(1, Number(st.member_number || 1));
@@ -1381,7 +1295,7 @@ function _renderNyModal(animateOpen = false) {
             </div>
         `;
     } else {
-        bodyHtml = _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices, true);
+        bodyHtml = _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices);
     }
 
     const segs = [0, 1, 2, 3].map((idx) => `
@@ -1426,7 +1340,6 @@ function _renderNyModal(animateOpen = false) {
 
     if (animateOpen) requestAnimationFrame(() => layer.classList.add("is-open"));
     else layer.classList.add("is-open");
-    _scheduleCountdownRefresh();
 
     if (dirClass) {
         requestAnimationFrame(() => {
