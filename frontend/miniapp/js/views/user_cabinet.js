@@ -943,13 +943,14 @@ function _renderConnectTab(body, d, reload, root) {
                 ${isWiOnlyExhausted
                     ? exhaustedDockHtml
                     : (isWiOnlyPending ? pendingDockHtml : connectDockHtml)}
+                ${appInstallHtml}
+                ${isWiOnlyExhausted ? "" : troubleshootHtml}
             `}
         </section>
 
         ${_buildDevicesSectionHtml(d)}
 
-        ${isFirstSetup ? "" : appInstallHtml}
-        ${troubleshootHtml}
+        ${(isFirstSetup || isWiOnlyExhausted) ? troubleshootHtml : ""}
     `;
 
     const connectModalHelpers = {
@@ -1560,10 +1561,10 @@ function _buildDevicesSectionHtml(d) {
                         : `Все слоты (${devices.length} из ${singleTariffLimit}) заняты: удалите устройство, чтобы подключить новое.`}</span>
                 </div>
             ` : ""}
-            ${rowsHtml}
             ${(needStdToggles || needBiToggles) ? `
                 <p class="devices-refresh-note">После смены слота потяните список вниз в INCY или Happ</p>
             ` : ""}
+            ${rowsHtml}
         </section>
     `;
 }
