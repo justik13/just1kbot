@@ -886,47 +886,6 @@ label:not(.switch):has(> input[type="checkbox"]) > input[type="checkbox"] {
     gap: 12px;
 }
 
-.connect-flow-step {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-
-.connect-flow-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-
-.connect-step-badge {
-    width: 24px;
-    height: 24px;
-    border-radius: 50%;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
-    color: var(--text-primary);
-    font-size: 12px;
-    font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-}
-
-.connect-step-title {
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--text-primary);
-    margin: 0;
-}
-
-.connect-step-sub {
-    font-size: 12px;
-    color: var(--text-secondary);
-    line-height: 1.45;
-    margin: 0;
-}
-
 .guides-trigger-card {
     width: 100%;
     display: flex;
@@ -1405,13 +1364,6 @@ dialog.modal-dialog::backdrop {
     gap: 8px;
 }
 
-.devices-chips-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-
 .device-name {
     font-weight: 600;
     font-size: 14px;
@@ -1678,24 +1630,6 @@ dialog.modal-dialog::backdrop {
     gap: 12px;
     padding: 12px 16px;
     min-height: 60px;
-}
-
-.guide-video-play {
-    width: 36px;
-    height: 36px;
-    border-radius: var(--radius-control);
-    background: var(--accent-white);
-    color: #09090b;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-}
-
-.guide-video-play svg {
-    width: 16px;
-    height: 16px;
-    margin-left: 2px;
 }
 
 .guide-video-info {
@@ -2116,12 +2050,6 @@ details[open] > summary .disclosure-pill svg {
     color: var(--text-secondary);
 }
 
-.channels-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-}
-
 .channel-tile-head {
     display: flex;
     align-items: center;
@@ -2173,15 +2101,6 @@ details[open] > summary .disclosure-pill svg {
     font-variant-numeric: tabular-nums;
 }
 
-.channel-action {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--text-secondary);
-}
-
 .connect-dock {
     background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
@@ -2193,15 +2112,8 @@ details[open] > summary .disclosure-pill svg {
 }
 
 .connect-dock > .btn,
-.connect-dock > .sub-link-strip,
 .connect-dock > .sub-links-group {
     border-radius: var(--radius-control);
-}
-
-.connect-dock-divider {
-    height: 1px;
-    background: var(--border-subtle);
-    margin: 4px 0;
 }
 
 .sub-links-group {
@@ -2280,21 +2192,6 @@ details[open] > summary .disclosure-pill svg {
     line-height: 1.35;
 }
 
-.sub-link-strip {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 8px 12px;
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-control);
-    cursor: pointer;
-    width: 100%;
-    text-align: left;
-    font-family: inherit;
-}
-
 .sub-link-text {
     font-family: var(--font-mono);
     font-size: 12px;
@@ -2317,12 +2214,6 @@ details[open] > summary .disclosure-pill svg {
     flex-wrap: wrap;
     gap: 8px 12px;
     padding: 0 4px;
-}
-
-.section-title-wrap {
-    display: flex;
-    align-items: center;
-    gap: 8px;
 }
 
 .section-title {

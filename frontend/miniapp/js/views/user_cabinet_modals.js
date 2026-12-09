@@ -14,23 +14,10 @@ import {
 const _CHEVRON_DOWN_SVG = `<svg class="icon-svg" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
 
 export function calcStdPrice(source, devices, days) {
-    const key = String(days);
-    const devKey = String(devices);
-    const topPlans = source && source.standard_tariff_prices;
-    const nestedPlans = source && (source.standard_plans || (source.pricing && source.pricing.standard_plans));
-    const entry = (topPlans && topPlans[key]) || (nestedPlans && nestedPlans[key]);
-    if (entry != null) {
-        if (Array.isArray(entry) && entry.length >= 2) {
-            return Number(entry[0]) + Math.max(0, devices - 2) * Number(entry[1]);
-        }
-        if (typeof entry === "object") {
-            if (entry[devKey] != null) return Number(entry[devKey]);
-            const base = entry.base_rub ?? entry.base;
-            const step = entry.step_rub ?? entry.step;
-            if (base != null && step != null) {
-                return Number(base) + Math.max(0, devices - 2) * Number(step);
-            }
-        }
+    const plans = source && source.pricing && source.pricing.standard_plans;
+    const entry = plans && plans[String(days)];
+    if (entry && typeof entry === "object" && entry.base_rub != null && entry.step_rub != null) {
+        return Number(entry.base_rub) + Math.max(0, devices - 2) * Number(entry.step_rub);
     }
     return null;
 }
@@ -368,10 +355,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
     const isPermanent = isPermanentIso(std.expires_at);
     const welcomeDiscountEligible = Boolean((mode === "buy" || mode === "renew") && ref.welcome_discount_eligible);
     const welcomeDiscountPct = Number(ref.welcome_discount_pct || 25);
-    const tariffDurations = d.standard_tariff_prices
-        ? Object.keys(d.standard_tariff_prices).map(Number).filter(Number.isFinite).sort((a, b) => a - b)
-        : [];
-    const durations = pricing.standard_durations || (tariffDurations.length ? tariffDurations : [7, 30, 90]);
+    const durations = pricing.standard_durations || [7, 30, 90];
     const isGraceRenew = mode === "renew" && getStdGraceInfo(d, std).isStdGrace;
     const allowDeviceChoice = mode === "buy" || isGraceRenew;
 

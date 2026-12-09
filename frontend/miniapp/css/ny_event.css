@@ -233,8 +233,7 @@ body.ny-theme .btn-secondary {
 }
 
 /* Keep White Internet strictly snow-white */
-body.ny-theme .chip-wi,
-body.ny-theme .channel-col.is-wi .channel-state-pill {
+body.ny-theme .chip-wi {
     background: var(--ny-wi-chip-bg);
     border-color: var(--ny-wi-chip-border);
     color: var(--ny-wi-white);
