@@ -133,6 +133,7 @@ export function openLocationSubModal(node, onDone, { focusRoute = null } = {}) {
     const box = document.createElement("form");
     box.className = "field";
     box.style.gap = "12px";
+    box.autocomplete = "off";
     box.innerHTML = `
         <label for="locNodeActive" class="checkbox-row">
             <input id="locNodeActive" name="is_active" type="checkbox" ${isNodeActiveChecked ? "checked" : ""}>
@@ -158,11 +159,11 @@ export function openLocationSubModal(node, onDone, { focusRoute = null } = {}) {
             <div class="grid-2">
                 <div class="field">
                     <label for="locStdName">Название</label>
-                    <input id="locStdName" name="vless_name" class="input" maxlength="120" value="${escapeHtml(node.vless_name || "")}" placeholder="${escapeHtml(node.name)}">
+                    <input id="locStdName" name="vless_name" class="input" maxlength="120" value="${escapeHtml(node.vless_name || "")}" placeholder="${escapeHtml(node.name)}" autocomplete="off">
                 </div>
                 <div class="field">
                     <label for="locStdBadge">Бейдж (до 30 симв.)</label>
-                    <input id="locStdBadge" name="server_description" class="input" maxlength="30" value="${escapeHtml(node.server_description || "")}" placeholder="Опционально">
+                    <input id="locStdBadge" name="server_description" class="input" maxlength="30" value="${escapeHtml(node.server_description || "")}" placeholder="Опционально" autocomplete="off">
                 </div>
             </div>
         </div>
@@ -178,11 +179,11 @@ export function openLocationSubModal(node, onDone, { focusRoute = null } = {}) {
             <div class="grid-2">
                 <div class="field">
                     <label for="locYanName">Название</label>
-                    <input id="locYanName" name="wi_yandex_name" class="input" maxlength="120" value="${escapeHtml(initYan.title)}" placeholder="${escapeHtml(initYan.defaultName)}">
+                    <input id="locYanName" name="wi_yandex_name" class="input" maxlength="120" value="${escapeHtml(initYan.title)}" placeholder="${escapeHtml(initYan.defaultName)}" autocomplete="off">
                 </div>
                 <div class="field">
                     <label for="locYanBadge">Бейдж (до 30 симв.)</label>
-                    <input id="locYanBadge" name="wi_yandex_badge" class="input" maxlength="30" value="${escapeHtml(node.wi_yandex_badge || "")}" placeholder="Опционально">
+                    <input id="locYanBadge" name="wi_yandex_badge" class="input" maxlength="30" value="${escapeHtml(node.wi_yandex_badge || "")}" placeholder="Опционально" autocomplete="off">
                 </div>
             </div>
         </div>
@@ -194,11 +195,11 @@ export function openLocationSubModal(node, onDone, { focusRoute = null } = {}) {
             <div class="grid-2">
                 <div class="field">
                     <label for="locTfName">Название</label>
-                    <input id="locTfName" name="wi_turboflare_name" class="input" maxlength="120" value="${escapeHtml(initTf.title)}" placeholder="${escapeHtml(initTf.defaultName)}">
+                    <input id="locTfName" name="wi_turboflare_name" class="input" maxlength="120" value="${escapeHtml(initTf.title)}" placeholder="${escapeHtml(initTf.defaultName)}" autocomplete="off">
                 </div>
                 <div class="field">
                     <label for="locTfBadge">Бейдж (до 30 симв.)</label>
-                    <input id="locTfBadge" name="wi_turboflare_badge" class="input" maxlength="30" value="${escapeHtml(node.wi_turboflare_badge || "")}" placeholder="Опционально">
+                    <input id="locTfBadge" name="wi_turboflare_badge" class="input" maxlength="30" value="${escapeHtml(node.wi_turboflare_badge || "")}" placeholder="Опционально" autocomplete="off">
                 </div>
             </div>
         </div>
@@ -337,6 +338,7 @@ function _openAutoCardModal(autoCfg, settingsState, nodes, onDone) {
     const box = document.createElement("form");
     box.className = "field";
     box.style.gap = "12px";
+    box.autocomplete = "off";
     box.innerHTML = `
         <div class="field">
             <label for="autoCardMode">Кому показывать</label>
@@ -352,16 +354,16 @@ function _openAutoCardModal(autoCfg, settingsState, nodes, onDone) {
         <div class="grid-2">
             <div class="field">
                 <label for="autoCardTitle">Название</label>
-                <input id="autoCardTitle" name="title" class="input" maxlength="120" value="${escapeHtml(autoCfg.title || defTitle)}" placeholder="${escapeHtml(defTitle)}">
+                <input id="autoCardTitle" name="title" class="input" maxlength="120" value="${escapeHtml(autoCfg.title || defTitle)}" placeholder="${escapeHtml(defTitle)}" autocomplete="off">
             </div>
             <div class="field">
                 <label for="autoCardBadge">Бейдж (до 30 симв.)</label>
-                <input id="autoCardBadge" name="badge" class="input" maxlength="30" value="${escapeHtml(autoCfg.badge ?? "")}" placeholder="${escapeHtml(defBadge)}">
+                <input id="autoCardBadge" name="badge" class="input" maxlength="30" value="${escapeHtml(autoCfg.badge ?? "")}" placeholder="${escapeHtml(defBadge)}" autocomplete="off">
             </div>
         </div>
         <div class="field">
             <label for="autoCardPing">URL проверки (generate_204)</label>
-            <input id="autoCardPing" name="ping_url" class="input mono" maxlength="300" value="${escapeHtml(autoCfg.ping_url || defPingUrl)}" placeholder="${escapeHtml(defPingUrl)}">
+            <input id="autoCardPing" name="ping_url" class="input mono" maxlength="300" value="${escapeHtml(autoCfg.ping_url || defPingUrl)}" placeholder="${escapeHtml(defPingUrl)}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
             <div class="meta-text">Запрос идёт внутри туннеля каждые 45с (sampling: 1) по активным RU-хабам этого тарифа.</div>
         </div>
         <div id="autoPreviewBox" class="notice-box" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;"></div>
@@ -457,6 +459,7 @@ function _openStubModal(stub, settingsState, onDone) {
     const box = document.createElement("form");
     box.className = "field";
     box.style.gap = "12px";
+    box.autocomplete = "off";
     box.innerHTML = `
         <div class="modal-subhead-row">
             <span class="meta-text" style="font-weight:600;">${escapeHtml(stub.group === "full" ? "Экран без активных серверов" : "Строка внутри активного списка")}</span>
@@ -465,16 +468,16 @@ function _openStubModal(stub, settingsState, onDone) {
         ${stub.vars_hint ? `<div class="meta-text">Подстановки: <span class="mono">${escapeHtml(stub.vars_hint)}</span></div>` : ""}
         <div class="field">
             <label for="stubTitleInput">Название строки в клиенте</label>
-            <input id="stubTitleInput" name="title" class="input" maxlength="100" required value="${escapeHtml(stub.title)}" placeholder="${escapeHtml(stub.default_title)}">
+            <input id="stubTitleInput" name="title" class="input" maxlength="100" required value="${escapeHtml(stub.title)}" placeholder="${escapeHtml(stub.default_title)}" autocomplete="off">
         </div>
         <div class="field">
             <label for="stubDescInput">Подпись справа / бейдж (до 30 симв.)</label>
-            <input id="stubDescInput" name="desc" class="input" maxlength="30" value="${escapeHtml(stub.desc || "")}" placeholder="${escapeHtml(stub.default_desc)}">
+            <input id="stubDescInput" name="desc" class="input" maxlength="30" value="${escapeHtml(stub.desc || "")}" placeholder="${escapeHtml(stub.default_desc)}" autocomplete="off">
         </div>
         ${hasAnnounce ? `
             <div class="field">
                 <label for="stubAnnounceInput">Текст баннера сверху (Announce, до 200 симв.)</label>
-                <textarea id="stubAnnounceInput" name="announce" class="textarea" maxlength="200" style="min-height:68px;" placeholder="${escapeHtml(stub.default_announce)}">${escapeHtml(stub.announce || "")}</textarea>
+                <textarea id="stubAnnounceInput" name="announce" class="textarea" maxlength="200" style="min-height:68px;" placeholder="${escapeHtml(stub.default_announce)}" autocomplete="off">${escapeHtml(stub.announce || "")}</textarea>
             </div>
         ` : ""}
         <div id="stubPreviewBox" class="notice-box" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;"></div>
@@ -741,11 +744,11 @@ function _buildSubSettingsViewHtml(current, intervalOptionsHtml) {
         <section class="card">
             <h2 class="card-title">Оформление подписки (INCY / Happ)</h2>
             <div class="notice-box" id="subCardNoticePreview" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;"></div>
-            <form id="subSettingsForm" class="field" style="gap:12px;">
+            <form id="subSettingsForm" class="field" style="gap:12px;" autocomplete="off">
                 <div class="grid-2">
                     <div class="field">
                         <label for="subProfileTitle">Название (Profile-Title)</label>
-                        <input id="subProfileTitle" name="profile_title" class="input" maxlength="120" value="${escapeHtml(current.profile_title || "")}" placeholder="\u2726 Just1k">
+                        <input id="subProfileTitle" name="profile_title" class="input" maxlength="120" value="${escapeHtml(current.profile_title || "")}" placeholder="\u2726 Just1k" autocomplete="off">
                     </div>
                     <div class="field">
                         <label for="subUpdateInterval">Автообновление (INCY / Happ)</label>
@@ -769,21 +772,21 @@ function _buildSubSettingsViewHtml(current, intervalOptionsHtml) {
                         <label id="subAnnounceTextLabel" for="subAnnounce">Дополнительный текст баннера</label>
                         <span id="subAnnounceCounter" class="meta-text tabular">0 / 200</span>
                     </div>
-                    <textarea id="subAnnounce" name="announce" class="textarea" maxlength="200" style="min-height:64px;" placeholder="Оставьте пустым — будет только авто-статус (дни + ГБ). Напишете текст — допишется снизу.">${escapeHtml(current.announce || "")}</textarea>
+                    <textarea id="subAnnounce" name="announce" class="textarea" maxlength="200" style="min-height:64px;" placeholder="Оставьте пустым — будет только авто-статус (дни + ГБ). Напишете текст — допишется снизу." autocomplete="off">${escapeHtml(current.announce || "")}</textarea>
                     <div id="subAnnounceHint" class="meta-text">Максимум 200 символов суммарно в Happ.</div>
                 </div>
                 <div class="field">
                     <label for="subAnnounceUrl">Ссылка анонса (Announce-Url)</label>
-                    <input id="subAnnounceUrl" name="announce_url" class="input" maxlength="500" value="${escapeHtml(current.announce_url || "")}" placeholder="https://t.me/...">
+                    <input id="subAnnounceUrl" name="announce_url" class="input" maxlength="500" value="${escapeHtml(current.announce_url || "")}" placeholder="https://t.me/..." autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
                 </div>
                 <div class="grid-2">
                     <div class="field">
                         <label for="subSupportUrl">Support-Url (кнопка «Поддержка»)</label>
-                        <input id="subSupportUrl" name="support_url" class="input" maxlength="500" value="${escapeHtml(current.support_url || "")}" placeholder="По умолчанию из настроек бота">
+                        <input id="subSupportUrl" name="support_url" class="input" maxlength="500" value="${escapeHtml(current.support_url || "")}" placeholder="По умолчанию из настроек бота" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
                     </div>
                     <div class="field">
                         <label for="subWebPageUrl">Profile-Web-Page-Url (сайт/бот)</label>
-                        <input id="subWebPageUrl" name="web_page_url" class="input" maxlength="500" value="${escapeHtml(current.web_page_url || "")}" placeholder="По умолчанию ссылка на бота">
+                        <input id="subWebPageUrl" name="web_page_url" class="input" maxlength="500" value="${escapeHtml(current.web_page_url || "")}" placeholder="По умолчанию ссылка на бота" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
                     </div>
                 </div>
                 <button type="submit" class="btn btn-primary">Сохранить оформление</button>
@@ -1785,19 +1788,20 @@ function _openAddNodeModal(onReload, onSelectNode) {
     const form = document.createElement("form");
     form.className = "field";
     form.style.gap = "12px";
+    form.autocomplete = "off";
     form.innerHTML = `
         <div class="field">
             <label for="addApiUrl">URL API ноды</label>
-            <input id="addApiUrl" name="api_url" class="input" type="url" required placeholder="https://node.domain.com:8444">
+            <input id="addApiUrl" name="api_url" class="input" type="url" required placeholder="https://node.domain.com:8444" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
         </div>
         <div class="field">
             <label for="addApiKey">API Токен</label>
-            <input id="addApiKey" name="api_key" class="input" type="password" required placeholder="Bearer / X-API-Key токен">
+            <input id="addApiKey" name="api_key" class="input" type="password" required placeholder="Bearer / X-API-Key токен" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false">
         </div>
         <div class="grid-2">
             <div class="field">
                 <label for="addName">Название (опционально)</label>
-                <input id="addName" name="name" class="input" type="text" maxlength="255">
+                <input id="addName" name="name" class="input" type="text" maxlength="255" autocomplete="off">
             </div>
             ${renderCountryFlagField({ id: "addFlag", label: "Страна (опционально)", emptyLabel: "Авто (GeoIP)" })}
         </div>

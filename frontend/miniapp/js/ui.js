@@ -855,7 +855,7 @@ export function renderCountryFlagField({
                 </select>
                 <input type="hidden" name="${escapeHtml(name)}" ${id ? `id="${escapeHtml(id)}"` : ""} value="${escapeHtml(effectiveVal)}" data-flag-value>
             </div>
-            <input type="text" class="input" data-flag-custom maxlength="10" value="${escapeHtml(isCustom ? raw : "")}" placeholder="Код (напр. AU) или эмодзи" aria-label="Свой код или символ страны" ${isCustom ? "" : "hidden"}>
+            <input type="text" class="input" data-flag-custom maxlength="10" value="${escapeHtml(isCustom ? raw : "")}" placeholder="Код (напр. AU) или эмодзи" aria-label="Свой код или символ страны" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" ${isCustom ? "" : "hidden"}>
         </div>
     `;
 }

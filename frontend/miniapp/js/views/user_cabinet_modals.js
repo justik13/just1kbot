@@ -294,10 +294,11 @@ export function openTopupModal(minTopup, onReload, onTabSwitch, initialAmount = 
     const form = document.createElement("form");
     form.className = "field";
     form.style.gap = "12px";
+    form.autocomplete = "off";
     form.innerHTML = `
         <div class="field">
             <label for="topupAmountInput">Сумма пополнения (от ${minTopup} до 50000 ₽)</label>
-            <input id="topupAmountInput" name="amount" class="input tabular" type="number" inputmode="numeric" autofocus min="${minTopup}" max="50000" step="1" value="${defaultVal}" required>
+            <input id="topupAmountInput" name="amount" class="input tabular" type="number" inputmode="numeric" autofocus min="${minTopup}" max="50000" step="1" value="${defaultVal}" autocomplete="off" required>
         </div>
         <div class="filter-pills">
             <button type="button" class="pill-btn ${defaultVal === 100 ? "active" : ""}" aria-pressed="${defaultVal === 100 ? "true" : "false"}" data-amt="100">100 ₽</button>

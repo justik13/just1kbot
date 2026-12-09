@@ -309,14 +309,14 @@
             <div id="supportFormContainer" class="support-form-container">
                 <div class="support-form-inner">
                     <p class="support-intro">Укажите контакт и вопрос: оператор поддержки ответит и поможет с настройкой</p>
-                    <form id="emergencySupportForm" onsubmit="submitSupportReport(event)">
+                    <form id="emergencySupportForm" onsubmit="submitSupportReport(event)" autocomplete="off">
                         <div class="support-field">
                             <label for="supportContact" class="support-label">Контакт для связи</label>
-                            <input type="text" id="supportContact" class="support-input" placeholder="Telegram @username или телефон" maxlength="120" required>
+                            <input type="text" id="supportContact" class="support-input" placeholder="Telegram @username или телефон" maxlength="120" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" required>
                         </div>
                         <div class="support-field">
                             <label for="supportMessage" class="support-label">Сообщение</label>
-                            <textarea id="supportMessage" class="support-textarea" placeholder="Опишите вопрос или проблему" maxlength="1000" rows="3" required></textarea>
+                            <textarea id="supportMessage" class="support-textarea" placeholder="Опишите вопрос или проблему" maxlength="1000" rows="3" autocomplete="off" required></textarea>
                         </div>
                         <button type="submit" id="supportSubmitBtn" class="support-submit-btn">
                             <span>Отправить</span>

@@ -88,11 +88,11 @@ function _renderMassOpFormHtml(state, draft = {}) {
             <div class="grid-2">
                 <div class="field">
                     <label for="massAmountInput">Сумма бонуса (₽)</label>
-                    <input id="massAmountInput" class="input tabular" type="number" min="1" max="50000" step="1" value="${amountVal}" required>
+                    <input id="massAmountInput" class="input tabular" type="number" min="1" max="50000" step="1" value="${amountVal}" autocomplete="off" required>
                 </div>
                 <div class="field">
                     <label for="massReasonInput">Комментарий</label>
-                    <input id="massReasonInput" class="input" type="text" maxlength="200" value="${reasonVal}" placeholder="Компенсация">
+                    <input id="massReasonInput" class="input" type="text" maxlength="200" value="${reasonVal}" placeholder="Компенсация" autocomplete="off">
                 </div>
             </div>
         `
@@ -107,12 +107,12 @@ function _renderMassOpFormHtml(state, draft = {}) {
                 </div>
                 <div class="field">
                     <label for="massDaysInput">Дней (+)</label>
-                    <input id="massDaysInput" class="input tabular" type="number" min="1" max="365" step="1" value="${daysVal}" required>
+                    <input id="massDaysInput" class="input tabular" type="number" min="1" max="365" step="1" value="${daysVal}" autocomplete="off" required>
                 </div>
             </div>
             <div class="field">
                 <label for="massReasonInput">Комментарий</label>
-                <input id="massReasonInput" class="input" type="text" maxlength="200" value="${reasonVal}" placeholder="Продление">
+                <input id="massReasonInput" class="input" type="text" maxlength="200" value="${reasonVal}" placeholder="Продление" autocomplete="off">
             </div>
         `
         }
@@ -161,7 +161,7 @@ export function renderAdminBroadcastsView(root, state) {
                 <h2 class="card-title">Рассылка в Telegram</h2>
                 <span class="chip chip-muted">HTML · фото URL</span>
             </div>
-            <form id="broadcastForm" class="field" style="gap:12px;">
+            <form id="broadcastForm" class="field" style="gap:12px;" autocomplete="off">
                 <div class="field">
                     <label for="bcAudienceSelect">Аудитория</label>
                     <div class="row-nowrap">
@@ -172,14 +172,14 @@ export function renderAdminBroadcastsView(root, state) {
                 </div>
                 <div class="field">
                     <label for="bcTextInput">Текст сообщения (HTML: &lt;b&gt;, &lt;i&gt;, &lt;code&gt;, &lt;a&gt;)</label>
-                    <textarea id="bcTextInput" class="textarea" rows="5" maxlength="4096" required
+                    <textarea id="bcTextInput" class="textarea" rows="5" maxlength="4096" autocomplete="off" required
                         placeholder="Текст рассылки"></textarea>
                     <div id="bcCharCounter" class="meta-text">0 / 4096</div>
                 </div>
                 <div class="field">
                     <label for="bcMediaInput">Фото (необязательно: https://... или file_id)</label>
                     <input id="bcMediaInput" class="input" type="text" maxlength="500"
-                        placeholder="https://... или Telegram file_id">
+                        placeholder="https://... или Telegram file_id" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
                 </div>
                 <button id="bcLaunchBtn" type="submit" class="btn btn-primary">Запустить рассылку</button>
             </form>
@@ -193,7 +193,7 @@ export function renderAdminBroadcastsView(root, state) {
                     <button type="button" class="seg-btn ${massTab === "extend" ? "active" : ""}" data-masstab="extend" aria-pressed="${massTab === "extend" ? "true" : "false"}">Продление</button>
                 </div>
             </div>
-            <form id="massOpForm" class="field" style="gap:12px;">
+            <form id="massOpForm" class="field" style="gap:12px;" autocomplete="off">
                 ${_renderMassOpFormHtml(state, massDraft)}
             </form>
         </section>

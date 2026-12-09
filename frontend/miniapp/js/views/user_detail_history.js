@@ -27,6 +27,7 @@ export function openRefundDebitModal({ userId, orderId, defaultAmount, maxAmount
     const form = document.createElement("form");
     form.className = "field";
     form.style.gap = "12px";
+    form.autocomplete = "off";
     form.innerHTML = `
         <div class="muted" style="font-size:12px; line-height:1.45;">
             Заказ <span class="mono">#${escapeHtml(shortId)}</span>${userLabel ? ` · ${escapeHtml(userLabel)}` : ""}.<br>
@@ -35,11 +36,11 @@ export function openRefundDebitModal({ userId, orderId, defaultAmount, maxAmount
         </div>
         <div class="field">
             <label for="refundDebitAmountInput">Сумма списания (от 1 до ${safeMax} ₽)</label>
-            <input id="refundDebitAmountInput" name="amount_rub" class="input tabular" type="number" min="1" max="${safeMax}" step="1" value="${safeDefault}" required>
+            <input id="refundDebitAmountInput" name="amount_rub" class="input tabular" type="number" min="1" max="${safeMax}" step="1" value="${safeDefault}" autocomplete="off" required>
         </div>
         <div class="field">
             <label for="refundDebitNoteInput">Комментарий (необязательно)</label>
-            <input id="refundDebitNoteInput" name="note" class="input" type="text" maxlength="120" placeholder="Например: ручной возврат ЮKassa">
+            <input id="refundDebitNoteInput" name="note" class="input" type="text" maxlength="120" placeholder="Например: ручной возврат ЮKassa" autocomplete="off">
         </div>
         <button id="refundDebitSubmitBtn" type="submit" class="btn btn-danger-filled btn-lg">Списать ${safeDefault} ₽</button>
     `;
