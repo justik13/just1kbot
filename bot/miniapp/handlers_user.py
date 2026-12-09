@@ -464,10 +464,6 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
             },
             "ny_event": ny_event,
             "grace_hours": VPN_ACCESS_GRACE_HOURS,
-            "standard_tariff_prices": {
-                str(days): {"base_rub": int(base), "step_rub": int(step)}
-                for days, (base, step) in sorted(STANDARD_PLANS.items())
-            },
             "financial_hold": bool(getattr(user, "financial_hold", False)),
             "topup_blocked": bool(getattr(user, "topup_blocked", False)),
             "payments_maintenance": payments_maintenance,
