@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Literal
 from urllib.parse import urlparse
@@ -184,6 +185,23 @@ class UpdateNodePayload(BaseModel):
     fragment_interval: str | None = Field(default=None, max_length=32)
     wi_fp: str | None = Field(default=None, max_length=32)
     manual_blocked_eu_ids: list[int] | None = Field(default=None, max_length=128)
+    hosting_limit_gb: int | None = Field(default=None, ge=0, le=1_000_000)
+    hosting_reset_day: int | None = Field(default=None, ge=1, le=31)
+    host_used_gb: float | None = Field(default=None, ge=0.0, le=1_000_000.0)
+
+    @field_validator("hosting_limit_gb", "hosting_reset_day", "host_used_gb", mode="before")
+    @classmethod
+    def check_not_bool_numeric(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("Ожидается числовое значение")
+        return value
+
+    @field_validator("host_used_gb")
+    @classmethod
+    def check_host_used_gb_finite(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("host_used_gb должен быть конечным числом")
+        return value
 
     @field_validator("manual_blocked_eu_ids")
     @classmethod

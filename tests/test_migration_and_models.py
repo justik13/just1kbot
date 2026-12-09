@@ -32,8 +32,8 @@ def test_alembic_single_head_and_migration_parent():
     heads = script.get_heads()
     assert len(heads) == 1, f"Expected exactly 1 Alembic head, found {heads}"
     head_rev = script.get_revision(heads[0])
-    assert head_rev.revision == "0052_ny2026_event_claims"
-    assert head_rev.down_revision == "0051_drop_downgrade_cooldown"
+    assert head_rev.revision == "0053_user_device_traffic"
+    assert head_rev.down_revision == "0052_ny2026_event_claims"
 
 
 def test_models_orm_columns_and_defaults():
@@ -69,6 +69,11 @@ def test_models_orm_columns_and_defaults():
     assert "first_seen_at" in dev_cols
     assert "os_version" in dev_cols
     assert "app_version" in dev_cols
+    assert "monthly_std_bytes" in dev_cols
+    assert "monthly_wi_bytes" in dev_cols
+    assert "total_std_bytes" in dev_cols
+    assert "total_wi_bytes" in dev_cols
+    assert "traffic_cycle" in dev_cols
 
     # Verify Server schema
     server_cols = {c.name for c in Server.__table__.columns}

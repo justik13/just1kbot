@@ -7,7 +7,7 @@ import logging
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models import DeviceRegistrationEvent, User, UserDevice
@@ -86,8 +86,14 @@ async def list_user_devices(
             if len(std_assigned_ids) < std_limit and (dev.std_priority or 0) >= 0:
                 std_assigned_ids.add(dev.id)
 
+    current_cycle = now_utc().strftime("%Y-%m")
     result: list[dict[str, Any]] = []
     for dev in rows:
+        same_cycle = getattr(dev, "traffic_cycle", None) == current_cycle
+        m_std = max(0, int(getattr(dev, "monthly_std_bytes", 0) or 0)) if same_cycle else 0
+        m_wi = max(0, int(getattr(dev, "monthly_wi_bytes", 0) or 0)) if same_cycle else 0
+        t_std = max(0, int(getattr(dev, "total_std_bytes", 0) or 0))
+        t_wi = max(0, int(getattr(dev, "total_wi_bytes", 0) or 0))
         result.append(
             {
                 "id": dev.id,
@@ -103,9 +109,64 @@ async def list_user_devices(
                 "last_seen_at": dev.last_seen_at.isoformat() if dev.last_seen_at else None,
                 "is_std_assigned": dev.id in std_assigned_ids,
                 "is_bi_assigned": dev.id in bi_assigned_ids,
+                "monthly_std_bytes": m_std,
+                "monthly_wi_bytes": m_wi,
+                "monthly_traffic_bytes": m_std + m_wi,
+                "total_std_bytes": t_std,
+                "total_wi_bytes": t_wi,
+                "total_traffic_bytes": t_std + t_wi,
             }
         )
     return result
+
+
+async def record_device_traffic_delta(
+    session: AsyncSession,
+    user_id: int,
+    device_uuid: str,
+    *,
+    current_cycle: str,
+    std_delta: int = 0,
+    wi_delta: int = 0,
+) -> None:
+    """Atomically accumulate per-device monthly and lifetime traffic counters."""
+    clean_uuid = (device_uuid or "").strip().lower()
+    clean_std = max(0, int(std_delta or 0))
+    clean_wi = max(0, int(wi_delta or 0))
+    if not user_id or not clean_uuid or (clean_std == 0 and clean_wi == 0):
+        return
+
+    await session.execute(
+        update(UserDevice)
+        .where(
+            UserDevice.user_id == user_id,
+            func.lower(UserDevice.device_uuid) == clean_uuid,
+        )
+        .values(
+            total_std_bytes=UserDevice.total_std_bytes + clean_std,
+            total_wi_bytes=UserDevice.total_wi_bytes + clean_wi,
+            monthly_std_bytes=case(
+                (UserDevice.traffic_cycle > current_cycle, UserDevice.monthly_std_bytes),
+                (
+                    UserDevice.traffic_cycle == current_cycle,
+                    func.coalesce(UserDevice.monthly_std_bytes, 0) + clean_std,
+                ),
+                else_=clean_std,
+            ),
+            monthly_wi_bytes=case(
+                (UserDevice.traffic_cycle > current_cycle, UserDevice.monthly_wi_bytes),
+                (
+                    UserDevice.traffic_cycle == current_cycle,
+                    func.coalesce(UserDevice.monthly_wi_bytes, 0) + clean_wi,
+                ),
+                else_=clean_wi,
+            ),
+            traffic_cycle=case(
+                (UserDevice.traffic_cycle > current_cycle, UserDevice.traffic_cycle),
+                else_=current_cycle,
+            ),
+        )
+    )
 
 
 async def count_active_user_devices(

@@ -371,6 +371,39 @@ export function formatBytesGb(bytes) {
     return (val / (1024 * 1024 * 1024)).toFixed(1);
 }
 
+export function formatTrafficBytes(bytes) {
+    const val = Math.max(0, Number(bytes || 0));
+    if (!Number.isFinite(val) || val <= 0) return "0 МБ";
+    const gbThreshold = 1024 * 1024 * 1024;
+    if (val < gbThreshold) {
+        const mb = val / (1024 * 1024);
+        if (mb < 1) return "< 1 МБ";
+        return `${mb < 10 ? mb.toFixed(1).replace(/\.0$/, "") : Math.round(mb)} МБ`;
+    }
+    const gb = val / gbThreshold;
+    return `${gb.toFixed(gb >= 100 ? 0 : 1).replace(/\.0$/, "")} ГБ`;
+}
+
+export function formatDeviceTrafficLines(dev, { hasStd = false, hasBi = false } = {}) {
+    if (!dev || typeof dev !== "object") return [];
+    const mStd = Math.max(0, Number(dev.monthly_std_bytes || 0));
+    const tStd = Math.max(0, Number(dev.total_std_bytes || 0));
+    const mWi = Math.max(0, Number(dev.monthly_wi_bytes || 0));
+    const tWi = Math.max(0, Number(dev.total_wi_bytes || 0));
+    const mTotal = Math.max(0, Number(dev.monthly_traffic_bytes ?? mStd + mWi));
+    const tTotal = Math.max(0, Number(dev.total_traffic_bytes ?? tStd + tWi));
+
+    const showStd = Boolean(hasStd || mStd > 0 || tStd > 0);
+    const showBi = Boolean(hasBi || mWi > 0 || tWi > 0);
+    if (showStd && showBi) {
+        return [
+            `Стандарт: ${formatTrafficBytes(mStd)} / мес · ${formatTrafficBytes(tStd)} всего`,
+            `БИ: ${formatTrafficBytes(mWi)} / мес · ${formatTrafficBytes(tWi)} всего`,
+        ];
+    }
+    return [`Трафик: ${formatTrafficBytes(mTotal)} / мес · ${formatTrafficBytes(tTotal)} всего`];
+}
+
 let _modalStack = [];
 let _modalTitleSeq = 0;
 let _fieldIdSeq = 0;

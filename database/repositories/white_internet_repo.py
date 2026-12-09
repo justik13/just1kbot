@@ -617,6 +617,8 @@ async def record_wi_traffic_atomic(
     raw_uplink: int,
     raw_downlink: int,
     current_epoch: str | None,
+    *,
+    now: datetime | None = None,
 ) -> tuple[int, bool]:
     """Record per-(server, device_uuid) WI traffic delta atomically.
 
@@ -654,12 +656,13 @@ async def record_wi_traffic_atomic(
     consumed_delta = delta_down
     any_delta = delta_up + delta_down
 
+    eff_now = now or now_utc()
     if not isinstance(prev, dict) or any_delta > 0 or str(prev.get("epoch") or "") != str_epoch:
         snapshots[snap_key] = {
             "epoch": str_epoch,
             "up": current_up,
             "down": current_down,
-            "updated_at": int(now_utc().timestamp()),
+            "updated_at": int(eff_now.timestamp()),
         }
         sub.node_traffic_snapshots = snapshots
         flag_modified(sub, "node_traffic_snapshots")
@@ -691,6 +694,17 @@ async def record_wi_traffic_atomic(
             sub.desired_version += 1
             sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_DELETE
             newly_exhausted = True
+
+        if consumed_delta > 0 and sub.user_id and client_uuid:
+            from database.repositories import user_devices_repo
+
+            await user_devices_repo.record_device_traffic_delta(
+                session,
+                sub.user_id,
+                client_uuid,
+                current_cycle=eff_now.strftime("%Y-%m"),
+                wi_delta=consumed_delta,
+            )
 
     await session.flush()
     return consumed_delta, newly_exhausted

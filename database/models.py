@@ -709,6 +709,11 @@ class UserDevice(Base):
 
     __table_args__ = (
         UniqueConstraint("user_id", "hwid", name="uq_user_devices_user_hwid"),
+        CheckConstraint(
+            "monthly_std_bytes >= 0 AND monthly_wi_bytes >= 0 "
+            "AND total_std_bytes >= 0 AND total_wi_bytes >= 0",
+            name="ck_user_devices_traffic_nonnegative",
+        ),
         Index("ix_user_devices_user_priority", "user_id", "bi_priority", "first_seen_at"),
         Index("ix_user_devices_user_std_priority", "user_id", "std_priority", "first_seen_at"),
     )
@@ -738,6 +743,19 @@ class UserDevice(Base):
     bi_priority: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )
+    monthly_std_bytes: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default=text("0")
+    )
+    monthly_wi_bytes: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default=text("0")
+    )
+    total_std_bytes: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default=text("0")
+    )
+    total_wi_bytes: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default=text("0")
+    )
+    traffic_cycle: Mapped[str | None] = mapped_column(String(7), nullable=True)
     first_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=now_utc, server_default=text("now()")
     )

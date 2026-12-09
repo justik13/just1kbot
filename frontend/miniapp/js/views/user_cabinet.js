@@ -3,6 +3,7 @@ import {
     copyText,
     escapeHtml,
     formatBytesGb,
+    formatDeviceTrafficLines,
     isPermanentIso,
     openExternalLink,
     remountAppRoot,
@@ -1459,6 +1460,12 @@ function _buildDevicesSectionHtml(d) {
             const leftMeta = meta || shortHwid;
             const dateLabel = safeFormatDate(dev.last_seen_at);
             const metaLine = [leftMeta, dateLabel].filter(Boolean).join(" · ");
+            const trafficLinesHtml = formatDeviceTrafficLines(dev, {
+                hasStd: stdActive,
+                hasBi: wiActive,
+            })
+                .map((line) => `<div class="device-meta tabular">${escapeHtml(line)}</div>`)
+                .join("");
 
             let stdRowHtml = "";
             if (needStdToggles) {
@@ -1506,6 +1513,7 @@ function _buildDevicesSectionHtml(d) {
                             <div style="min-width:0;">
                                 <div class="device-name">${escapeHtml(label)}</div>
                                 <div class="device-meta">${escapeHtml(metaLine)}</div>
+                                ${trafficLinesHtml}
                             </div>
                         </div>
                         <button type="button" class="btn btn-icon btn-danger" data-del="${escapeHtml(dev.hwid)}" data-name="${escapeHtml(label)}" aria-label="Удалить ${escapeHtml(label)}" title="Удалить">${_ICONS.trash}</button>

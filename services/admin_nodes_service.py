@@ -45,9 +45,9 @@ from services.workers.node_monitor import (
     reset_server_monitor_state,
 )
 from services.xray_node_client import XrayNodeClient
-from utils.datetime_helpers import now_utc
+from utils.datetime_helpers import get_hosting_billing_cycle, now_utc
 from utils.security import is_safe_url, validate_public_fqdn
-from utils.traffic_helpers import get_server_hosting_usage
+from utils.traffic_helpers import get_server_hosting_reset_day, get_server_hosting_usage
 
 logger = logging.getLogger(__name__)
 
@@ -276,6 +276,7 @@ def serialize_server_node(server: Server) -> dict[str, Any]:
             {
                 "used_bytes": usage.host_bytes,
                 "limit_bytes": usage.limit_gb * (1024 ** 3) if usage.limit_gb and usage.limit_gb > 0 else 0,
+                "limit_gb": usage.limit_gb or 0,
                 "pct": round(usage.pct, 1),
                 "exceeded": bool(
                     usage.limit_gb and usage.limit_gb > 0
@@ -286,6 +287,8 @@ def serialize_server_node(server: Server) -> dict[str, Any]:
             if (usage := get_server_hosting_usage(extra)) and (usage.host_bytes > 0 or (usage.limit_gb and usage.limit_gb > 0))
             else None
         ),
+        "hosting_limit_gb": (usage.limit_gb or 0) if usage else 0,
+        "hosting_reset_day": usage.reset_day if usage else get_server_hosting_reset_day(extra),
         "last_apply": extra.get("last_apply") if isinstance(extra.get("last_apply"), dict) else None,
         "ssl_cert": extra.get("ssl_cert") if isinstance(extra.get("ssl_cert"), dict) else None,
         "bridge_health_state": (
@@ -668,6 +671,9 @@ async def update_node_settings(
     fragment_interval: str | None = None,
     wi_fp: str | None = None,
     manual_blocked_eu_ids: list[int] | None = None,
+    hosting_limit_gb: int | None = None,
+    hosting_reset_day: int | None = None,
+    host_used_gb: float | None = None,
 ) -> dict[str, Any]:
     """Update admin-editable node metadata and credentials, probing changed endpoints outside DB tx."""
     clean_url: str | None = None
@@ -762,6 +768,9 @@ async def update_node_settings(
             fragment_interval,
             wi_fp,
             manual_blocked_eu_ids,
+            hosting_limit_gb,
+            hosting_reset_day,
+            host_used_gb,
         )
         manual_exclusions_changed = False
         if any(v is not None for v in extra_fields):
@@ -831,6 +840,35 @@ async def update_node_settings(
                         extra[key] = clean_val
                     else:
                         extra.pop(key, None)
+            if hosting_reset_day is not None:
+                extra["hosting_reset_day"] = max(1, min(31, int(hosting_reset_day)))
+            if hosting_limit_gb is not None:
+                if int(hosting_limit_gb) <= 0:
+                    extra.pop("hosting_limit_gb", None)
+                    extra.pop("hosting_alert_level", None)
+                    extra.pop("hosting_alert_cycle", None)
+                else:
+                    extra["hosting_limit_gb"] = int(hosting_limit_gb)
+            if host_used_gb is not None:
+                eff_reset_day = get_server_hosting_reset_day(extra)
+                curr_cycle = get_hosting_billing_cycle(now_utc(), eff_reset_day)
+                extra["host_traffic_cycle"] = curr_cycle
+                extra["host_monthly_traffic_bytes"] = max(
+                    0, int(round(float(host_used_gb) * (1024 ** 3)))
+                )
+            if any(v is not None for v in (hosting_limit_gb, hosting_reset_day, host_used_gb)):
+                new_usage = get_server_hosting_usage(extra)
+                if new_usage.limit_gb is not None:
+                    extra["hosting_alert_cycle"] = new_usage.current_cycle
+                    prev_alert = int(extra.get("hosting_alert_level", 0) or 0)
+                    if new_usage.pct < 80.0:
+                        extra["hosting_alert_level"] = 0
+                    elif new_usage.pct < 90.0:
+                        extra["hosting_alert_level"] = min(prev_alert, 80)
+                    elif not server.is_active and server.disabled_reason == "HOSTING_TRAFFIC_LIMIT":
+                        extra["hosting_alert_level"] = 90
+                    else:
+                        extra["hosting_alert_level"] = 0
             updates["extra_data"] = extra
 
         if not updates:
