@@ -603,7 +603,7 @@ function _renderOverviewContent(root, state, data) {
             </div>
 
             <section class="card">
-                <form id="overviewQuickSearchForm" class="row-nowrap">
+                <form id="overviewQuickSearchForm" class="row-nowrap" autocomplete="off">
                     <label for="overviewQuickSearchInput" class="visually-hidden">Быстрый поиск пользователя</label>
                     <input
                         id="overviewQuickSearchInput"
@@ -611,6 +611,9 @@ function _renderOverviewContent(root, state, data) {
                         type="search"
                         placeholder="Поиск пользователя (@username, ID)"
                         autocomplete="off"
+                        autocorrect="off"
+                        autocapitalize="none"
+                        spellcheck="false"
                     />
                     <button type="submit" class="btn btn-primary btn-sm">Найти</button>
                 </form>
@@ -635,7 +638,7 @@ function _renderOverviewContent(root, state, data) {
                     <h2 class="card-title">Системные настройки</h2>
                     <span class="chip chip-muted">Telegram</span>
                 </div>
-                <form id="overviewSystemSettingsForm" class="field" style="gap:8px;">
+                <form id="overviewSystemSettingsForm" class="field" style="gap:8px;" autocomplete="off">
                     <label for="overviewMtprotoProxyInput">Ссылка на доступ к Telegram (MTProto Proxy URL)</label>
                     ${
                         !settingsLoaded
@@ -651,6 +654,10 @@ function _renderOverviewContent(root, state, data) {
                             maxlength="500"
                             value="${escapeHtml(mtprotoUrl)}"
                             placeholder="https://t.me/proxy?server=...&port=...&secret=..."
+                            autocomplete="off"
+                            autocorrect="off"
+                            autocapitalize="none"
+                            spellcheck="false"
                             ${settingsLoaded ? "" : "disabled"}
                         />
                         <button id="overviewSaveMtprotoBtn" type="submit" class="btn btn-primary btn-sm" style="flex-shrink:0;" ${settingsLoaded ? "" : "disabled"}>Сохранить</button>

@@ -77,10 +77,9 @@ class EncryptedString(TypeDecorator):
                     "decryption of a critical field. "
                     "This is a security incident. Fix .env immediately."
                 )
-            else:
-                logger.error(
-                    "DB_ENCRYPTION_KEY is empty during decryption. Returning None."
-                )
+            logger.error(
+                "DB_ENCRYPTION_KEY is empty during decryption. Returning None."
+            )
             return None
         try:
             f = _get_fernet_engine(keys_str)
@@ -99,10 +98,9 @@ class EncryptedString(TypeDecorator):
                     "DB_ENCRYPTION_KEY may have changed or data "
                     "is corrupted. Server cannot operate safely."
                 ) from None
-            else:
-                logger.warning(
-                    "Encrypted field decryption failed: invalid token. Returning None."
-                )
+            logger.warning(
+                "Encrypted field decryption failed: invalid token. Returning None."
+            )
             return None
         except Exception as e:
             if self.critical:
@@ -113,9 +111,8 @@ class EncryptedString(TypeDecorator):
                 raise RuntimeError(
                     f"CRITICAL: Decryption error: {type(e).__name__}"
                 ) from e
-            else:
-                logger.error(
-                    "Encrypted field decryption failed: %s",
-                    type(e).__name__,
-                )
+            logger.error(
+                "Encrypted field decryption failed: %s",
+                type(e).__name__,
+            )
             return None

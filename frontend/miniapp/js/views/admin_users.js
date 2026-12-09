@@ -145,9 +145,9 @@ export function renderAdminUsersView(root, state, onOpenUser) {
                 <button id="reloadUsersBtn" type="button" class="btn btn-sm">Обновить</button>
             </div>
             <div id="usersFilterPills" class="filter-pills">${_renderFilterPillsHtml(fc, stats, activeFilter)}</div>
-            <form id="userSearchForm" class="row-nowrap">
+            <form id="userSearchForm" class="row-nowrap" autocomplete="off">
                 <label for="userSearchInput" class="visually-hidden">Поиск пользователей</label>
-                <input id="userSearchInput" class="input" type="search" value="${escapeHtml(query)}" placeholder="ID, @username, имя, HWID, UUID">
+                <input id="userSearchInput" class="input" type="search" value="${escapeHtml(query)}" placeholder="ID, @username, имя, HWID, UUID" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
                 <button type="submit" class="btn btn-primary btn-sm">Найти</button>
             </form>
             <div id="usersPagerTop"></div>

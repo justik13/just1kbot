@@ -486,12 +486,15 @@ async def _reconcile_vless_inventory_drift() -> int:
                 if info.get("observed_state") not in ("active", "partial"):
                     continue
                 inb_map = info.get("inbounds")
-                if isinstance(inb_map, dict) and inb_map:
-                    if not any(
+                if (
+                    isinstance(inb_map, dict)
+                    and inb_map
+                    and not any(
                         bool(present) and _is_vless_inbound_tag(str(tag))
                         for tag, present in inb_map.items()
-                    ):
-                        continue
+                    )
+                ):
+                    continue
                 node_active_uuids.add(cid)
 
             sweep_ok = True

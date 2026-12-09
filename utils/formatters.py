@@ -20,8 +20,7 @@ def format_traffic(bytes_value: int) -> str:
 
     if unit_index == 0:
         return f"{int(size)} {units[unit_index]}"
-    else:
-        return f"{size:.1f} {units[unit_index]}"
+    return f"{size:.1f} {units[unit_index]}"
 
 
 def format_tg_time(

@@ -109,6 +109,7 @@ export function bindUserDetailActions({
         const box = document.createElement("form");
         box.className = "field";
         box.style.gap = "12px";
+        box.autocomplete = "off";
         box.innerHTML = `
             <div class="muted" style="font-size:13px; line-height:1.45;">${escapeHtml(message)}</div>
             <label for="disableSubNotifyChk" class="toggle-row">

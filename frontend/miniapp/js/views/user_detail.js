@@ -317,15 +317,15 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
                         ${canDisableStd ? `<button id="disableStdBtn" type="button" class="btn btn-sm btn-danger">Отключить</button>` : ""}
                     </div>
                 </div>
-                <form id="stdEditForm" class="field" style="gap:8px; margin-top:4px;" hidden>
+                <form id="stdEditForm" class="field" style="gap:8px; margin-top:4px;" autocomplete="off" hidden>
                     <div class="grid-2">
                         <div class="field">
                             <label for="stdDaysInput">Срок (дней, 0 = лимит)</label>
-                            <input id="stdDaysInput" name="days" class="input tabular" type="number" min="-3650" max="3650" step="1" value="30">
+                            <input id="stdDaysInput" name="days" class="input tabular" type="number" min="-3650" max="3650" step="1" value="30" autocomplete="off">
                         </div>
                         <div class="field">
                             <label for="stdLimitInput">Устройств (2..10)</label>
-                            <input id="stdLimitInput" name="device_limit" class="input tabular" type="number" min="2" max="10" step="1" value="${Math.min(10, Math.max(2, stdLimit))}">
+                            <input id="stdLimitInput" name="device_limit" class="input tabular" type="number" min="2" max="10" step="1" value="${Math.min(10, Math.max(2, stdLimit))}" autocomplete="off">
                         </div>
                     </div>
                     <div class="filter-pills">
@@ -360,15 +360,15 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
                 </div>
                 ${_renderWiDiagnosticsHtml(wi)}
 
-                <form id="wiEditForm" class="field" style="gap:8px; margin-top:4px;" hidden>
+                <form id="wiEditForm" class="field" style="gap:8px; margin-top:4px;" autocomplete="off" hidden>
                     <div class="grid-2">
                         <div class="field">
                             <label for="wiDaysInput">Срок (дней, 0 = слоты)</label>
-                            <input id="wiDaysInput" name="days" class="input tabular" type="number" min="-3650" max="3650" step="1" value="30">
+                            <input id="wiDaysInput" name="days" class="input tabular" type="number" min="-3650" max="3650" step="1" value="30" autocomplete="off">
                         </div>
                         <div class="field">
                             <label for="wiLimitInput">Слотов (1..3)</label>
-                            <input id="wiLimitInput" name="device_limit" class="input tabular" type="number" min="1" max="3" step="1" value="${Math.min(3, Math.max(1, wiLimit))}">
+                            <input id="wiLimitInput" name="device_limit" class="input tabular" type="number" min="1" max="3" step="1" value="${Math.min(3, Math.max(1, wiLimit))}" autocomplete="off">
                         </div>
                     </div>
                     <div class="filter-pills">
@@ -387,7 +387,7 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
                     <button type="submit" class="btn btn-primary btn-sm">Сохранить Белый интернет</button>
                 </form>
 
-                <form id="wiTrafficForm" class="field" style="gap:8px; margin-top:4px;" hidden>
+                <form id="wiTrafficForm" class="field" style="gap:8px; margin-top:4px;" autocomplete="off" hidden>
                     <div class="field">
                         <label for="wiTrafficActionSelect">Операция с трафиком</label>
                         <select id="wiTrafficActionSelect" name="traffic_action" class="select">
@@ -399,7 +399,7 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
                     </div>
                     <div class="field" id="wiGbField">
                         <label for="wiGbInput">Объём (ГБ)</label>
-                        <input id="wiGbInput" name="gb" class="input tabular" type="number" min="1" max="5000" step="1" value="50">
+                        <input id="wiGbInput" name="gb" class="input tabular" type="number" min="1" max="5000" step="1" value="50" autocomplete="off">
                     </div>
                     <label for="wiTrafficNotifyInput" class="toggle-row">
                         <span class="toggle-label">Уведомить пользователя</span>
@@ -418,7 +418,7 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
                 <h2 class="card-title">Бонусный баланс</h2>
                 <span class="muted">Коррекция</span>
             </div>
-            <form id="userBonusForm" class="field" style="gap:8px;">
+            <form id="userBonusForm" class="field" style="gap:8px;" autocomplete="off">
                 <div class="filter-pills">
                     <button type="button" class="pill-btn" data-add="100">+100 ₽</button>
                     <button type="button" class="pill-btn" data-add="500">+500 ₽</button>
@@ -427,11 +427,11 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
                 </div>
                 <div class="row-nowrap">
                     <label for="userBonusAmount" class="visually-hidden">Сумма коррекции в рублях</label>
-                    <input id="userBonusAmount" name="amount_rub" class="input tabular" type="number" min="-100000" max="100000" step="1" required value="" placeholder="Сумма ₽ (напр. 100 или -100)">
+                    <input id="userBonusAmount" name="amount_rub" class="input tabular" type="number" min="-100000" max="100000" step="1" required value="" placeholder="Сумма ₽ (напр. 100 или -100)" autocomplete="off">
                     <button type="submit" class="btn btn-primary btn-sm" style="flex-shrink:0;">Применить</button>
                 </div>
                 <label for="userBonusNote" class="visually-hidden">Комментарий к коррекции</label>
-                <input id="userBonusNote" name="note" class="input" type="text" maxlength="120" placeholder="Комментарий (необязательно)">
+                <input id="userBonusNote" name="note" class="input" type="text" maxlength="120" placeholder="Комментарий (необязательно)" autocomplete="off">
                 <label for="userBonusNotify" class="toggle-row">
                     <span class="toggle-label">Уведомить в Telegram</span>
                     <span class="switch">
@@ -452,9 +452,9 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
 
         <section class="card">
             <h2 class="card-title">Написать в бот</h2>
-            <form id="userDmForm" class="field" style="gap:8px;">
+            <form id="userDmForm" class="field" style="gap:8px;" autocomplete="off">
                 <label for="userDmTextInput" class="visually-hidden">Сообщение пользователю</label>
-                <textarea id="userDmTextInput" name="text" class="textarea" rows="3" maxlength="4096" required style="min-height:84px; font-family:inherit; font-size:13px;" placeholder="Сообщение пользователю (поддерживается HTML)"></textarea>
+                <textarea id="userDmTextInput" name="text" class="textarea" rows="3" maxlength="4096" required style="min-height:84px; font-family:inherit; font-size:13px;" placeholder="Сообщение пользователю (поддерживается HTML)" autocomplete="off"></textarea>
                 <button type="submit" class="btn btn-primary btn-sm">Отправить в бот</button>
             </form>
         </section>
@@ -548,7 +548,7 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
                     ? `<div class="text-err" style="font-size:12px; padding:8px 12px; border-radius:8px; background:var(--accent-red-soft); border:1px solid rgba(248,113,113,0.28);">Причина блокировки: ${escapeHtml(details.financial_block_reason)}</div>`
                     : ""
             }
-            <form id="userRestrictionsForm" class="field" style="gap:8px;">
+            <form id="userRestrictionsForm" class="field" style="gap:8px;" autocomplete="off">
                 <label for="restrHoldInput" class="toggle-row">
                     <span class="toggle-label">Финансовая блокировка</span>
                     <span class="switch">
@@ -564,7 +564,7 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
                     </span>
                 </label>
                 <label for="restrNoteInput" class="visually-hidden">Причина или комментарий к ограничениям</label>
-                <input id="restrNoteInput" name="note" class="input" type="text" maxlength="120" placeholder="Причина / комментарий (необязательно)">
+                <input id="restrNoteInput" name="note" class="input" type="text" maxlength="120" placeholder="Причина / комментарий (необязательно)" autocomplete="off">
                 <button type="submit" class="btn btn-sm">Сохранить ограничения</button>
             </form>
         </section>

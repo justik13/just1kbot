@@ -216,10 +216,7 @@ async def grant_referral_bonus_for_topup(
         prev_paid_total < REFERRAL_ACTIVE_MIN_TOPUP_RUB
         and (prev_paid_total + Decimal(str(topup_amount))) >= REFERRAL_ACTIVE_MIN_TOPUP_RUB
     )
-    if newly_activated:
-        effective_count = max(0, active_count - 1)
-    else:
-        effective_count = active_count
+    effective_count = max(0, active_count - 1) if newly_activated else active_count
     tier_info = get_referral_tier(effective_count)
     bonus = calculate_referral_bonus(topup_amount, rate=tier_info.rate)
     if bonus <= 0:

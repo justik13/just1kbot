@@ -344,19 +344,20 @@ function _openEditModal(node, onDone) {
     const box = document.createElement("form");
     box.className = "field";
     box.style.gap = "12px";
+    box.autocomplete = "off";
     box.innerHTML = `
         <div class="field">
             <label for="editNodeNameInput">Название</label>
-            <input id="editNodeNameInput" name="name" class="input" required maxlength="255" value="${escapeHtml(node.name)}">
+            <input id="editNodeNameInput" name="name" class="input" required maxlength="255" value="${escapeHtml(node.name)}" autocomplete="off">
         </div>
         ${renderCountryFlagField({ value: node.country_flag || "" })}
         <div class="field">
             <label for="editNodeApiUrlInput">URL API ноды</label>
-            <input id="editNodeApiUrlInput" name="api_url" class="input" type="url" required maxlength="500" value="${escapeHtml(node.api_url || "")}">
+            <input id="editNodeApiUrlInput" name="api_url" class="input" type="url" required maxlength="500" value="${escapeHtml(node.api_url || "")}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
         </div>
         <div class="field">
             <label for="editNodeApiKeyInput">Новый API Токен (оставьте пустым, чтобы не менять)</label>
-            <input id="editNodeApiKeyInput" name="api_key" class="input" type="password" maxlength="512" placeholder="••••••••">
+            <input id="editNodeApiKeyInput" name="api_key" class="input" type="password" maxlength="512" placeholder="••••••••" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false">
         </div>
         <button type="submit" class="btn btn-primary">Сохранить</button>
     `;
@@ -435,6 +436,7 @@ function _openRuAntiTspuModal(node, onDone) {
     const box = document.createElement("form");
     box.className = "field";
     box.style.gap = "10px";
+    box.autocomplete = "off";
     const curFragPkts = String(node.fragment_packets || "tlshello").toLowerCase();
     box.innerHTML = `
         <div class="meta-text" style="font-weight:600;">Стандарт (TCP TLS)</div>
@@ -458,11 +460,11 @@ function _openRuAntiTspuModal(node, onDone) {
             </div>
             <div class="field">
                 <label for="ruFragLen">length (байт)</label>
-                <input id="ruFragLen" name="fragment_length" class="input mono" maxlength="32" value="${escapeHtml(node.fragment_length || "10-30")}" placeholder="10-30">
+                <input id="ruFragLen" name="fragment_length" class="input mono" maxlength="32" value="${escapeHtml(node.fragment_length || "10-30")}" placeholder="10-30" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
             </div>
             <div class="field">
                 <label for="ruFragInt">interval (мс)</label>
-                <input id="ruFragInt" name="fragment_interval" class="input mono" maxlength="32" value="${escapeHtml(node.fragment_interval || "5-15")}" placeholder="5-15">
+                <input id="ruFragInt" name="fragment_interval" class="input mono" maxlength="32" value="${escapeHtml(node.fragment_interval || "5-15")}" placeholder="5-15" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
             </div>
         </div>
         <hr style="border:none; border-top:1px solid var(--border-subtle); margin:2px 0;">

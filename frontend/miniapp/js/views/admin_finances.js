@@ -139,12 +139,12 @@ export function renderAdminFinancesView(root, state, { forceRefresh = false } = 
             ${
                 subTab === "audit"
                     ? `
-                <form id="auditFilterForm" class="field" style="gap:8px;">
+                <form id="auditFilterForm" class="field" style="gap:8px;" autocomplete="off">
                     <div class="row-nowrap">
                         <label for="auditQueryInput" class="visually-hidden">Поиск в аудите</label>
                         <input id="auditQueryInput" class="input" type="search" value="${escapeHtml(
                             state.auditQuery || ""
-                        )}" placeholder="ID или детали">
+                        )}" placeholder="ID или детали" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
                         <button type="submit" class="btn btn-primary btn-sm">Найти</button>
                     </div>
                 </form>
@@ -153,12 +153,12 @@ export function renderAdminFinancesView(root, state, { forceRefresh = false } = 
                 <div id="finPagerBottom"></div>
             `
                     : `
-                <form id="finFilterForm" class="field" style="gap:8px;">
+                <form id="finFilterForm" class="field" style="gap:8px;" autocomplete="off">
                     <div class="row">
                         <label for="finQueryInput" class="visually-hidden">Поиск заказа или пользователя</label>
                         <input id="finQueryInput" class="input" type="search" value="${escapeHtml(
                             state.finQuery || ""
-                        )}" placeholder="Telegram ID, username, ID заказа">
+                        )}" placeholder="Telegram ID, username, ID заказа" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
                         <label for="finStatusSelect" class="visually-hidden">Статус заказа</label>
                         <select id="finStatusSelect" class="select" style="flex:1; min-width:140px;">
                             <option value="">Все статусы</option>

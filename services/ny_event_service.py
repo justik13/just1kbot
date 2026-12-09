@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -1223,9 +1224,9 @@ async def get_admin_ny_event_details(session: AsyncSession) -> dict[str, Any]:
     from database.repositories.users_repo import get_real_paid_totals_batch
 
     summary = await get_admin_ny_event_stats(session)
-    qual_ids = set(
+    qual_ids = {
         int(uid) for uid in (await session.scalars(_qualified_user_ids_select())).all()
-    )
+    }
 
     claims = (
         await session.scalars(
@@ -1285,10 +1286,8 @@ async def get_admin_ny_event_details(session: AsyncSession) -> dict[str, Any]:
         if log.target_id:
             click_user_ids.add(int(log.target_id))
         if meta.get("sender_user_id"):
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 click_user_ids.add(int(meta["sender_user_id"]))
-            except (TypeError, ValueError):
-                pass
 
     all_user_ids: set[int] = set(qual_ids) | set(claims_by_uid.keys()) | click_user_ids
     for c in claims:
