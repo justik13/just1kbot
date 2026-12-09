@@ -10,9 +10,9 @@ import {
     escapeHtml,
     formatBytesGb,
     formatDate,
-    formatDeviceTrafficLines,
     formatRelativeTime,
     parseDate,
+    renderDeviceTrafficHtml,
     showToast,
 } from "../ui.js?v=2.8.0";
 
@@ -52,9 +52,7 @@ function _renderDevicesHtml(devices, { hasStd = false, hasBi = false } = {}) {
             }
             const metaParts = [d.platform, d.app_version ? `v${d.app_version}` : ""].filter(Boolean);
             const metaText = metaParts.join(" · ");
-            const trafficLinesHtml = formatDeviceTrafficLines(d, { hasStd, hasBi })
-                .map((line) => `<div class="meta-text tabular">${escapeHtml(line)}</div>`)
-                .join("");
+            const trafficHtml = renderDeviceTrafficHtml(d, { hasStd, hasBi });
             return `
                 <div class="item-row" style="padding:12px;">
                     <div class="row">
@@ -62,7 +60,7 @@ function _renderDevicesHtml(devices, { hasStd = false, hasBi = false } = {}) {
                         <span class="meta-text">${d.last_seen_at ? formatRelativeTime(d.last_seen_at) : "—"}</span>
                     </div>
                     ${metaText ? `<div class="meta-text">${escapeHtml(metaText)}</div>` : ""}
-                    ${trafficLinesHtml}
+                    ${trafficHtml}
                     <div class="row" style="gap:8px; margin-top:4px; flex-wrap:nowrap;">
                         <button type="button" class="mono-copy" style="min-width:0; flex:1 1 auto; text-align:left;" data-copy-hwid="${escapeHtml(d.hwid)}" title="Копировать HWID">${escapeHtml(d.hwid)}</button>
                         <button type="button" class="btn btn-sm btn-danger" data-del-hwid="${escapeHtml(d.hwid)}" style="flex-shrink:0;">Удалить</button>

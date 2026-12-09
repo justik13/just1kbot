@@ -373,11 +373,12 @@ function _openEditModal(node, onDone) {
             <label for="editNodeApiKeyInput">Новый API Токен (оставьте пустым, чтобы не менять)</label>
             <input id="editNodeApiKeyInput" name="api_key" class="input" type="password" maxlength="512" placeholder="••••••••" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false">
         </div>
-        <hr style="border:none; border-top:1px solid var(--border-subtle); margin:2px 0;">
+        <hr class="modal-divider">
         <div class="grid-2">
             <div class="field">
-                <label for="editNodeLimitGbInput">Лимит трафика, ГБ (0 = выкл)</label>
-                <input id="editNodeLimitGbInput" name="hosting_limit_gb" class="input tabular" type="number" min="0" max="1000000" step="1" value="${initialLimitGb}" autocomplete="off">
+                <label for="editNodeLimitGbInput">Лимит трафика, ГБ</label>
+                <input id="editNodeLimitGbInput" name="hosting_limit_gb" class="input tabular" type="number" min="0" max="1000000" step="1" value="${initialLimitGb}" aria-describedby="editNodeLimitHint" autocomplete="off">
+                <div id="editNodeLimitHint" class="meta-text">0 — без ограничений</div>
             </div>
             <div class="field">
                 <label for="editNodeResetDayInput">День сброса (1–31)</label>
@@ -386,13 +387,17 @@ function _openEditModal(node, onDone) {
         </div>
         <div class="field">
             <label for="editNodeUsedGbInput">Уже израсходовано за период, ГБ</label>
-            <input id="editNodeUsedGbInput" name="host_used_gb" class="input tabular" type="number" min="0" max="1000000" step="0.01" value="${escapeHtml(initialUsedGbStr)}" autocomplete="off">
-            <div class="meta-text">Можно указать стартовый расход от хостера или 0 для сброса счётчика</div>
+            <input id="editNodeUsedGbInput" name="host_used_gb" class="input tabular" type="number" min="0" max="1000000" step="0.01" value="${escapeHtml(initialUsedGbStr)}" aria-describedby="editNodeUsedHint" autocomplete="off">
+            <div id="editNodeUsedHint" class="meta-text">Текущий расход от хостера или 0 для сброса</div>
         </div>
         <button type="submit" class="btn btn-primary">Сохранить</button>
     `;
     const close = openModal(`Редактировать #${node.id}`, box);
     wireCountryFlagFields(box);
+    const usedInput = box.querySelector("#editNodeUsedGbInput");
+    usedInput?.addEventListener("input", () => {
+        usedInput.dataset.edited = "1";
+    });
     box.addEventListener("submit", async (e) => {
         e.preventDefault();
         const fd = new FormData(box);
@@ -436,7 +441,7 @@ function _openEditModal(node, onDone) {
                 }
 
                 const rawUsed = String(fd.get("host_used_gb") ?? "").trim().replace(",", ".");
-                if (rawUsed !== "" && rawUsed !== initialUsedGbStr) {
+                if (usedInput?.dataset.edited === "1" && rawUsed !== "") {
                     const parsedUsed = Number(rawUsed);
                     if (!Number.isFinite(parsedUsed) || parsedUsed < 0 || parsedUsed > 1000000) {
                         showToast("Расход за период должен быть числом от 0 до 1000000 ГБ", "error");

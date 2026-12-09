@@ -384,8 +384,8 @@ export function formatTrafficBytes(bytes) {
     return `${gb.toFixed(gb >= 100 ? 0 : 1).replace(/\.0$/, "")} ГБ`;
 }
 
-export function formatDeviceTrafficLines(dev, { hasStd = false, hasBi = false } = {}) {
-    if (!dev || typeof dev !== "object") return [];
+export function renderDeviceTrafficHtml(dev, { hasStd = false, hasBi = false, indented = false } = {}) {
+    if (!dev || typeof dev !== "object") return "";
     const mStd = Math.max(0, Number(dev.monthly_std_bytes || 0));
     const tStd = Math.max(0, Number(dev.total_std_bytes || 0));
     const mWi = Math.max(0, Number(dev.monthly_wi_bytes || 0));
@@ -395,13 +395,24 @@ export function formatDeviceTrafficLines(dev, { hasStd = false, hasBi = false } 
 
     const showStd = Boolean(hasStd || mStd > 0 || tStd > 0);
     const showBi = Boolean(hasBi || mWi > 0 || tWi > 0);
-    if (showStd && showBi) {
-        return [
-            `Стандарт: ${formatTrafficBytes(mStd)} / мес · ${formatTrafficBytes(tStd)} всего`,
-            `БИ: ${formatTrafficBytes(mWi)} / мес · ${formatTrafficBytes(tWi)} всего`,
-        ];
-    }
-    return [`Трафик: ${formatTrafficBytes(mTotal)} / мес · ${formatTrafficBytes(tTotal)} всего`];
+    const rows = showStd && showBi
+        ? [
+              ["Стандарт", mStd, tStd],
+              ["Белый интернет", mWi, tWi],
+          ]
+        : [["Трафик", mTotal, tTotal]];
+
+    const rowsHtml = rows
+        .map(
+            ([label, mBytes, tBytes]) =>
+                `<div class="device-traffic-row">` +
+                `<span class="device-traffic-label">${escapeHtml(label)}</span>` +
+                `<span class="device-traffic-val">${escapeHtml(formatTrafficBytes(mBytes))} за мес · ${escapeHtml(formatTrafficBytes(tBytes))} всего</span>` +
+                `</div>`
+        )
+        .join("");
+
+    return `<div class="device-traffic${indented ? " device-traffic--indented" : ""}">${rowsHtml}</div>`;
 }
 
 let _modalStack = [];
