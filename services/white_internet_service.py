@@ -440,7 +440,7 @@ class WhiteInternetService:
                 == WhiteInternetProvisioningStatus.PENDING_DELETE
             ):
                 return False, texts.WL_DEACTIVATION_PENDING, existing
-            elif existing.status == WhiteInternetStatus.DISABLED:
+            if existing.status == WhiteInternetStatus.DISABLED:
                 # Re-activate disabled subscription in-place to preserve legacy /sub/wl/{token}
                 pass
             elif existing.status in (
@@ -955,37 +955,6 @@ class WhiteInternetService:
 
         await session.flush()
         return all_ready
-
-    @classmethod
-    async def _try_inline_sync_multi(
-        cls,
-        session: AsyncSession,
-        sub: WhiteInternetSubscription,
-        target_hubs: list[tuple[int, str, str, str | None]],
-        *,
-        idempotency_key: str,
-    ) -> bool:
-        """Best-effort inline sync across all target WI ru_hub nodes."""
-        if not target_hubs:
-            return False
-        sync_inputs = await cls._collect_inline_sync_inputs(session, sub)
-        if sync_inputs is None:
-            return False
-        target_version, all_uuids, displaced_dev_uuids = sync_inputs
-        synced_states, all_ok = await cls._sync_hubs_http(
-            target_hubs,
-            all_uuids,
-            displaced_dev_uuids,
-            target_version,
-            idempotency_key=idempotency_key,
-        )
-        return await cls._apply_inline_sync_results(
-            session,
-            sub,
-            target_version,
-            synced_states,
-            all_ok,
-        )
 
     @classmethod
     async def deactivate_user_subscriptions(

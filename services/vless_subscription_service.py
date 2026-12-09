@@ -885,7 +885,7 @@ class VlessSubscriptionService:
                     if resp.result == "applied":
                         ok = has_vless and bool(resp.all_inbounds_verified)
                         return srv_id, ok, None
-                    elif resp.result == "already_newer":
+                    if resp.result == "already_newer":
                         expected_state = "active" if desired_active else "disabled"
                         actual_state = (resp.raw_data or {}).get("state")
                         match = (actual_state == expected_state)

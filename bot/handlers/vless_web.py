@@ -224,9 +224,6 @@ _asset_rate_limiter = HttpRateLimiter(rate_per_minute=600.0, burst=150)
 HWID_PATTERN = re.compile(r"^[a-zA-Z0-9_\-:]{3,128}$")
 
 
-_extract_device_metadata = extract_device_metadata
-
-
 def _get_vless_update_interval() -> str:
     val = os.getenv("VLESS_PROFILE_UPDATE_INTERVAL", "6").strip()
     return val if val.isdigit() and int(val) > 0 else "6"

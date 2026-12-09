@@ -620,8 +620,7 @@ async def discover_and_add_node(
         }
 
     async with session_scope() as session:
-        res = await _persist_new_node(session)
-    return res
+        return await _persist_new_node(session)
 
 
 def _queue_topology_sync(session: AsyncSession) -> None:
@@ -865,8 +864,7 @@ async def update_node_settings(
         return serialize_server_node(updated)
 
     async with session_scope() as session:
-        res = await _apply_update(session)
-    return res
+        return await _apply_update(session)
 
 
 async def _bump_active_vless_versions_and_queue_resync(session: AsyncSession) -> None:
@@ -1244,6 +1242,4 @@ async def set_node_lifecycle(
             target_id=updated.id,
             details={"lifecycle_status": normalized},
         )
-        res = serialize_server_node(updated)
-
-    return res
+        return serialize_server_node(updated)

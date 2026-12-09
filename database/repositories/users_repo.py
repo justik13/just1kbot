@@ -1,3 +1,4 @@
+import contextlib
 from datetime import timedelta
 
 from sqlalchemy import and_, func, or_, select, text, update
@@ -211,10 +212,8 @@ async def get_referral_bonus_totals_for_user(
         amt_int = int(amt or 0)
         total += amt_int
         if raw_ref_uid is not None:
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 by_referred[int(raw_ref_uid)] = amt_int
-            except (TypeError, ValueError):
-                pass
     return total, by_referred
 
 
