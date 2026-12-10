@@ -56,6 +56,7 @@ from database.models import Server
 from database.repositories.servers_repo import (
     derive_v2_capabilities,
     extract_extra_int_id_set,
+    extract_reported_v2_role,
     get_all_servers,
     get_server_by_id,
     get_server_role,
@@ -1711,9 +1712,13 @@ async def _persist_server_health_and_epoch(
         if extra_update:
             update_kwargs["extra_data"] = extra_update
 
+    current_col_role = str(server.role or "").strip().lower()
     if is_healthy:
         update_kwargs["last_successful_check"] = now_utc()
         if is_xray_node and xray_data and (xray_data.get("role") or xray_data.get("capabilities")):
+            reported_role = extract_reported_v2_role(xray_data)
+            if reported_role and reported_role != current_col_role:
+                update_kwargs["role"] = reported_role
             derived_caps = derive_v2_capabilities(None, xray_data)
             if derived_caps and sorted(derived_caps) != sorted(server.capabilities or []):
                 update_kwargs["capabilities"] = derived_caps
@@ -1799,6 +1804,16 @@ async def _persist_server_health_and_epoch(
             if applied and db_server is not None:
                 server.health_state = db_server.health_state
                 server.is_active = db_server.is_active
+                if str(db_server.role or "").strip().lower() != current_col_role:
+                    logger.warning(
+                        "Node monitor synced DB role for server %d (%s): %s -> %s",
+                        server.id,
+                        server.name,
+                        current_col_role or "none",
+                        db_server.role,
+                    )
+                    server.role = db_server.role
+                    ctx.topology_dirty = True
                 raw_extra_patch = update_kwargs.get("extra_data")
                 if (
                     isinstance(raw_extra_patch, dict)
