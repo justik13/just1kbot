@@ -22,7 +22,7 @@ from bot.miniapp.admin_common import (
     safe_admin_error_response,
 )
 from bot.miniapp.auth import require_admin_user
-from bot.miniapp.handlers_user import _build_backup_sub_url, _build_sub_url
+from utils.links import build_backup_sub_url, build_sub_url
 from bot.miniapp.schemas import (
     AdminDirectMessagePayload,
     AdminUserOptionalNotifyPayload,
@@ -423,8 +423,8 @@ async def api_admin_user_details_handler(request: web.Request) -> web.Response:
                 "monthly_wi_bytes": int(getattr(user, "monthly_wi_bytes", 0) or 0),
                 "total_wi_traffic_bytes": int(getattr(user, "total_wi_traffic_bytes", 0) or 0),
                 "churn_events_24h": churn_events_24h,
-                "subscription_url": _build_sub_url(sub_token) if sub_token else None,
-                "subscription_backup_url": _build_backup_sub_url(sub_token) if sub_token else None,
+                "subscription_url": build_sub_url(sub_token) if sub_token else None,
+                "subscription_backup_url": build_backup_sub_url(sub_token) if sub_token else None,
                 "wi": (
                     {
                         "id": wi_sub.id,
@@ -835,8 +835,8 @@ async def api_admin_user_token_rotate_handler(request: web.Request) -> web.Respo
 
     return web.json_response({
         "ok": True,
-        "subscription_url": _build_sub_url(new_token) if new_token else None,
-        "subscription_backup_url": _build_backup_sub_url(new_token) if new_token else None,
+        "subscription_url": build_sub_url(new_token) if new_token else None,
+        "subscription_backup_url": build_backup_sub_url(new_token) if new_token else None,
         "message": "Токен подписки перевыпущен, старая ссылка отключена",
     })
 

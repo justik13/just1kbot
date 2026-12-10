@@ -35,6 +35,7 @@ from sqlalchemy import func, or_, select
 
 from bot import texts
 from bot.keyboards.notifications import (
+    get_action_notification_keyboard,
     get_admin_finances_keyboard,
     get_admin_refund_alert_keyboard,
     get_referral_bonus_keyboard,
@@ -244,6 +245,13 @@ def _format_credit_push_text(
     )
 
 
+def _build_credit_push_keyboard(effective_service_type: str):
+    """Build Mini App deep-link keyboard matching credit push content."""
+    if effective_service_type == "topup":
+        return get_action_notification_keyboard(texts.BTN_OPEN_CABINET, tab="tariffs")
+    return get_action_notification_keyboard(texts.BTN_MINIAPP_CONNECT, tab="connect")
+
+
 async def notify_order_credited(
     bot,
     session,
@@ -259,9 +267,10 @@ async def notify_order_credited(
         ap_status = meta.get("auto_purchase_status")
         ap_summary = meta.get("auto_purchase_summary") if isinstance(meta.get("auto_purchase_summary"), dict) else None
         if order.service_type == "topup" and ap_status == "completed" and ap_summary:
+            effective_service = str(ap_summary.get("service_type") or "standard")
             raw_charged = ap_summary.get("charged_rub")
             text = _format_credit_push_text(
-                str(ap_summary.get("service_type") or "standard"),
+                effective_service,
                 device_limit=ap_summary.get("device_limit"),
                 is_tariff_change=False,
                 operation_kind=ap_summary.get("operation"),
@@ -272,6 +281,7 @@ async def notify_order_credited(
                 bonus_available=int(balance.bonus_available),
             )
         else:
+            effective_service = order.service_type
             text = _format_credit_push_text(
                 order.service_type,
                 device_limit=order.device_limit,
@@ -294,6 +304,7 @@ async def notify_order_credited(
             bot,
             user.telegram_id,
             text,
+            reply_markup=_build_credit_push_keyboard(effective_service),
             message_effect_id=None if is_ap_error else EFFECT_CONFETTI,
         )
         return sent_id is not None
@@ -344,6 +355,7 @@ async def _send_late_push(
             bot,
             telegram_id,
             text,
+            reply_markup=_build_credit_push_keyboard(service_type),
             message_effect_id=None if is_ap_error else EFFECT_CONFETTI,
             raise_forbidden=True,
         )

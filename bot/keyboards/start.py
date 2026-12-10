@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from aiogram.types import (
+    CopyTextButton,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     WebAppInfo,
@@ -17,9 +18,11 @@ def build_start_inline_keyboard(
     referral_share_url: str | None = None,
     connect_btn_text: str = texts.BTN_MINIAPP_CONNECT,
     admin_url: str | None = None,
+    sub_url: str | None = None,
+    support_url: str | None = None,
 ) -> InlineKeyboardMarkup:
-    """Inline keyboard with Mini App entry button, optional referral share, MTProto proxy, and admin panel."""
-    rows = [
+    """Inline keyboard with Mini App entry, optional copyable sub URL, referral share, support, MTProto, and admin."""
+    rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(
                 text=connect_btn_text,
@@ -27,6 +30,16 @@ def build_start_inline_keyboard(
             )
         ]
     ]
+    clean_sub_url = str(sub_url).strip() if sub_url else ""
+    if clean_sub_url:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=texts.BTN_COPY_SUB_URL,
+                    copy_text=CopyTextButton(text=clean_sub_url),
+                )
+            ]
+        )
     if admin_url and str(admin_url).strip():
         rows.append(
             [
@@ -36,15 +49,20 @@ def build_start_inline_keyboard(
                 )
             ]
         )
-    if referral_share_url and str(referral_share_url).strip():
+    clean_ref_url = str(referral_share_url).strip() if referral_share_url else ""
+    clean_support_url = str(support_url).strip() if support_url else ""
+    if clean_ref_url and clean_support_url:
         rows.append(
             [
-                InlineKeyboardButton(
-                    text="Пригласить друга",
-                    url=str(referral_share_url).strip(),
-                )
+                InlineKeyboardButton(text="Пригласить друга", url=clean_ref_url),
+                InlineKeyboardButton(text=texts.BTN_SUPPORT, url=clean_support_url),
             ]
         )
+    elif clean_ref_url:
+        rows.append([InlineKeyboardButton(text="Пригласить друга", url=clean_ref_url)])
+    elif clean_support_url:
+        rows.append([InlineKeyboardButton(text=texts.BTN_WRITE_SUPPORT, url=clean_support_url)])
+
     if mtproto_url and str(mtproto_url).strip():
         rows.append(
             [

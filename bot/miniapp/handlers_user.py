@@ -78,6 +78,11 @@ from services.subscription import SubscriptionService
 from services.vless_subscription_service import VlessSubscriptionService
 from services.white_internet_service import WhiteInternetService
 from utils.datetime_helpers import now_utc
+from utils.links import (
+    build_backup_sub_url as _build_backup_sub_url,
+    build_sub_url as _build_sub_url,
+    get_support_url,
+)
 
 logger = logging.getLogger(__name__)
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
@@ -117,42 +122,6 @@ async def _ensure_user(session, ctx) -> User:
     if user is None:
         raise RuntimeError(f"Failed to onboard user telegram_id={ctx.telegram_id}")
     return user
-
-
-def _get_subscription_domains() -> tuple[str, str]:
-    settings = get_settings()
-    primary = (settings.SUBSCRIPTION_DOMAIN or "").strip().rstrip("/")
-    backup = (settings.SUBSCRIPTION_BACKUP_DOMAIN or "").strip().rstrip("/")
-    if not primary or not backup:
-        dom = (settings.DOMAIN or "").strip().rstrip("/")
-        parts = dom.split(".")
-        root_dom = ".".join(parts[-2:]) if len(parts) >= 2 else dom
-        if not primary:
-            primary = dom
-        if not backup:
-            backup = f"sub.{root_dom}" if root_dom else dom
-    return primary, backup
-
-
-def _build_sub_url(token: str) -> str:
-    primary_domain, _ = _get_subscription_domains()
-    if primary_domain and not primary_domain.startswith("http"):
-        return f"https://{primary_domain}/sub/{token}"
-    if primary_domain:
-        return f"{primary_domain}/sub/{token}"
-    return f"/sub/{token}"
-
-
-def _build_backup_sub_url(token: str) -> str | None:
-    """Generate backup direct subscription URL if backup domain differs from primary CDN domain."""
-    if not token:
-        return None
-    primary_domain, backup_domain = _get_subscription_domains()
-    if not backup_domain or backup_domain == primary_domain:
-        return None
-    if not backup_domain.startswith("http"):
-        return f"https://{backup_domain}/sub/{token}"
-    return f"{backup_domain}/sub/{token}"
 
 
 def _calc_payment_split(amount_rub: int, real_avail: int, bonus_avail: int, use_balance: bool) -> dict[str, int]:
@@ -413,17 +382,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
             if wi_sub
             else 0
         )
-        raw_support = (get_settings().SUPPORT_USERNAME or "").strip()
-        if raw_support.startswith(("https://", "http://")):
-            support_url = raw_support
-        elif raw_support.startswith("t.me/"):
-            support_url = f"https://{raw_support}"
-        elif raw_support.startswith("tg://resolve?domain="):
-            domain_part = raw_support.split("domain=", 1)[1].split("&", 1)[0].strip().lstrip("@")
-            support_url = f"https://t.me/{domain_part}" if domain_part else None
-        else:
-            support_username = raw_support.lstrip("@")
-            support_url = f"https://t.me/{support_username}" if support_username else None
+        support_url = get_support_url()
 
         maint_val = await get_system_setting(session, "payments_maintenance_enabled", "false")
         payments_maintenance = str(maint_val).strip().lower() in ("1", "true", "yes", "on")
