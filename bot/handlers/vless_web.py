@@ -379,10 +379,13 @@ def _resolve_support_url(first_extra: dict | None, default_bot_url: str) -> str:
         if cleaned:
             return cleaned
     try:
-        from config.settings import get_settings
-        supp = getattr(get_settings(), "SUPPORT_USERNAME", None)
-        if supp:
-            return _sanitize_header_url(f"https://t.me/{str(supp).lstrip('@')}", fallback=default_bot_url)
+        from utils.links import get_support_url
+
+        supp_url = get_support_url()
+        if supp_url:
+            cleaned = _sanitize_header_url(supp_url, fallback=default_bot_url)
+            if cleaned:
+                return cleaned
     except Exception:
         pass
     return _sanitize_header_url(default_bot_url)
@@ -932,7 +935,7 @@ async def serve_unified_subscription_feed(
 
         if not raw_hwid:
             if _is_browser_request(request):
-                from bot.miniapp.handlers_user import _build_backup_sub_url
+                from utils.links import build_backup_sub_url
 
                 landing_std_limit = max(1, std_limit) if std_active else max_devices
                 tariff_clean = _clean_standard_tariff_label() if std_active else ""
@@ -973,7 +976,7 @@ async def serve_unified_subscription_feed(
                     pill_cls = "status-pill"
                     notice_text = ""
 
-                backup_sub_url = _build_backup_sub_url(token)
+                backup_sub_url = build_backup_sub_url(token)
                 if backup_sub_url:
                     req_host = (request.host or "").split(":", 1)[0].lower()
                     backup_host = urllib.parse.urlparse(backup_sub_url).hostname or ""

@@ -16,13 +16,17 @@ from cachetools import TTLCache
 
 from bot import texts
 from bot.keyboards.notifications import (
+    _build_miniapp_url,
     get_action_notification_keyboard,
     get_referral_onboarding_keyboard,
 )
 from bot.keyboards.start import build_start_inline_keyboard
-from config.constants import DEFAULT_FALLBACK_BOT_USERNAME, REFERRAL_WELCOME_DISCOUNT_PERCENT
+from config.constants import (
+    DEFAULT_FALLBACK_BOT_USERNAME,
+    REFERRAL_WELCOME_DISCOUNT_PERCENT,
+    VPN_ACCESS_GRACE_HOURS,
+)
 from config.enums import WhiteInternetStatus
-from config.settings import get_settings
 from database.connection import session_scope
 from database.repositories.account_ledger_repo import get_account_balance
 from database.repositories.system_settings_repo import get_system_setting
@@ -42,8 +46,10 @@ from services.ny_event_service import (
 from services.referral_bonus import get_referral_tier
 from services.subscription import SubscriptionService
 from utils.admin import is_admin
+from utils.datetime_helpers import is_permanent_subscription, is_vpn_access_expired, now_utc
+from utils.formatters import format_tg_time
+from utils.links import build_sub_url, get_support_url
 from utils.telegram import EFFECT_LIKE, resolve_bot_username, safe, safe_send_message
-from utils.datetime_helpers import is_permanent_subscription, now_utc
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -89,29 +95,39 @@ async def _build_start_profile_context(session, db_user) -> dict:
     vless_sub = await get_vless_subscription_by_user_id(session, db_user.id)
     wi_sub = await get_subscription_by_user_id(session, db_user.id)
 
+    is_hold = bool(getattr(db_user, "financial_hold", False))
     std_active = SubscriptionService.check_vpn_access(db_user, vless_sub=vless_sub)
     std_in_grace = False
-    if std_active and vless_sub and vless_sub.expires_at:
+    std_has_period = bool(
+        vless_sub
+        and vless_sub.expires_at
+        and not is_vpn_access_expired(vless_sub.expires_at, grace_hours=VPN_ACCESS_GRACE_HOURS)
+    )
+    if is_hold and std_has_period:
+        std_line = "Стандарт: <b>приостановлен</b>"
+    elif std_active and vless_sub and vless_sub.expires_at:
         if is_permanent_subscription(vless_sub.expires_at):
             std_line = f"Стандарт: <b>без срока</b> ({vless_sub.device_limit or 2} устр.)"
         elif vless_sub.expires_at <= now:
             std_in_grace = True
+            std_exp = format_tg_time(vless_sub.expires_at)
             std_line = (
                 f"Стандарт: <b>льготный период</b> "
-                f"(истёк {vless_sub.expires_at.strftime('%d.%m.%Y')} — продлите)"
+                f"(истёк {std_exp} — продлите)"
             )
         else:
-            std_line = f"Стандарт: до <b>{vless_sub.expires_at.strftime('%d.%m.%Y')}</b> ({vless_sub.device_limit or 2} устр.)"
+            std_exp = format_tg_time(vless_sub.expires_at, format_spec="d", fallback_format="%d.%m.%Y")
+            std_line = f"Стандарт: до <b>{std_exp}</b> ({vless_sub.device_limit or 2} устр.)"
     else:
         std_line = "Стандарт: <b>не подключён</b>"
 
-    wi_has_period = bool(
+    wi_raw_period = bool(
         wi_sub
-        and not db_user.financial_hold
         and wi_sub.status in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.PENDING, WhiteInternetStatus.EXHAUSTED)
         and wi_sub.expires_at
         and wi_sub.expires_at > now
     )
+    wi_has_period = bool(wi_raw_period and not is_hold)
     wi_active = bool(
         wi_has_period
         and wi_sub is not None
@@ -127,10 +143,14 @@ async def _build_start_profile_context(session, db_user) -> dict:
         and wi_sub is not None
         and wi_sub.status == WhiteInternetStatus.EXHAUSTED
     )
-    if wi_exhausted and wi_sub and wi_sub.expires_at:
-        wi_line = f"Белый интернет: <b>трафик исчерпан</b> (до {wi_sub.expires_at.strftime('%d.%m.%Y')})"
+    if is_hold and wi_raw_period:
+        wi_line = "Белый интернет: <b>приостановлен</b>"
+    elif wi_exhausted and wi_sub and wi_sub.expires_at:
+        wi_exp = format_tg_time(wi_sub.expires_at, format_spec="d", fallback_format="%d.%m.%Y")
+        wi_line = f"Белый интернет: <b>трафик исчерпан</b> (до {wi_exp})"
     elif wi_pending and wi_sub and wi_sub.expires_at:
-        wi_line = f"Белый интернет: <b>настраивается</b> (до {wi_sub.expires_at.strftime('%d.%m.%Y')})"
+        wi_exp = format_tg_time(wi_sub.expires_at, format_spec="d", fallback_format="%d.%m.%Y")
+        wi_line = f"Белый интернет: <b>настраивается</b> (до {wi_exp})"
     elif wi_has_period and wi_sub and wi_sub.expires_at:
         total_bytes = int(wi_sub.base_traffic_bytes or 0) + int(wi_sub.extra_traffic_bytes or 0)
         used_bytes = max(
@@ -138,16 +158,22 @@ async def _build_start_profile_context(session, db_user) -> dict:
             int(wi_sub.traffic_used_bytes or 0) - int(getattr(wi_sub, "traffic_overage_bytes", 0) or 0),
         )
         rem_gb = max(0.0, (total_bytes - used_bytes) / (1024 ** 3))
-        wi_line = f"Белый интернет: до <b>{wi_sub.expires_at.strftime('%d.%m.%Y')}</b> (ост. <b>{rem_gb:.1f} ГБ</b>)"
+        wi_exp = format_tg_time(wi_sub.expires_at, format_spec="d", fallback_format="%d.%m.%Y")
+        wi_line = f"Белый интернет: до <b>{wi_exp}</b> (ост. <b>{rem_gb:.1f} ГБ</b>)"
     else:
         wi_line = "Белый интернет: <b>не подключён</b>"
 
     total_rub = int(bal.available)
     real_rub = int(bal.real_available)
     bonus_rub = int(bal.bonus_available)
+    debt_rub = int(bal.debt)
+    if debt_rub > 0:
+        balance_line = f"• Баланс: <b>{total_rub} ₽</b> (долг: <b>{debt_rub} ₽</b>)"
+    else:
+        balance_line = f"• Баланс: <b>{total_rub} ₽</b> (осн. {real_rub} ₽ · бонусы {bonus_rub} ₽)"
     profile_block = (
         "<b>Ваш профиль:</b>\n"
-        f"• Баланс: <b>{total_rub} ₽</b> (осн. {real_rub} ₽ · бонусы {bonus_rub} ₽)\n"
+        f"{balance_line}\n"
         f"• {std_line}\n"
         f"• {wi_line}"
     )
@@ -183,8 +209,18 @@ async def _build_start_profile_context(session, db_user) -> dict:
         )
 
     is_std_grace_only = bool(std_in_grace and not wi_active)
-    if is_std_grace_only:
+    if is_hold:
+        action_hint = (
+            "Доступ временно приостановлен из-за ограничения по оплате. "
+            "Нажмите <b>«Открыть кабинет»</b> или напишите в поддержку."
+        )
+    elif is_std_grace_only:
         action_hint = "Срок «Стандарта» истёк — идёт льготный период. Нажмите <b>«Открыть кабинет»</b>, чтобы продлить подписку."
+    elif std_active and wi_exhausted:
+        action_hint = (
+            "«Стандарт» активен, но трафик «Белого интернета» исчерпан. "
+            "Докупите пакет ГБ в разделе «Тарифы» или нажмите <b>«Подключить»</b> для «Стандарта»."
+        )
     elif has_active_sub:
         action_hint = "Нажмите <b>«Подключить»</b>, чтобы открыть ссылку подключения, устройства и инструкции."
     elif wi_exhausted:
@@ -192,12 +228,28 @@ async def _build_start_profile_context(session, db_user) -> dict:
     else:
         action_hint = "Нажмите <b>«Открыть кабинет»</b>, чтобы выбрать тариф, пополнить баланс и подключиться."
 
+    effective_sub_url: str | None = None
+    if has_active_sub and not is_hold:
+        if std_active and vless_sub and getattr(vless_sub, "token", None):
+            effective_sub_url = build_sub_url(vless_sub.token)
+        elif wi_active and wi_sub and getattr(wi_sub, "token", None):
+            effective_sub_url = build_sub_url(wi_sub.token)
+
+    if is_hold or debt_rub > 0:
+        start_app_tab: str | None = "profile"
+    elif is_std_grace_only or (wi_exhausted and not has_active_sub):
+        start_app_tab = "tariffs"
+    else:
+        start_app_tab = None
+
     return {
         "profile_block": profile_block,
         "referral_block": referral_block,
         "action_hint": action_hint,
         "has_active_sub": has_active_sub,
         "is_std_grace_only": is_std_grace_only,
+        "effective_sub_url": effective_sub_url,
+        "start_app_tab": start_app_tab,
         "welcome_discount_pct": welcome_pct,
     }
 
@@ -342,9 +394,10 @@ async def cmd_start(message: Message) -> None:
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)
 
-    settings = get_settings()
-    app_url = f"https://{settings.DOMAIN}/app"
-    admin_url = f"https://{settings.DOMAIN}/app?mode=admin" if is_admin(tg_user.id) else None
+    start_app_tab = profile_ctx.get("start_app_tab")
+    app_url = _build_miniapp_url({"tab": start_app_tab} if start_app_tab else None)
+    admin_url = _build_miniapp_url({"mode": "admin"}) if is_admin(tg_user.id) else None
+    support_url = get_support_url()
     bot_username = (await resolve_bot_username(message.bot) or DEFAULT_FALLBACK_BOT_USERNAME).lstrip("@")
     ref_link = f"https://t.me/{bot_username}?start=ref_{db_user.telegram_id}"
     share_text = f"Держи приглашение: скидка {profile_ctx['welcome_discount_pct']}% на первый заказ"
@@ -368,10 +421,16 @@ async def cmd_start(message: Message) -> None:
         referral_share_url=referral_share_url,
         connect_btn_text=(
             texts.BTN_MINIAPP_CONNECT
-            if (profile_ctx["has_active_sub"] and not profile_ctx.get("is_std_grace_only"))
+            if (
+                profile_ctx["has_active_sub"]
+                and not profile_ctx.get("is_std_grace_only")
+                and not start_app_tab
+            )
             else texts.BTN_OPEN_CABINET
         ),
         admin_url=admin_url,
+        sub_url=profile_ctx.get("effective_sub_url"),
+        support_url=support_url,
     )
     msg_text = texts.START_HUB_MESSAGE.format(
         greeting_line=greeting_line,
@@ -427,22 +486,27 @@ async def _get_mtproto_proxy_url() -> str | None:
     return None
 
 
+async def _build_fallback_keyboard(user_id: int | None):
+    app_url = _build_miniapp_url()
+    admin_url = _build_miniapp_url({"mode": "admin"}) if (user_id and is_admin(user_id)) else None
+    mtproto_url = await _get_mtproto_proxy_url()
+    support_url = get_support_url()
+    return build_start_inline_keyboard(
+        app_url,
+        admin_url=admin_url,
+        mtproto_url=mtproto_url,
+        connect_btn_text=texts.BTN_OPEN_CABINET,
+        support_url=support_url,
+    )
+
+
 @router.message()
 async def cmd_fallback(message: Message) -> None:
     """Fallback handler for unhandled messages; points user to the Mini App control panel."""
     if not message.from_user or not message.chat:
         return
 
-    settings = get_settings()
-    app_url = f"https://{settings.DOMAIN}/app"
-    admin_url = f"https://{settings.DOMAIN}/app?mode=admin" if is_admin(message.from_user.id) else None
-    mtproto_url = await _get_mtproto_proxy_url()
-    kb = build_start_inline_keyboard(
-        app_url,
-        admin_url=admin_url,
-        mtproto_url=mtproto_url,
-        connect_btn_text=texts.BTN_OPEN_CABINET,
-    )
+    kb = await _build_fallback_keyboard(message.from_user.id)
     await safe_send_message(
         message.bot,
         message.chat.id,
@@ -461,20 +525,7 @@ async def cb_legacy_fallback(callback: CallbackQuery) -> None:
         except Exception as exc:
             logger.debug("Ignored legacy callback.answer error: %s", exc)
         return
-    settings = get_settings()
-    app_url = f"https://{settings.DOMAIN}/app"
-    admin_url = (
-        f"https://{settings.DOMAIN}/app?mode=admin"
-        if (callback.from_user and is_admin(callback.from_user.id))
-        else None
-    )
-    mtproto_url = await _get_mtproto_proxy_url()
-    kb = build_start_inline_keyboard(
-        app_url,
-        admin_url=admin_url,
-        mtproto_url=mtproto_url,
-        connect_btn_text=texts.BTN_OPEN_CABINET,
-    )
+    kb = await _build_fallback_keyboard(callback.from_user.id if callback.from_user else None)
     try:
         await callback.answer("Меню обновлено. Откройте кабинет.", show_alert=False)
     except Exception as exc:
