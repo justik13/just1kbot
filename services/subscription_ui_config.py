@@ -109,15 +109,6 @@ STUB_SPECS: tuple[StubSpec, ...] = (
         default_announce=texts.VLESS_FEED_CHURN_LIMIT_NOTICE,
     ),
     StubSpec(
-        key="pending_gateway",
-        group="full",
-        label="Ожидание настройки шлюза",
-        vars_hint="{bot_username}",
-        default_title="⏳ Идёт настройка подключения",
-        default_desc="Откройте @{bot_username}",
-        default_announce=texts.WL_WEB_PENDING,
-    ),
-    StubSpec(
         key="inline_std_limit",
         group="inline",
         label="Стандарт: лимит устройств",
@@ -160,20 +151,6 @@ STUB_SPECS: tuple[StubSpec, ...] = (
         vars_hint="{limit}",
         default_title=texts.FEED_STUB_WI_DEVICE_LIMIT,
         default_desc="Управление в кабинете",
-    ),
-    StubSpec(
-        key="inline_wi_pending",
-        group="inline",
-        label="БИ: настройка (при активном Стандарте)",
-        default_title=texts.FEED_STUB_WI_PENDING,
-        default_desc="Нажмите ⟳ через 1 минуту",
-    ),
-    StubSpec(
-        key="inline_pending_setup",
-        group="inline",
-        label="Нет серверов (идёт настройка БИ)",
-        default_title=texts.FEED_STUB_PENDING_SETUP,
-        default_desc="Нажмите ⟳ через 1 минуту",
     ),
     StubSpec(
         key="inline_no_locations",

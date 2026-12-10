@@ -168,7 +168,7 @@ function _wiHasActivePeriod(wi) {
     if (wi.has_period || wi.active) return true;
     const status = String(wi.status || "").toUpperCase();
     return Boolean(
-        ["ACTIVE", "PENDING", "EXHAUSTED"].includes(status)
+        ["ACTIVE", "EXHAUSTED"].includes(status)
         && wi.expires_at
         && new Date(wi.expires_at).getTime() > _serverNowMs()
     );

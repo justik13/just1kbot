@@ -436,14 +436,14 @@ class WhiteInternetService:
                 sync_inputs = await cls._collect_inline_sync_inputs(read_sess, bg_sub)
                 if sync_inputs is None:
                     return
-                target_version, all_uuids, displaced_dev_uuids = sync_inputs
+                target_version, desired_active, all_uuids, displaced_dev_uuids = sync_inputs
 
             all_ok, err_summary, bump_ver = await cls._sync_hubs_http(
                 target_hubs,
                 all_uuids,
                 displaced_dev_uuids,
                 target_version,
-                is_active=True,
+                is_active=desired_active,
                 idempotency_key=idem_key,
             )
 
