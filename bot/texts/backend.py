@@ -132,8 +132,6 @@ WL_TRAFFIC_90P_ALERT = (
     "Чтобы доступ не прервался, докупите пакет в разделе «Тарифы»."
 )
 
-WL_WEB_PENDING = "Шлюз настраивается, повторите через несколько секунд."
-
 WL_FEED_EXHAUSTED_TITLE = "⚠️ Трафик исчерпан"
 WL_FEED_EXHAUSTED_NOTICE = "⚠️ Трафик исчерпан. Докупите пакет в @{bot_username}"
 WL_FEED_DISABLED_TITLE = "🚫 Доступ отключён"
@@ -141,13 +139,11 @@ WL_FEED_DISABLED_NOTICE = "🚫 Доступ отключён администр
 
 FEED_STUB_STD_DEVICE_LIMIT = "⚠️ Стандарт: лимит ({limit}/{limit})"
 FEED_STUB_STD_EXPIRED = "⛔ Стандарт: истёк"
-FEED_STUB_WI_PENDING = "⏳ Белый интернет: настройка"
 FEED_STUB_WI_DEVICE_LIMIT = "⚠️ БИ: лимит устройств ({limit}/{limit})"
 FEED_STUB_WI_EXHAUSTED = "⚠️ Белый интернет: 0 ГБ"
 FEED_STUB_WI_DISABLED = "⛔ Белый интернет: отключён"
 FEED_STUB_WI_EXPIRED = "⛔ Белый интернет: истёк"
 FEED_STUB_NO_LOCATIONS = "⚠️ Нет доступных локаций"
-FEED_STUB_PENDING_SETUP = "⏳ Настройка подключения"
 
 WL_VLESS_TAG = "⚪️ Белый интернет"
 
