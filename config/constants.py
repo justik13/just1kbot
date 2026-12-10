@@ -19,7 +19,6 @@ from config.enums import (
     ServerHealthState,
     ServerLifecycleStatus,
     WebhookInboxStatus,
-    WhiteInternetProvisioningStatus,
     WhiteInternetStatus,
 )
 
@@ -370,7 +369,6 @@ __all__ = [
     "VLESS_PROTOCOL",
     "VLESS_TLS_FINGERPRINT",
     "WebhookInboxStatus",
-    "WhiteInternetProvisioningStatus",
     "WhiteInternetStatus",
     "WORKER_ERROR_SLEEP_INTERVAL",
     "WHITE_INTERNET_CAPABILITY",

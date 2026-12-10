@@ -123,7 +123,7 @@ async def _build_start_profile_context(session, db_user) -> dict:
 
     wi_raw_period = bool(
         wi_sub
-        and wi_sub.status in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.PENDING, WhiteInternetStatus.EXHAUSTED)
+        and wi_sub.status in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.EXHAUSTED)
         and wi_sub.expires_at
         and wi_sub.expires_at > now
     )
@@ -131,12 +131,7 @@ async def _build_start_profile_context(session, db_user) -> dict:
     wi_active = bool(
         wi_has_period
         and wi_sub is not None
-        and wi_sub.status in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.PENDING)
-    )
-    wi_pending = bool(
-        wi_has_period
-        and wi_sub is not None
-        and wi_sub.status == WhiteInternetStatus.PENDING
+        and wi_sub.status == WhiteInternetStatus.ACTIVE
     )
     wi_exhausted = bool(
         wi_has_period
@@ -148,9 +143,6 @@ async def _build_start_profile_context(session, db_user) -> dict:
     elif wi_exhausted and wi_sub and wi_sub.expires_at:
         wi_exp = format_tg_time(wi_sub.expires_at, format_spec="d", fallback_format="%d.%m.%Y")
         wi_line = f"Белый интернет: <b>трафик исчерпан</b> (до {wi_exp})"
-    elif wi_pending and wi_sub and wi_sub.expires_at:
-        wi_exp = format_tg_time(wi_sub.expires_at, format_spec="d", fallback_format="%d.%m.%Y")
-        wi_line = f"Белый интернет: <b>настраивается</b> (до {wi_exp})"
     elif wi_has_period and wi_sub and wi_sub.expires_at:
         total_bytes = int(wi_sub.base_traffic_bytes or 0) + int(wi_sub.extra_traffic_bytes or 0)
         used_bytes = max(

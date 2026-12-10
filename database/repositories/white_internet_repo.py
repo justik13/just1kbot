@@ -19,10 +19,7 @@ from config.constants import (
     WHITE_INTERNET_MAX_EXPIRY_DAYS,
     WHITE_INTERNET_MAX_QUOTA_BYTES,
 )
-from config.enums import (
-    WhiteInternetProvisioningStatus,
-    WhiteInternetStatus,
-)
+from config.enums import WhiteInternetStatus
 from database.models import (
     User,
     WhiteInternetSubscription,
@@ -139,7 +136,6 @@ async def expire_subscription_atomic(
         sub.status = WhiteInternetStatus.EXPIRED
         sub.status_reason = reason
         sub.desired_version += 1
-        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_DELETE
     await session.flush()
     return sub
 
@@ -166,7 +162,7 @@ async def create_white_internet_subscription(
         user_id=user_id,
         token=token,
         uuid=uuid,
-        status=WhiteInternetStatus.PENDING,
+        status=WhiteInternetStatus.ACTIVE,
         status_reason=None,
         started_at=now,
         expires_at=expires_at,
@@ -179,11 +175,9 @@ async def create_white_internet_subscription(
         traffic_downlink_bytes=0,
         traffic_overage_bytes=0,
         node_traffic_snapshots={},
-        node_sync_state={},
         pending_revoked_uuids=[],
-        provisioning_status=WhiteInternetProvisioningStatus.PENDING_CREATE,
         desired_version=1,
-        actual_version=0,
+        last_synced_version=0,
     )
     session.add(subscription)
     await session.flush()
@@ -207,7 +201,7 @@ async def renew_subscription_atomic(
     sub = await get_subscription_with_lock(session, subscription_id)
     if sub is None:
         raise WhiteInternetSubscriptionNotFoundError(f"Subscription {subscription_id} not found")
-    if sub.status in (WhiteInternetStatus.DISABLED, WhiteInternetStatus.PENDING):
+    if sub.status == WhiteInternetStatus.DISABLED:
         raise WhiteInternetInactiveSubscriptionError("Subscription is not eligible for renewal")
 
     sub_expires_at = sub.expires_at
@@ -266,7 +260,6 @@ async def renew_subscription_atomic(
     sub.status = WhiteInternetStatus.ACTIVE
     sub.status_reason = None
     sub.desired_version = (sub.desired_version or 1) + 1
-    sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
     sub.notified_3d = False
     sub.notified_1d = False
     sub.notified_2h = False
@@ -304,7 +297,7 @@ async def add_device_slot_atomic(
     sub = await get_subscription_with_lock(session, subscription_id)
     if sub is None:
         raise WhiteInternetSubscriptionNotFoundError(f"Subscription {subscription_id} not found")
-    if sub.status in (WhiteInternetStatus.DISABLED, WhiteInternetStatus.PENDING):
+    if sub.status == WhiteInternetStatus.DISABLED:
         raise WhiteInternetInactiveSubscriptionError("Subscription is not eligible for device slot upgrade")
     now = now_utc()
     if sub.status == WhiteInternetStatus.EXPIRED or (sub.expires_at and sub.expires_at <= now):
@@ -332,10 +325,8 @@ async def add_device_slot_atomic(
         sub.status = WhiteInternetStatus.ACTIVE
         sub.status_reason = None
         sub.desired_version = (sub.desired_version or 1) + 1
-        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
     elif sub.status == WhiteInternetStatus.ACTIVE:
         sub.desired_version = (sub.desired_version or 1) + 1
-        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
 
     await clear_active_pending_revocations(session, sub)
     await session.flush()
@@ -353,7 +344,7 @@ async def schedule_downgrade_atomic(
     sub = await get_subscription_with_lock(session, subscription_id)
     if sub is None:
         raise WhiteInternetSubscriptionNotFoundError(f"Subscription {subscription_id} not found")
-    if sub.status in (WhiteInternetStatus.DISABLED, WhiteInternetStatus.PENDING, WhiteInternetStatus.EXPIRED):
+    if sub.status in (WhiteInternetStatus.DISABLED, WhiteInternetStatus.EXPIRED):
         raise WhiteInternetInactiveSubscriptionError("Subscription is not active")
     current_limit = _effective_device_limit(sub)
     target = int(target_device_limit)
@@ -455,9 +446,6 @@ async def apply_due_downgrades(
                     if total_quota > 0 and used >= total_quota:
                         sub.status = WhiteInternetStatus.EXHAUSTED
                         sub.status_reason = "quota_exhausted"
-                        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_DELETE
-                    else:
-                        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
                     sub.desired_version = (sub.desired_version or 1) + 1
                 await session.flush()
                 applied += 1
@@ -481,7 +469,7 @@ async def topup_quota_atomic(
     sub = await get_subscription_with_lock(session, subscription_id)
     if sub is None:
         raise WhiteInternetSubscriptionNotFoundError(f"Subscription {subscription_id} not found")
-    if sub.status in (WhiteInternetStatus.PENDING, WhiteInternetStatus.DISABLED):
+    if sub.status == WhiteInternetStatus.DISABLED:
         raise WhiteInternetInactiveSubscriptionError("Subscription is not eligible for top-up")
     if sub.status == WhiteInternetStatus.EXPIRED or (sub.expires_at and sub.expires_at <= now):
         raise WhiteInternetInactiveSubscriptionError("Cannot top up an expired subscription")
@@ -505,7 +493,6 @@ async def topup_quota_atomic(
         sub.status = WhiteInternetStatus.ACTIVE
         sub.status_reason = None
         sub.desired_version += 1
-        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
         await clear_active_pending_revocations(session, sub)
 
     total_quota = (sub.base_traffic_bytes or 0) + (sub.extra_traffic_bytes or 0)
@@ -692,7 +679,6 @@ async def record_wi_traffic_atomic(
             sub.status = WhiteInternetStatus.EXHAUSTED
             sub.status_reason = "quota_exhausted"
             sub.desired_version += 1
-            sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_DELETE
             newly_exhausted = True
 
         if consumed_delta > 0 and sub.user_id and client_uuid:
@@ -738,8 +724,6 @@ async def reset_subscription_token_atomic(
                 flag_modified(sub, "pending_revoked_uuids")
         sub.uuid = str(uuid4())
         sub.desired_version = (sub.desired_version or 1) + 1
-        if sub.status == WhiteInternetStatus.ACTIVE:
-            sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
     await session.flush()
     return token
 
@@ -778,7 +762,6 @@ async def reset_traffic_used_atomic(
         sub.status = WhiteInternetStatus.ACTIVE
         sub.status_reason = None
         sub.desired_version += 1
-        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
         await clear_active_pending_revocations(session, sub)
 
     await session.flush()
@@ -799,7 +782,6 @@ async def add_extra_traffic_atomic(
     if sub.status not in (
         WhiteInternetStatus.ACTIVE,
         WhiteInternetStatus.EXHAUSTED,
-        WhiteInternetStatus.PENDING,
     ):
         raise WhiteInternetInactiveSubscriptionError(
             f"Cannot add traffic to subscription in {sub.status} state"
@@ -825,13 +807,11 @@ async def add_extra_traffic_atomic(
         sub.status = WhiteInternetStatus.ACTIVE
         sub.status_reason = None
         sub.desired_version += 1
-        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
         await clear_active_pending_revocations(session, sub)
     elif sub.status == WhiteInternetStatus.ACTIVE and total_quota > 0 and used >= total_quota:
         sub.status = WhiteInternetStatus.EXHAUSTED
         sub.status_reason = "quota_exhausted"
         sub.desired_version += 1
-        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_DELETE
 
     if total_quota > 0 and used < 0.90 * total_quota:
         sub.notified_90p = False
@@ -869,11 +849,9 @@ async def deduct_extra_traffic_atomic(
         sub.status = WhiteInternetStatus.EXHAUSTED
         sub.status_reason = "quota_exhausted"
         sub.desired_version = (sub.desired_version or 1) + 1
-        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_DELETE
         transitioned_to_exhausted = True
     elif sub.status == WhiteInternetStatus.ACTIVE:
         sub.desired_version = (sub.desired_version or 1) + 1
-        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
 
     await session.flush()
     return sub, transitioned_to_exhausted
@@ -893,7 +871,6 @@ async def set_base_traffic_quota_atomic(
     if sub.status not in (
         WhiteInternetStatus.ACTIVE,
         WhiteInternetStatus.EXHAUSTED,
-        WhiteInternetStatus.PENDING,
     ):
         raise WhiteInternetInactiveSubscriptionError(
             f"Cannot change quota for subscription in {sub.status} state"
@@ -920,13 +897,11 @@ async def set_base_traffic_quota_atomic(
         sub.status = WhiteInternetStatus.ACTIVE
         sub.status_reason = None
         sub.desired_version += 1
-        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
         await clear_active_pending_revocations(session, sub)
     elif sub.status == WhiteInternetStatus.ACTIVE and total_quota > 0 and used >= total_quota:
         sub.status = WhiteInternetStatus.EXHAUSTED
         sub.status_reason = "quota_exhausted"
         sub.desired_version += 1
-        sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_DELETE
 
     if total_quota > 0 and used < 0.90 * total_quota:
         sub.notified_90p = False
@@ -974,16 +949,12 @@ async def extend_subscription_atomic(
 
     is_expired_by_time = old_expires_at is not None and old_expires_at <= current_time
     is_expired_cycle = is_expired_by_time or sub.status == WhiteInternetStatus.EXPIRED
-    is_new_cycle = is_expired_cycle or sub.status in (
-        WhiteInternetStatus.EXHAUSTED,
-        WhiteInternetStatus.PENDING,
-    )
+    is_new_cycle = is_expired_cycle or sub.status == WhiteInternetStatus.EXHAUSTED
 
     from utils.datetime_helpers import calculate_extension_end
 
     sub.expires_at = calculate_extension_end(sub.expires_at, days, now=current_time)
     sub.desired_version = (sub.desired_version or 1) + 1
-    sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
     if is_new_cycle:
         sub.pending_device_limit = None
         sub.pending_from = None

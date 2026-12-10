@@ -502,9 +502,11 @@ async def main():
         try:
             from bot.handlers.start import cancel_start_background_tasks
             from services.vless_subscription_service import cancel_vless_background_tasks
+            from services.white_internet_service import cancel_wi_background_tasks
             from services.workers.traffic import cancel_traffic_background_tasks
 
             await cancel_vless_background_tasks()
+            await cancel_wi_background_tasks()
             await cancel_traffic_background_tasks()
             await cancel_start_background_tasks()
         except Exception as e:

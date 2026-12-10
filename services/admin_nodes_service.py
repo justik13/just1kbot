@@ -1144,13 +1144,11 @@ async def delete_node(
         update(WhiteInternetSubscription)
         .where(
             or_(
-                WhiteInternetSubscription.node_sync_state.has_key(sid_key),
                 WhiteInternetSubscription.node_traffic_snapshots.has_key(sid_key),
                 _jsonb_prefix_exists(WhiteInternetSubscription.node_traffic_snapshots, sid_prefix),
             )
         )
         .values(
-            node_sync_state=WhiteInternetSubscription.node_sync_state.op("-")(sid_key),
             node_traffic_snapshots=_strip_server_snapshot_keys_expr(
                 WhiteInternetSubscription.node_traffic_snapshots,
                 sid_key,

@@ -1097,7 +1097,6 @@ function _renderTariffsTab(body, d, reload, root) {
         ? Math.max(0, balDebt + wiRenewPrice - balTotal)
         : 0;
     const wiStatus = String(wi.status || "").toUpperCase();
-    const wiPending = wiStatus === "PENDING";
     const wiExhausted = Boolean(wiHasPeriod && wiMetrics.exhausted);
 
     const hasExistingDevices = Boolean((d.devices || []).length > 0);
@@ -1216,7 +1215,7 @@ function _renderTariffsTab(body, d, reload, root) {
             `}
         </section>
 
-        <section class="plan-card plan-wi ${wi.active && !wiPending && !wiExhausted ? "plan-active" : ""}">
+        <section class="plan-card plan-wi ${wi.active && !wiExhausted ? "plan-active" : ""}">
             <div class="plan-card-head">
                 <div class="row">
                     <h2 class="card-title">Белый интернет</h2>
@@ -1224,22 +1223,18 @@ function _renderTariffsTab(body, d, reload, root) {
                         <span class="chip ${
                             wiExhausted
                                 ? "chip-warn"
-                                : wiPending
-                                    ? "chip-muted"
-                                    : wi.active
-                                        ? "chip-wi"
-                                        : "chip-muted"
+                                : wi.active
+                                    ? "chip-wi"
+                                    : "chip-muted"
                         }">
                             ${
                                 wiExhausted
                                     ? "Трафик исчерпан"
-                                    : wiPending
-                                        ? "Активация..."
-                                        : wi.active
-                                            ? (wiExpStr ? `до ${wiExpStr}` : "Активен")
-                                            : wiStatus === "EXPIRED"
-                                                ? "Истёк"
-                                                : "Не подключён"
+                                    : wi.active
+                                        ? (wiExpStr ? `до ${wiExpStr}` : "Активен")
+                                        : wiStatus === "EXPIRED"
+                                            ? "Истёк"
+                                            : "Не подключён"
                             }
                         </span>
                     ` : (welcomeDiscountEligible ? `<span class="promo-inline-text">−${welcomeDiscountPct}% на первый заказ</span>` : "")}
@@ -1277,10 +1272,9 @@ function _renderTariffsTab(body, d, reload, root) {
                     </div>
                 ` : ""}
                 <div class="connect-pair">
-                    <button id="wiRenewBtn" type="button" class="btn btn-primary" ${wiPending || payDisabled ? "disabled" : ""}>Продлить +30 дн.</button>
-                    <button id="wiManageBtn" type="button" class="btn" ${wiPending ? "disabled" : ""}>Слоты и трафик</button>
+                    <button id="wiRenewBtn" type="button" class="btn btn-primary" ${payDisabled ? "disabled" : ""}>Продлить +30 дн.</button>
+                    <button id="wiManageBtn" type="button" class="btn">Слоты и трафик</button>
                 </div>
-                ${wiPending ? `<div class="muted" style="font-size:12px;">Доступно после завершения активации</div>` : ""}
             ` : `
                 <div class="plan-meta-row">
                     <div class="plan-price-col">
@@ -1369,14 +1363,14 @@ function _renderTariffsTab(body, d, reload, root) {
     _bindAutoRenewToggle(body.querySelector("#wiAutoRenewChk"), "wi", "wi", rerenderTariffs);
 
     const wiRenewBtn = body.querySelector("#wiRenewBtn");
-    if (wiRenewBtn && !wiPending) {
+    if (wiRenewBtn) {
         wiRenewBtn.addEventListener("click", () => {
             if (checkCanPay()) _openWiPurchaseModal(d, "renew", reload, modalHelpers);
         });
     }
 
     const wiManageBtn = body.querySelector("#wiManageBtn");
-    if (wiManageBtn && !wiPending) {
+    if (wiManageBtn) {
         wiManageBtn.addEventListener("click", () => {
             _openWiManageModal(d, reload, modalHelpers);
         });

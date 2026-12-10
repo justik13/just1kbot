@@ -496,6 +496,13 @@ def _is_wi_hub_eligible(server: Server) -> bool:
     return (role == "ru_hub" or role is None) and WHITE_INTERNET_CAPABILITY in caps
 
 
+def is_wi_sync_target_server(server: Server | None) -> bool:
+    """Whether a server hosts individual user White Internet credentials."""
+    if not server:
+        return False
+    return _is_wi_hub_eligible(server)
+
+
 async def get_wi_capable_ru_hubs(session: AsyncSession) -> list[Server]:
     """Return all active online ru_hub servers capable of White Internet, ordered least-loaded first."""
     candidates = (

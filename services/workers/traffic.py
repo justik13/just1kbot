@@ -572,7 +572,6 @@ async def _traffic_sync_once(bot: Bot | None = None):
                             .where(
                                 WhiteInternetSubscription.status.in_([
                                     WhiteInternetStatus.ACTIVE,
-                                    WhiteInternetStatus.PENDING,
                                     WhiteInternetStatus.EXHAUSTED,
                                 ])
                             )

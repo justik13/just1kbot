@@ -442,12 +442,8 @@ class WhiteInternetSubscription(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('PENDING', 'ACTIVE', 'EXHAUSTED', 'EXPIRED', 'DISABLED')",
+            "status IN ('ACTIVE', 'EXHAUSTED', 'EXPIRED', 'DISABLED')",
             name="ck_white_internet_subscriptions_status",
-        ),
-        CheckConstraint(
-            "provisioning_status IN ('PENDING_CREATE', 'ACTIVE', 'PENDING_UPDATE', 'PENDING_DELETE', 'SYNCED_INACTIVE', 'FAILED')",
-            name="ck_white_internet_subscriptions_provisioning_status",
         ),
         CheckConstraint(
             "base_traffic_bytes >= 0 AND extra_traffic_bytes >= 0 AND traffic_used_bytes >= 0 "
@@ -467,7 +463,7 @@ class WhiteInternetSubscription(Base):
             "uq_white_internet_live_user",
             "user_id",
             unique=True,
-            postgresql_where=text("status IN ('PENDING', 'ACTIVE', 'EXHAUSTED')"),
+            postgresql_where=text("status IN ('ACTIVE', 'EXHAUSTED')"),
         ),
         Index(
             "ix_wi_subs_expiring_notify",
@@ -492,7 +488,7 @@ class WhiteInternetSubscription(Base):
     uuid: Mapped[str] = mapped_column(String(36), unique=True, nullable=False)
 
     status: Mapped[str] = mapped_column(
-        String(20), nullable=False, default="PENDING", server_default=text("'PENDING'"), index=True
+        String(20), nullable=False, default="ACTIVE", server_default=text("'ACTIVE'"), index=True
     )
     status_reason: Mapped[str | None] = mapped_column(String(50), nullable=True)
 
@@ -550,20 +546,11 @@ class WhiteInternetSubscription(Base):
         Boolean, nullable=False, default=False, server_default=text("false")
     )
 
-    provisioning_status: Mapped[str] = mapped_column(
-        String(30),
-        nullable=False,
-        default="PENDING_CREATE",
-        server_default=text("'PENDING_CREATE'"),
-    )
     desired_version: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default=text("1")
     )
-    actual_version: Mapped[int] = mapped_column(
+    last_synced_version: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
-    )
-    node_sync_state: Mapped[dict] = mapped_column(
-        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )
     pending_revoked_uuids: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")

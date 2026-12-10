@@ -40,7 +40,7 @@ from config.constants import (
     WHITE_INTERNET_MAX_DEVICE_LIMIT,
     WHITE_INTERNET_TOPUP_PACKS,
 )
-from config.enums import WhiteInternetProvisioningStatus, WhiteInternetStatus
+from config.enums import WhiteInternetStatus
 from config.settings import get_settings
 from config.tariffs import (
     calculate_standard_price,
@@ -316,7 +316,6 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
             and wi_sub.status
             in (
                 WhiteInternetStatus.ACTIVE,
-                WhiteInternetStatus.PENDING,
                 WhiteInternetStatus.EXHAUSTED,
             )
             and wi_sub.expires_at
@@ -1081,10 +1080,7 @@ async def api_user_device_priority_handler(request: web.Request) -> web.Response
             return web.json_response({"ok": False, "error": "Устройство не найдено"}, status=404)
 
         wi_sub = await white_internet_repo.get_subscription_by_user_id(session, user.id)
-        if wi_sub is not None and wi_sub.status in (
-            WhiteInternetStatus.ACTIVE,
-            WhiteInternetStatus.PENDING,
-        ):
+        if wi_sub is not None and wi_sub.status == WhiteInternetStatus.ACTIVE:
             wi_sub = await white_internet_repo.get_subscription_with_lock(session, wi_sub.id) or wi_sub
             wi_limit = max(1, int(getattr(wi_sub, "device_limit", 1) or 1))
             devs = await user_devices_repo.list_user_devices(
@@ -1107,7 +1103,6 @@ async def api_user_device_priority_handler(request: web.Request) -> web.Response
                     session, wi_sub.id, displaced_uuids
                 )
             wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
-            wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
             await session.flush()
             await WhiteInternetService.queue_inline_sync(
                 session,

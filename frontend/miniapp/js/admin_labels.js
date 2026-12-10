@@ -165,44 +165,6 @@ export function formatNodeHealthState(state) {
     return NODE_HEALTH_STATE_MAP[key] || String(state);
 }
 
-export const WI_PROVISIONING_STATUS_MAP = {
-    PENDING_CREATE: "Ожидает создания",
-    ACTIVE: "Активен",
-    PENDING_UPDATE: "Ожидает обновления",
-    PENDING_DELETE: "Ожидает удаления",
-    SYNCED_INACTIVE: "Отключён",
-    FAILED: "Ошибка синхронизации",
-};
-
-export const WI_NODE_SYNC_STATUS_MAP = {
-    active: "активен",
-    synced: "синхронизирован",
-    synced_active: "активен",
-    synced_inactive: "отключён",
-    disabled: "отключён",
-    inactive: "неактивен",
-    pending: "ожидает",
-    pending_create: "ожидает создания",
-    pending_update: "ожидает обновления",
-    pending_delete: "ожидает удаления",
-    already_newer: "актуально",
-    not_found: "не найден",
-    error: "ошибка",
-    failed: "ошибка",
-};
-
-export function formatWiProvisioningStatus(status) {
-    if (!status) return "—";
-    const key = String(status).trim().toUpperCase();
-    return WI_PROVISIONING_STATUS_MAP[key] || String(status);
-}
-
-export function formatWiNodeSyncStatus(status) {
-    if (!status) return "—";
-    const key = String(status).trim().toLowerCase();
-    return WI_NODE_SYNC_STATUS_MAP[key] || String(status);
-}
-
 function _fmtRub(val) {
     const n = Number(val || 0);
     if (!Number.isFinite(n)) return "0";

@@ -99,20 +99,10 @@ class AdminAuditAction(StrEnum):
 
 
 class WhiteInternetStatus(StrEnum):
-    PENDING = "PENDING"
     ACTIVE = "ACTIVE"
     EXHAUSTED = "EXHAUSTED"
     EXPIRED = "EXPIRED"
     DISABLED = "DISABLED"
-
-
-class WhiteInternetProvisioningStatus(StrEnum):
-    PENDING_CREATE = "PENDING_CREATE"
-    ACTIVE = "ACTIVE"
-    PENDING_UPDATE = "PENDING_UPDATE"
-    PENDING_DELETE = "PENDING_DELETE"
-    SYNCED_INACTIVE = "SYNCED_INACTIVE"
-    FAILED = "FAILED"
 
 
 class OrderStatus(StrEnum):
@@ -137,6 +127,5 @@ __all__ = [
     "ServerHealthState",
     "ServerLifecycleStatus",
     "WebhookInboxStatus",
-    "WhiteInternetProvisioningStatus",
     "WhiteInternetStatus",
 ]

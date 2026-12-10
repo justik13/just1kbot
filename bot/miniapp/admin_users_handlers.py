@@ -30,7 +30,6 @@ from bot.miniapp.schemas import (
 from config.constants import REFERRAL_ACTIVE_MIN_TOPUP_RUB, VPN_ACCESS_GRACE_HOURS
 from config.enums import (
     AdminAuditAction,
-    WhiteInternetProvisioningStatus,
     WhiteInternetStatus,
 )
 from database.connection import session_scope
@@ -213,7 +212,6 @@ async def api_admin_users_handler(request: web.Request) -> web.Response:
                 wi
                 and wi.status in (
                     WhiteInternetStatus.ACTIVE,
-                    WhiteInternetStatus.PENDING,
                     WhiteInternetStatus.EXHAUSTED,
                 )
                 and wi.expires_at
@@ -430,14 +428,12 @@ async def api_admin_user_details_handler(request: web.Request) -> web.Response:
                         "id": wi_sub.id,
                         "status": str(wi_sub.status),
                         "status_reason": wi_sub.status_reason,
-                        "provisioning_status": str(wi_sub.provisioning_status),
                         "expires_at": wi_sub.expires_at.isoformat() if wi_sub.expires_at else None,
                         "device_limit": int(wi_sub.device_limit or 0),
                         "pending_device_limit": wi_sub.pending_device_limit,
                         "auto_renew_enabled": bool(wi_sub.auto_renew_enabled),
                         "desired_version": int(wi_sub.desired_version or 1),
-                        "actual_version": int(wi_sub.actual_version or 0),
-                        "node_sync_state": wi_sub.node_sync_state if isinstance(wi_sub.node_sync_state, dict) else {},
+                        "last_synced_version": int(wi_sub.last_synced_version or 0),
                         "last_synced_at": wi_sub.last_synced_at.isoformat() if wi_sub.last_synced_at else None,
                         "last_sync_error": wi_sub.last_sync_error,
                         "base_traffic_bytes": int(wi_sub.base_traffic_bytes or 0),
@@ -803,8 +799,6 @@ async def api_admin_user_token_rotate_handler(request: web.Request) -> web.Respo
                 await white_internet_repo.add_pending_revocation_uuids(
                     session, wi_sub.id, wi_rev_uuids
                 )
-                if wi_sub.status in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.PENDING):
-                    wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
                 await session.flush()
                 await queue_wi_revoke_uuids(
                     session, wi_sub, wi_rev_uuids, context="admin_token_rotate"

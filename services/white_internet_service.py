@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from bot import texts
 from config.constants import (
@@ -30,20 +31,73 @@ from config.constants import (
     resolve_client_fingerprint,
 )
 from config.enums import (
-    WhiteInternetProvisioningStatus,
+    ServerLifecycleStatus,
     WhiteInternetStatus,
 )
 from config.tariffs import calculate_wi_add_slot_quote, calculate_wi_tier_price
-from database.models import Server, WhiteInternetSubscription
+from database.models import Server, User, WhiteInternetSubscription
 from database.repositories import servers_repo, white_internet_repo
 from database.repositories.account_ledger_repo import lock_checkout_user
-from services.xray_node_client import SyncResult, XrayNodeClient, _sanitize_url
+from services.xray_node_client import (
+    SyncResult,
+    XrayNodeClient,
+    _sanitize_url,
+    is_node_wide_batch_failure,
+)
 from utils.admin import is_admin
 from utils.datetime_helpers import now_utc
 
 logger = logging.getLogger(__name__)
 
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
+
+
+async def cancel_wi_background_tasks() -> None:
+    """Cancel and drain in-flight White Internet background sync/deprovision tasks."""
+    tasks = list(_BACKGROUND_TASKS)
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def expected_wi_inbound_tags(xhttp_locations: list | None) -> set[str]:
+    """Derive expected Xray inbound tags from a ru_hub's xhttp_locations metadata."""
+    tags: set[str] = set()
+    for loc in xhttp_locations or []:
+        if isinstance(loc, dict) and loc.get("inbound_tag"):
+            tags.add(str(loc["inbound_tag"]))
+        elif isinstance(loc, dict):
+            code = loc.get("location_code") or loc.get("code")
+            if code:
+                tags.add(f"just1k-wl-inbound-{code}")
+    return tags or {"just1k-wl-default"}
+
+
+def is_wi_subscription_effectively_active(
+    sub: WhiteInternetSubscription,
+    user: User | None,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Return True if a WI subscription should currently have active UUIDs on ru_hub nodes."""
+    ref_now = now or now_utc()
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    if user is None or getattr(user, "is_deleted", False) or getattr(user, "financial_hold", False):
+        return False
+    if sub.status != WhiteInternetStatus.ACTIVE:
+        return False
+    exp = sub.expires_at
+    if exp is not None and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    autorenew_downgrade_grace = bool(
+        sub.auto_renew_enabled
+        and sub.pending_device_limit is not None
+        and exp is not None
+        and ref_now < (exp + timedelta(hours=2))
+    )
+    return exp is None or exp > ref_now or autorenew_downgrade_grace
 
 
 _effective_device_limit = white_internet_repo._effective_device_limit
@@ -113,6 +167,8 @@ def _normalize_base_path(path: str | None) -> str:
 class WhiteInternetService:
     """Service managing the White Internet product lifecycle."""
 
+    _ACTIVE_SERVER_SYNCS: set[int] = set()
+
     @staticmethod
     async def get_hub_nodes(session: AsyncSession) -> list[Server]:
         return await servers_repo.get_wi_capable_ru_hubs(session)
@@ -164,13 +220,11 @@ class WhiteInternetService:
             await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
 
         now = now_utc()
-        is_live = wi_sub.status in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.PENDING) and (
+        is_live = wi_sub.status == WhiteInternetStatus.ACTIVE and (
             wi_sub.expires_at is None or wi_sub.expires_at > now
         )
         if bump_version and is_live:
             wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
-        if is_live:
-            wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
         await session.flush()
 
         await cls.dispatch_revoke_uuids(session, wi_sub, clean_uuids, context=context)
@@ -226,12 +280,6 @@ class WhiteInternetService:
                 and op in ("add_device_slot", "topup", "topup_gb")
             ):
                 raise ValueError(texts.WL_SUB_DISABLED)
-            if (
-                getattr(wi_sub, "provisioning_status", None)
-                == WhiteInternetProvisioningStatus.PENDING_DELETE
-                and not (op == "renew" and wi_sub.status == WhiteInternetStatus.EXPIRED)
-            ):
-                raise ValueError(texts.WL_DEACTIVATION_PENDING)
 
         final_devices = device_limit
         traffic_bytes = 0
@@ -239,8 +287,6 @@ class WhiteInternetService:
         if op == "add_device_slot":
             if wi_sub is None:
                 raise ValueError(texts.WL_NO_SUB)
-            if wi_sub.status == WhiteInternetStatus.PENDING:
-                raise ValueError(texts.WL_SUB_NOT_READY)
             if wi_sub.status == WhiteInternetStatus.EXPIRED or (
                 wi_sub.expires_at and wi_sub.expires_at <= ref_now
             ):
@@ -265,8 +311,6 @@ class WhiteInternetService:
                 raise ValueError(f"Unsupported traffic pack: {gb}")
             if wi_sub is None:
                 raise ValueError(texts.WL_NO_SUB)
-            if wi_sub.status == WhiteInternetStatus.PENDING:
-                raise ValueError(texts.WL_SUB_NOT_READY)
             if wi_sub.status == WhiteInternetStatus.EXPIRED or (
                 wi_sub.expires_at and wi_sub.expires_at <= ref_now
             ):
@@ -289,7 +333,7 @@ class WhiteInternetService:
             op = "purchase"
         elif wi_sub is not None and op == "purchase":
             if (
-                wi_sub.status in (WhiteInternetStatus.PENDING, WhiteInternetStatus.ACTIVE)
+                wi_sub.status == WhiteInternetStatus.ACTIVE
                 and wi_sub.expires_at
                 and wi_sub.expires_at > ref_now
             ):
@@ -300,8 +344,6 @@ class WhiteInternetService:
             if wi_sub is None:
                 op = "purchase"
             else:
-                if wi_sub.status == WhiteInternetStatus.PENDING:
-                    raise ValueError(texts.WL_SUB_NOT_READY)
                 base_time = (
                     wi_sub.expires_at
                     if (wi_sub.expires_at and wi_sub.expires_at > ref_now)
@@ -357,17 +399,19 @@ class WhiteInternetService:
         force: bool = False,
     ) -> None:
         """Queue post-commit inline sync to WI ru_hub nodes."""
-        if sub.status not in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.PENDING):
+        if sub.status != WhiteInternetStatus.ACTIVE:
             return
-        pending_statuses = (
-            WhiteInternetProvisioningStatus.PENDING_CREATE,
-            WhiteInternetProvisioningStatus.PENDING_UPDATE,
-        )
-        if not force and sub.provisioning_status not in pending_statuses:
+        if not force and (sub.last_synced_version or 0) >= (sub.desired_version or 1):
             return
         hubs = hub_nodes if hub_nodes is not None else await cls.get_hub_nodes(session)
         target_hubs = [
-            (h.id, h.api_url, h.api_key, h.xray_instance_epoch)
+            (
+                h.id,
+                h.api_url,
+                h.api_key,
+                h.xray_instance_epoch,
+                (h.extra_data or {}).get("xhttp_locations", []),
+            )
             for h in hubs
             if h.api_url and h.api_key
         ]
@@ -383,23 +427,21 @@ class WhiteInternetService:
         async def _post_commit_sync() -> None:
             async with session_scope() as read_sess:
                 bg_sub = await white_internet_repo.get_subscription_by_id(read_sess, sub_id_snap)
-                if bg_sub is None or bg_sub.status not in (
-                    WhiteInternetStatus.ACTIVE,
-                    WhiteInternetStatus.PENDING,
-                ):
+                if bg_sub is None or bg_sub.status != WhiteInternetStatus.ACTIVE:
                     return
-                if not force and bg_sub.provisioning_status not in pending_statuses:
+                if not force and (bg_sub.last_synced_version or 0) >= (bg_sub.desired_version or 1):
                     return
                 sync_inputs = await cls._collect_inline_sync_inputs(read_sess, bg_sub)
                 if sync_inputs is None:
                     return
                 target_version, all_uuids, displaced_dev_uuids = sync_inputs
 
-            synced_states, all_ok = await cls._sync_hubs_http(
+            all_ok, err_summary, bump_ver = await cls._sync_hubs_http(
                 target_hubs,
                 all_uuids,
                 displaced_dev_uuids,
                 target_version,
+                is_active=True,
                 idempotency_key=idem_key,
             )
 
@@ -409,15 +451,22 @@ class WhiteInternetService:
                 )
                 if locked_sub is None:
                     return
-                active_hubs = await cls.get_hub_nodes(write_sess)
-                await cls._apply_inline_sync_results(
-                    write_sess,
-                    locked_sub,
-                    target_version,
-                    synced_states,
-                    all_ok,
-                    active_hubs=active_hubs,
-                )
+                if bump_ver is not None and bump_ver >= (locked_sub.desired_version or 1):
+                    locked_sub.desired_version = bump_ver + 1
+                    locked_sub.last_sync_error = err_summary or "already_newer_mismatch"
+                    locked_sub.last_synced_at = now_utc()
+                elif (
+                    all_ok
+                    and (locked_sub.desired_version or 1) == target_version
+                    and locked_sub.status == WhiteInternetStatus.ACTIVE
+                ):
+                    locked_sub.last_synced_version = target_version
+                    locked_sub.last_sync_error = None
+                    locked_sub.last_synced_at = now_utc()
+                elif err_summary:
+                    locked_sub.last_sync_error = err_summary
+                    locked_sub.last_synced_at = now_utc()
+                await write_sess.flush()
 
         queue_post_commit_task(session, _post_commit_sync)
 
@@ -435,19 +484,14 @@ class WhiteInternetService:
         existing = await white_internet_repo.get_subscription_by_user_id(session, user_id)
         now = now_utc()
         if existing is not None:
-            if (
-                getattr(existing, "provisioning_status", None)
-                == WhiteInternetProvisioningStatus.PENDING_DELETE
-            ):
-                return False, texts.WL_DEACTIVATION_PENDING, existing
             if existing.status == WhiteInternetStatus.DISABLED:
                 # Re-activate disabled subscription in-place to preserve legacy /sub/wl/{token}
                 pass
-            elif existing.status in (
-                WhiteInternetStatus.PENDING,
-                WhiteInternetStatus.ACTIVE,
-                WhiteInternetStatus.EXHAUSTED,
-            ) and existing.expires_at and existing.expires_at > now:
+            elif (
+                existing.status in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.EXHAUSTED)
+                and existing.expires_at
+                and existing.expires_at > now
+            ):
                 return False, texts.WL_ALREADY_ACTIVE, existing
             else:
                 # Existing expired subscription routes to renew_subscription to preserve UUID and token
@@ -480,7 +524,7 @@ class WhiteInternetService:
                 sub.token = secrets.token_hex(32)
             if not sub.uuid:
                 sub.uuid = str(uuid.uuid4())
-            sub.status = WhiteInternetStatus.PENDING
+            sub.status = WhiteInternetStatus.ACTIVE
             sub.status_reason = None
             sub.started_at = now
             sub.expires_at = now + timedelta(days=duration_days)
@@ -499,7 +543,6 @@ class WhiteInternetService:
             sub.traffic_downlink_bytes = 0
             sub.traffic_overage_bytes = 0
             sub.desired_version = (existing.desired_version or 1) + 1
-            sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
             await white_internet_repo.clear_active_pending_revocations(session, sub)
         else:
             sub = await white_internet_repo.create_white_internet_subscription(
@@ -541,15 +584,6 @@ class WhiteInternetService:
             return False, texts.WL_SUB_NOT_FOUND, None
         if sub.status == WhiteInternetStatus.DISABLED:
             return False, texts.WL_SUB_DISABLED, None
-        if sub.status == WhiteInternetStatus.PENDING:
-            return False, texts.WL_SUB_NOT_READY, None
-
-        if (
-            getattr(sub, "provisioning_status", None)
-            == WhiteInternetProvisioningStatus.PENDING_DELETE
-            and sub.status != WhiteInternetStatus.EXPIRED
-        ):
-            return False, texts.WL_DEACTIVATION_PENDING, None
 
         # Pre-Debit Validation: verify mandatory tariff quota BEFORE touching ledger
         if not WHITE_INTERNET_BASE_TRAFFIC_BYTES or WHITE_INTERNET_BASE_TRAFFIC_BYTES <= 0:
@@ -624,8 +658,8 @@ class WhiteInternetService:
         if sub.user_id != user.id:
             return False, texts.ERROR_ACCESS_DENIED, None
         now = now_utc()
-        if sub.status in (WhiteInternetStatus.PENDING, WhiteInternetStatus.DISABLED):
-            return False, texts.WL_SUB_NOT_READY, None
+        if sub.status == WhiteInternetStatus.DISABLED:
+            return False, texts.WL_SUB_DISABLED, None
         if sub.status == WhiteInternetStatus.EXPIRED or (sub.expires_at and sub.expires_at <= now):
             return False, texts.WL_SUB_EXPIRED, None
 
@@ -688,8 +722,8 @@ class WhiteInternetService:
         if sub.user_id != user.id:
             return False, texts.ERROR_ACCESS_DENIED, None
         now = now_utc()
-        if sub.status in (WhiteInternetStatus.PENDING, WhiteInternetStatus.DISABLED):
-            return False, texts.WL_SUB_NOT_READY, None
+        if sub.status == WhiteInternetStatus.DISABLED:
+            return False, texts.WL_SUB_DISABLED, None
         if sub.status == WhiteInternetStatus.EXPIRED or (sub.expires_at and sub.expires_at <= now):
             return False, texts.WL_SUB_EXPIRED, None
 
@@ -777,50 +811,65 @@ class WhiteInternetService:
         cls,
         session: AsyncSession,
         sub: WhiteInternetSubscription,
-    ) -> tuple[int, list[str], list[str]] | None:
+        *,
+        include_inactive: bool = False,
+    ) -> tuple[int, bool, list[str], list[str]] | None:
         """Validate subscription state and gather active/displaced UUIDs for node sync."""
-        now = now_utc()
-        sub_exp = sub.expires_at
-        if sub_exp is not None and sub_exp.tzinfo is None:
-            sub_exp = sub_exp.replace(tzinfo=timezone.utc)
-        if (
-            sub.status not in (WhiteInternetStatus.PENDING, WhiteInternetStatus.ACTIVE)
-            or (sub_exp is not None and sub_exp <= now)
-        ):
+        user = await session.get(User, sub.user_id) if getattr(sub, "user_id", None) else None
+        desired_active = is_wi_subscription_effectively_active(sub, user)
+        if not desired_active and not include_inactive:
             return None
+
+        from database.models import UserDevice
         from database.repositories import user_devices_repo
 
-        wi_limit = _effective_device_limit(sub)
-        devices = await user_devices_repo.list_user_devices(
-            session, sub.user_id, wi_device_limit=wi_limit
-        )
-        assigned_dev_uuids = [
-            str(d["device_uuid"])
-            for d in devices
-            if d.get("is_bi_assigned") and d.get("device_uuid")
-        ]
-        displaced_dev_uuids = [
-            str(d["device_uuid"])
-            for d in devices
-            if not d.get("is_bi_assigned") and d.get("device_uuid")
-        ]
-        all_uuids = list(dict.fromkeys([sub.uuid, *assigned_dev_uuids]))
+        if desired_active:
+            wi_limit = _effective_device_limit(sub)
+            devices = await user_devices_repo.list_user_devices(
+                session, sub.user_id, wi_device_limit=wi_limit
+            )
+            assigned_dev_uuids = [
+                str(d["device_uuid"])
+                for d in devices
+                if d.get("is_bi_assigned") and d.get("device_uuid")
+            ]
+            displaced_dev_uuids = [
+                str(d["device_uuid"])
+                for d in devices
+                if not d.get("is_bi_assigned") and d.get("device_uuid")
+            ]
+            all_uuids = list(dict.fromkeys([sub.uuid, *assigned_dev_uuids]))
+        else:
+            dev_rows = (
+                await session.scalars(
+                    select(UserDevice.device_uuid).where(
+                        UserDevice.user_id == sub.user_id,
+                        UserDevice.device_uuid.is_not(None),
+                    )
+                )
+            ).all()
+            all_uuids = list(dict.fromkeys([sub.uuid, *[str(u) for u in dev_rows if u]]))
+            displaced_dev_uuids = []
+
         target_version = sub.desired_version or 1
-        return target_version, all_uuids, displaced_dev_uuids
+        return target_version, desired_active, all_uuids, displaced_dev_uuids
 
     @classmethod
     async def _sync_hubs_http(
         cls,
-        target_hubs: list[tuple[int, str, str, str | None]],
+        target_hubs: list[tuple[int, str, str, str | None, list]],
         all_uuids: list[str],
         displaced_dev_uuids: list[str],
         target_version: int,
         *,
+        is_active: bool = True,
         idempotency_key: str,
-    ) -> tuple[dict[str, dict[str, Any]], bool]:
+    ) -> tuple[bool, str | None, int | None]:
         """Execute concurrent HTTP client sync across target WI ru_hub nodes outside DB transactions."""
-        synced_states: dict[str, dict[str, Any]] = {}
         all_ok = True
+        errors: list[str] = []
+        bump_min_ver: int | None = None
+        expected_state = "active" if is_active else "disabled"
 
         async def _sync_one_hub(
             xray_client: XrayNodeClient,
@@ -828,133 +877,400 @@ class WhiteInternetService:
             api_url: str,
             api_key: str,
             node_epoch: str | None,
-        ) -> tuple[int, bool, str]:
+            xhttp_locs: list,
+        ) -> tuple[int, bool, str | None, int | None]:
             hub_ok = True
+            hub_err: str | None = None
+            hub_bump: int | None = None
+            exp_inbounds = expected_wi_inbound_tags(xhttp_locs)
+
             for c_uuid in all_uuids:
+                if not c_uuid:
+                    continue
                 try:
                     resp = await xray_client.sync_client(
                         api_url,
                         api_key,
                         client_uuid=c_uuid,
-                        is_active=True,
+                        is_active=is_active,
                         version=target_version,
                         expected_node_epoch=node_epoch,
                         idempotency_key=f"{idempotency_key}:{srv_id}:{c_uuid}",
                         service="white_internet",
                     )
                     sync_res = resp.result if hasattr(resp, "result") else resp[0]
+                    err_msg = resp.error if hasattr(resp, "error") else resp[1]
                     if sync_res == SyncResult.ALREADY_NEWER:
                         inv_ok, inv_data, _ = await xray_client.get_inventory(
                             api_url, api_key, client_ids=[c_uuid], service="white_internet"
                         )
-                        client_inv = (inv_data or {}).get("inventory", {}).get(c_uuid) if inv_ok else None
-                        if not client_inv or client_inv.get("observed_state") != "active":
+                        inventory_map = (inv_data or {}).get("inventory") if inv_ok else None
+                        client_inv = None
+                        if isinstance(inventory_map, dict):
+                            client_inv = inventory_map.get(c_uuid) or inventory_map.get(c_uuid.lower())
+                        if is_active:
+                            obs = client_inv.get("observed_state") if isinstance(client_inv, dict) else None
+                            inb_map = (client_inv.get("inbounds") or {}) if isinstance(client_inv, dict) else {}
+                            present_tags = {
+                                tag for tag, present in inb_map.items() if present
+                            } if isinstance(inb_map, dict) else set()
+                            inbounds_ok = not exp_inbounds or exp_inbounds.issubset(present_tags)
+                            matched = obs == expected_state and inbounds_ok
+                        else:
+                            matched = inv_ok and (
+                                client_inv is None
+                                or (
+                                    isinstance(client_inv, dict)
+                                    and client_inv.get("observed_state") == "disabled"
+                                )
+                            )
+                        if not matched:
                             hub_ok = False
+                            hub_err = err_msg or "already_newer_mismatch"
+                            raw_ver = (getattr(resp, "raw_data", None) or {}).get("version") or (
+                                (client_inv or {}).get("version") if isinstance(client_inv, dict) else None
+                            )
+                            cand = max(
+                                target_version,
+                                int(raw_ver) if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) else 0,
+                            )
+                            hub_bump = cand if hub_bump is None else max(hub_bump, cand)
+                    elif sync_res == SyncResult.FENCED:
+                        hub_ok = False
+                        hub_err = err_msg or "sync_fenced"
+                        try:
+                            is_h, fresh_ep, h_data = await xray_client.check_health(api_url, api_key)
+                            if is_h and fresh_ep and fresh_ep != node_epoch:
+                                from database.connection import session_scope
+
+                                async with session_scope() as ep_sess:
+                                    srv_obj = await ep_sess.get(Server, srv_id, with_for_update=True)
+                                    if srv_obj is not None:
+                                        srv_obj.xray_instance_epoch = fresh_ep
+                                        if h_data:
+                                            srv_obj.xray_instance_boot_id = h_data.get("boot_id")
+                                            srv_obj.xray_instance_starttime = h_data.get("starttime")
+                                        await ep_sess.flush()
+                        except Exception as ep_exc:
+                            logger.debug("WI epoch refresh after FENCED failed for hub %s: %s", srv_id, ep_exc)
                     elif sync_res != SyncResult.APPLIED:
                         hub_ok = False
+                        hub_err = err_msg or f"sync_{sync_res}"
                 except Exception as exc:
-                    logger.warning("Inline WI sync failed for %s on hub %s: %s", c_uuid, srv_id, exc)
+                    logger.warning("WI sync failed for %s on hub %s: %s", c_uuid, srv_id, exc)
                     hub_ok = False
+                    hub_err = str(exc)
 
-            for disp_uuid in displaced_dev_uuids:
-                if disp_uuid and disp_uuid not in all_uuids:
-                    try:
-                        await xray_client.sync_client(
-                            api_url,
-                            api_key,
-                            client_uuid=disp_uuid,
-                            is_active=False,
-                            version=target_version,
-                            expected_node_epoch=node_epoch,
-                            service="white_internet",
-                        )
-                    except Exception as exc:
-                        logger.debug("Inline WI deprovision failed for displaced %s: %s", disp_uuid, exc)
+            if is_active:
+                for disp_uuid in displaced_dev_uuids:
+                    if disp_uuid and disp_uuid not in all_uuids:
+                        try:
+                            await xray_client.sync_client(
+                                api_url,
+                                api_key,
+                                client_uuid=disp_uuid,
+                                is_active=False,
+                                version=target_version,
+                                expected_node_epoch=node_epoch,
+                                service="white_internet",
+                            )
+                        except Exception as exc:
+                            logger.debug("WI deprovision failed for displaced %s: %s", disp_uuid, exc)
 
-            return srv_id, hub_ok, (node_epoch or "")
+            return srv_id, hub_ok, hub_err, hub_bump
 
         try:
-            async with XrayNodeClient(timeout=4.0) as xray_client:
+            async with XrayNodeClient(timeout=6.0) as xray_client:
                 hub_results = await asyncio.gather(
                     *(
-                        _sync_one_hub(xray_client, srv_id, api_url, api_key, node_epoch)
-                        for srv_id, api_url, api_key, node_epoch in target_hubs
+                        _sync_one_hub(xray_client, srv_id, api_url, api_key, node_epoch, xhttp_locs)
+                        for srv_id, api_url, api_key, node_epoch, xhttp_locs in target_hubs
                     ),
                     return_exceptions=False,
                 )
-            for srv_id, hub_ok, epoch_str in hub_results:
-                if hub_ok:
-                    synced_states[str(srv_id)] = {
-                        "version": target_version,
-                        "epoch": epoch_str,
-                        "active": True,
-                    }
-                else:
+            for srv_id, hub_ok, hub_err, hub_bump in hub_results:
+                if not hub_ok:
                     all_ok = False
+                    if hub_err:
+                        errors.append(f"hub {srv_id}: {hub_err}")
+                if hub_bump is not None:
+                    bump_min_ver = hub_bump if bump_min_ver is None else max(bump_min_ver, hub_bump)
         except Exception as exc:
-            logger.warning("Inline multi-hub WI sync error: %s", exc)
+            logger.warning("Multi-hub WI sync error: %s", exc)
             all_ok = False
+            errors.append(str(exc))
 
-        return synced_states, all_ok
+        err_summary = "; ".join(errors)[:500] if errors else None
+        return all_ok, err_summary, bump_min_ver
 
     @classmethod
-    async def _apply_inline_sync_results(
-        cls,
-        session: AsyncSession,
-        sub: WhiteInternetSubscription,
-        target_version: int,
-        synced_states: dict[str, dict[str, Any]],
-        all_ok: bool,
-        *,
-        active_hubs: list[Server] | None = None,
-    ) -> bool:
-        """Merge synced hub state onto the locked subscription and advance status if all hubs agree."""
-        from sqlalchemy.orm.attributes import flag_modified
+    async def sync_subscription_to_nodes(cls, sub_id: int) -> bool:
+        """Converge one White Internet subscription across all target WI ru_hub nodes."""
+        from database.connection import session_scope
 
-        node_sync_state = dict(getattr(sub, "node_sync_state", None) or {})
-        state_changed = False
-        for hub_key, next_entry in synced_states.items():
-            prev_entry = node_sync_state.get(hub_key)
-            prev_ver = (prev_entry.get("version") or 0) if isinstance(prev_entry, dict) else 0
-            epoch_changed = (
-                not isinstance(prev_entry, dict)
-                or prev_entry.get("epoch") != next_entry.get("epoch")
+        async with session_scope() as read_sess:
+            sub = await white_internet_repo.get_subscription_by_id(read_sess, sub_id)
+            if sub is None:
+                return False
+            sync_inputs = await cls._collect_inline_sync_inputs(
+                read_sess, sub, include_inactive=True
             )
-            if epoch_changed or prev_ver <= target_version:
-                node_sync_state[hub_key] = next_entry
-                state_changed = True
-        if state_changed:
-            sub.node_sync_state = node_sync_state
-            flag_modified(sub, "node_sync_state")
+            if sync_inputs is None:
+                return False
+            target_version, desired_active, all_uuids, displaced_dev_uuids = sync_inputs
+            hubs = (
+                await cls.get_hub_nodes(read_sess)
+                if desired_active
+                else await servers_repo.get_wi_revocation_ru_hubs(read_sess)
+            )
+            target_hubs = [
+                (
+                    h.id,
+                    h.api_url,
+                    h.api_key,
+                    h.xray_instance_epoch,
+                    (h.extra_data or {}).get("xhttp_locations", []),
+                )
+                for h in hubs
+                if h.api_url and h.api_key
+            ]
 
-        version_current = (sub.desired_version or 1) == target_version
-        all_ready = bool(all_ok)
-        if all_ready and active_hubs is not None:
-            for hub in active_hubs:
-                if not (hub.api_url and hub.api_key):
-                    continue
-                entry = node_sync_state.get(str(hub.id))
+        if not target_hubs:
+            return False
+
+        all_ok, err_summary, bump_ver = await cls._sync_hubs_http(
+            target_hubs,
+            all_uuids,
+            displaced_dev_uuids,
+            target_version,
+            is_active=desired_active,
+            idempotency_key=f"reconcile:{sub_id}:{target_version}:{int(desired_active)}",
+        )
+
+        async with session_scope() as write_sess:
+            locked_sub = await white_internet_repo.get_subscription_with_lock(write_sess, sub_id)
+            if locked_sub is None:
+                return False
+            if bump_ver is not None and bump_ver >= (locked_sub.desired_version or 1):
+                locked_sub.desired_version = bump_ver + 1
+                locked_sub.last_sync_error = err_summary or "already_newer_mismatch"
+                locked_sub.last_synced_at = now_utc()
+                await write_sess.flush()
+                return False
+            if all_ok and (locked_sub.desired_version or 1) == target_version:
+                locked_sub.last_synced_version = target_version
+                locked_sub.last_sync_error = None
+                locked_sub.last_synced_at = now_utc()
+                await write_sess.flush()
+                return True
+            locked_sub.last_sync_error = err_summary or "sync_incomplete"
+            locked_sub.last_synced_at = now_utc()
+            await write_sess.flush()
+            return False
+
+    @classmethod
+    async def sync_all_active_to_server(cls, server_id: int) -> int:
+        """Provision all active White Internet subscriptions onto a newly booted/updated ru_hub."""
+        from database.connection import session_scope
+        from database.repositories import user_devices_repo
+        from database.repositories.servers_repo import is_wi_sync_target_server
+
+        srv_id = int(server_id)
+        if srv_id in cls._ACTIVE_SERVER_SYNCS:
+            logger.info("WI server %s is already being synchronized; skipping duplicate", srv_id)
+            return 0
+        cls._ACTIVE_SERVER_SYNCS.add(srv_id)
+
+        synced_count = 0
+        total_eligible = 0
+        has_failures = False
+        try:
+            async with session_scope() as session:
+                server = await session.get(Server, srv_id)
                 if (
-                    not isinstance(entry, dict)
-                    or entry.get("active") is not True
-                    or (entry.get("version") or 0) < target_version
-                    or (bool(hub.xray_instance_epoch) and entry.get("epoch") != hub.xray_instance_epoch)
+                    not server
+                    or not server.is_active
+                    or server.lifecycle_status != ServerLifecycleStatus.ACTIVE
+                    or not is_wi_sync_target_server(server)
+                    or not server.api_url
+                    or not server.api_key
                 ):
-                    all_ready = False
-                    break
+                    return 0
+                api_url = server.api_url
+                api_key = server.api_key
 
-        if (
-            all_ready
-            and version_current
-            and sub.status in (WhiteInternetStatus.PENDING, WhiteInternetStatus.ACTIVE)
-        ):
-            sub.actual_version = target_version
-            sub.status = WhiteInternetStatus.ACTIVE
-            sub.provisioning_status = WhiteInternetProvisioningStatus.ACTIVE
-            sub.last_synced_at = now_utc()
+            try:
+                async with XrayNodeClient(timeout=4.0, max_retries=1) as client:
+                    is_healthy, node_epoch, _health_data = await client.check_health(api_url, api_key)
+                    if not is_healthy:
+                        logger.warning("WI server %s is unhealthy during bootstrap pre-flight; deferring", srv_id)
+                        return 0
+            except Exception as exc:
+                logger.warning("WI server %s unreachable during bootstrap pre-flight (%s); deferring", srv_id, exc)
+                return 0
 
-        await session.flush()
-        return all_ready
+            async with session_scope() as session:
+                rows = (
+                    await session.execute(
+                        select(WhiteInternetSubscription, User)
+                        .join(User, User.id == WhiteInternetSubscription.user_id)
+                        .where(
+                            WhiteInternetSubscription.status == WhiteInternetStatus.ACTIVE,
+                            User.is_deleted.is_(False),
+                            User.financial_hold.is_(False),
+                        )
+                    )
+                ).all()
+                now = now_utc()
+                eligible_subs: list[WhiteInternetSubscription] = [
+                    sub
+                    for sub, user in rows
+                    if is_wi_subscription_effectively_active(sub, user, now=now)
+                ]
+                wi_limit_by_user = {
+                    int(sub.user_id): _effective_device_limit(sub)
+                    for sub in eligible_subs
+                    if getattr(sub, "user_id", None) is not None
+                }
+                assigned_by_user, _ = await user_devices_repo.partition_bi_device_uuids_by_users(
+                    session, wi_limit_by_user
+                )
+
+            sub_tasks: list[tuple[str, int, int]] = []
+            sub_expected_uuids: dict[int, set[str]] = {}
+            for sub in eligible_subs:
+                total_eligible += 1
+                sub_ver = int(sub.desired_version or 1)
+                dev_uuids = assigned_by_user.get(int(sub.user_id), []) if sub.user_id else []
+                all_uuids = list(dict.fromkeys([sub.uuid, *dev_uuids]))
+                expected_set: set[str] = set()
+                for target_uuid in all_uuids:
+                    if target_uuid:
+                        sub_tasks.append((target_uuid, sub_ver, sub.id))
+                        expected_set.add(target_uuid.lower())
+                sub_expected_uuids[sub.id] = expected_set
+
+            succeeded_by_sub: dict[int, set[str]] = {}
+            fenced_sub_ids: set[int] = set()
+            if sub_tasks:
+                from services.xray_node_client import get_xray_node_client
+
+                batch_payload = [
+                    {
+                        "uuid": target_uuid,
+                        "is_active": True,
+                        "version": s_ver,
+                        "service": "white_internet",
+                    }
+                    for target_uuid, s_ver, _s_id in sub_tasks
+                ]
+                async with get_xray_node_client(timeout=60.0) as node_client:
+                    batch_supported, batch_succeeded, batch_failed = await node_client.batch_sync_clients(
+                        api_url, api_key, batch_payload
+                    )
+
+                node_wide_failure = (
+                    batch_supported
+                    and not batch_succeeded
+                    and is_node_wide_batch_failure(batch_failed)
+                )
+                if batch_supported and not node_wide_failure:
+                    for target_uuid, _s_ver, s_id in sub_tasks:
+                        norm_uuid = target_uuid.lower()
+                        if norm_uuid in batch_succeeded and norm_uuid not in batch_failed:
+                            succeeded_by_sub.setdefault(s_id, set()).add(norm_uuid)
+                        else:
+                            err_msg = str(batch_failed.get(norm_uuid, ""))
+                            if err_msg.startswith("already_newer"):
+                                fenced_sub_ids.add(s_id)
+                            else:
+                                has_failures = True
+                elif node_wide_failure:
+                    has_failures = True
+                else:
+                    async with get_xray_node_client(timeout=30.0) as node_client:
+                        sem = asyncio.Semaphore(20)
+
+                        async def _sync_one(target_uuid: str, s_ver: int, s_id: int) -> tuple[int, str, bool, bool]:
+                            async with sem:
+                                try:
+                                    resp = await node_client.sync_client(
+                                        api_url,
+                                        api_key,
+                                        client_uuid=target_uuid,
+                                        is_active=True,
+                                        version=s_ver,
+                                        expected_node_epoch=node_epoch,
+                                        service="white_internet",
+                                    )
+                                    res = resp.result if hasattr(resp, "result") else resp[0]
+                                    if res == SyncResult.APPLIED:
+                                        return s_id, target_uuid.lower(), True, False
+                                    if res == SyncResult.ALREADY_NEWER:
+                                        return s_id, target_uuid.lower(), False, True
+                                    return s_id, target_uuid.lower(), False, False
+                                except Exception:
+                                    return s_id, target_uuid.lower(), False, False
+
+                        results = await asyncio.gather(*(_sync_one(*t) for t in sub_tasks))
+                        for s_id, norm_u, ok, is_an in results:
+                            if ok:
+                                succeeded_by_sub.setdefault(s_id, set()).add(norm_u)
+                            elif is_an:
+                                fenced_sub_ids.add(s_id)
+                            else:
+                                has_failures = True
+
+                if fenced_sub_ids:
+                    heal_sem = asyncio.Semaphore(5)
+
+                    async def _heal_sub(f_sub_id: int) -> tuple[int, bool]:
+                        async with heal_sem:
+                            return f_sub_id, await cls.sync_subscription_to_nodes(f_sub_id)
+
+                    heal_results = await asyncio.gather(*(_heal_sub(sid) for sid in sorted(fenced_sub_ids)))
+                    for f_sub_id, healed_ok in heal_results:
+                        if healed_ok:
+                            succeeded_by_sub[f_sub_id] = set(sub_expected_uuids.get(f_sub_id, set()))
+                        else:
+                            has_failures = True
+
+            for sub_id, exp_uuids in sub_expected_uuids.items():
+                if succeeded_by_sub.get(sub_id, set()) == exp_uuids:
+                    synced_count += 1
+
+            if not has_failures and synced_count == total_eligible:
+                async with session_scope() as session:
+                    server = await session.get(Server, srv_id, with_for_update=True)
+                    if server and (node_epoch or server.xray_instance_epoch):
+                        target_ep = server.xray_instance_epoch or node_epoch
+                        extra = dict(server.extra_data or {})
+                        extra["wi_synced_epoch"] = target_ep
+                        server.extra_data = extra
+                        flag_modified(server, "extra_data")
+                        await session.flush()
+            else:
+                logger.warning(
+                    "WI bootstrap partial for server %s: synced %d/%d (failures=%s)",
+                    srv_id,
+                    synced_count,
+                    total_eligible,
+                    has_failures,
+                )
+        except Exception as exc:
+            logger.error("Error in WI sync_all_active_to_server for server %s: %s", srv_id, exc)
+        finally:
+            cls._ACTIVE_SERVER_SYNCS.discard(srv_id)
+
+        return synced_count
+
+    @classmethod
+    def sync_all_active_to_server_background(cls, server_id: int) -> asyncio.Task:
+        """Spawn background WI server provisioning with GC task protection."""
+        task = asyncio.create_task(cls.sync_all_active_to_server(server_id))
+        _BACKGROUND_TASKS.add(task)
+        task.add_done_callback(_BACKGROUND_TASKS.discard)
+        return task
 
     @classmethod
     async def deactivate_user_subscriptions(
@@ -984,7 +1300,6 @@ class WhiteInternetService:
             sub.status = WhiteInternetStatus.DISABLED
             sub.status_reason = reason
             sub.desired_version += 1
-            sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_DELETE
             deactivated.append(sub)
 
         await session.flush()
@@ -1080,7 +1395,6 @@ class WhiteInternetService:
                 WhiteInternetSubscription.user_id == user_id,
                 WhiteInternetSubscription.id != wi_sub.id,
                 WhiteInternetSubscription.status.in_([
-                    WhiteInternetStatus.PENDING,
                     WhiteInternetStatus.ACTIVE,
                     WhiteInternetStatus.EXHAUSTED,
                 ]),
@@ -1108,7 +1422,6 @@ class WhiteInternetService:
         if total_quota > 0 and used_quota < total_quota:
             locked_wi.status = WhiteInternetStatus.ACTIVE
             locked_wi.status_reason = None
-            locked_wi.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
             locked_wi.desired_version = (locked_wi.desired_version or 1) + 1
             await white_internet_repo.clear_active_pending_revocations(session, locked_wi)
             await session.flush()
@@ -1117,7 +1430,6 @@ class WhiteInternetService:
         if total_quota > 0 and used_quota >= total_quota:
             locked_wi.status = WhiteInternetStatus.EXHAUSTED
             locked_wi.status_reason = "quota_exhausted"
-            locked_wi.provisioning_status = WhiteInternetProvisioningStatus.SYNCED_INACTIVE
             await session.flush()
             return locked_wi, False
 
@@ -1175,7 +1487,6 @@ class WhiteInternetService:
         ):
             wi_sub.status = WhiteInternetStatus.EXHAUSTED
             wi_sub.status_reason = "quota_exhausted"
-            wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_DELETE
             transitioned_to_exhausted = True
         elif (
             wi_sub.status == WhiteInternetStatus.EXHAUSTED
@@ -1184,10 +1495,8 @@ class WhiteInternetService:
         ):
             wi_sub.status = WhiteInternetStatus.ACTIVE
             wi_sub.status_reason = None
-            wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
             await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
         elif wi_sub.status == WhiteInternetStatus.ACTIVE:
-            wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
             if new_device_limit > before_limit:
                 await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
 
