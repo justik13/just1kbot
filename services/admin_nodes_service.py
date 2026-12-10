@@ -24,6 +24,7 @@ from database.repositories.servers_repo import (
     delete_server,
     derive_v2_capabilities,
     extract_extra_int_id_set,
+    extract_reported_v2_role,
     get_all_servers,
     get_server_by_api_url,
     get_server_by_id,
@@ -400,6 +401,7 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
     failed_node_ids = sorted(sid for sid, ok, _, _ in results if not ok)
 
     changed_eu_ids: list[int] = []
+    role_changed_ids: list[int] = []
     async with session_scope() as session:
         for server_id, probe_ok, health_data, status_data in sorted(results, key=lambda r: r[0]):
             payload = health_data if isinstance(health_data, dict) else status_data
@@ -432,6 +434,18 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                 ):
                     changed_eu_ids.append(server_id)
             if payload.get("role") or payload.get("capabilities"):
+                reported_role = extract_reported_v2_role(payload)
+                current_role = str(srv.role or "").strip().lower()
+                if reported_role and reported_role != current_role:
+                    update_kwargs["role"] = reported_role
+                    role_changed_ids.append(server_id)
+                    logger.warning(
+                        "Live refresh synced DB role for server %d (%s): %s -> %s",
+                        server_id,
+                        srv.name,
+                        current_role or "none",
+                        reported_role,
+                    )
                 derived_caps = derive_v2_capabilities(None, payload)
                 if derived_caps and sorted(derived_caps) != sorted(srv.capabilities or []):
                     update_kwargs["capabilities"] = derived_caps
@@ -450,7 +464,7 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
 
         nodes = await list_nodes(session)
 
-    if changed_eu_ids:
+    if changed_eu_ids or role_changed_ids:
         from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
 
         try:

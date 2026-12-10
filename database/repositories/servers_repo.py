@@ -21,6 +21,14 @@ from database.models import Server
 V2_NODE_ROLES = ("ru_hub", "eu_hub", "exit_node")
 
 
+def extract_reported_v2_role(payload: dict | None) -> str | None:
+    """Return a normalized v2 node role from a node telemetry payload, or None."""
+    if not isinstance(payload, dict):
+        return None
+    role = str(payload.get("role") or "").strip().lower()
+    return role if role in V2_NODE_ROLES else None
+
+
 def get_server_role(server) -> str | None:
     """Extract normalized v2 node role from Server.role / extra_data / capabilities."""
     if not server:
@@ -401,6 +409,7 @@ class ServerUpdateFields(TypedDict, total=False):
 
 PROTECTED_SERVER_FIELDS = {"id", "created_at"}
 HEALTH_UPDATE_FIELDS = {
+    "role",
     "is_active",
     "disabled_reason",
     "disabled_at",
