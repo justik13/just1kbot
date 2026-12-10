@@ -13,7 +13,6 @@ from config.enums import (
     AccountLedgerEntryType,
     ServerHealthState,
     ServerLifecycleStatus,
-    WhiteInternetProvisioningStatus,
     WhiteInternetStatus,
 )
 from database.models import (
@@ -32,8 +31,8 @@ def test_alembic_single_head_and_migration_parent():
     heads = script.get_heads()
     assert len(heads) == 1, f"Expected exactly 1 Alembic head, found {heads}"
     head_rev = script.get_revision(heads[0])
-    assert head_rev.revision == "0053_user_device_traffic"
-    assert head_rev.down_revision == "0052_ny2026_event_claims"
+    assert head_rev.revision == "0054_simplify_wi_sync"
+    assert head_rev.down_revision == "0053_user_device_traffic"
 
 
 def test_models_orm_columns_and_defaults():
@@ -54,9 +53,13 @@ def test_models_orm_columns_and_defaults():
     wi_cols = {c.name for c in WhiteInternetSubscription.__table__.columns}
     assert "user_id" in wi_cols
     assert "uuid" in wi_cols
-    assert "node_sync_state" in wi_cols
+    assert "last_synced_version" in wi_cols
+    assert "last_synced_at" in wi_cols
     assert "node_traffic_snapshots" in wi_cols
     assert "pending_revoked_uuids" in wi_cols
+    assert "node_sync_state" not in wi_cols
+    assert "provisioning_status" not in wi_cols
+    assert "actual_version" not in wi_cols
     assert "hub_server_id" not in wi_cols, "hub_server_id must not exist in multi-hub WI model"
 
     # Verify UserDevice schema
@@ -87,7 +90,6 @@ def test_enums_consistency():
     assert WhiteInternetStatus.ACTIVE.value == "ACTIVE"
     assert WhiteInternetStatus.EXHAUSTED.value == "EXHAUSTED"
     assert WhiteInternetStatus.DISABLED.value == "DISABLED"
-    assert WhiteInternetProvisioningStatus.ACTIVE.value == "ACTIVE"
     assert ServerHealthState.ONLINE.value == "ONLINE"
     assert ServerHealthState.MANUAL_DISABLED.value == "MANUAL_DISABLED"
     assert ServerLifecycleStatus.ACTIVE.value == "ACTIVE"

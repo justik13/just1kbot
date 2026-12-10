@@ -24,7 +24,6 @@ from bot.miniapp.schemas import AdminUserAdjustPayload
 from config import constants
 from config.enums import (
     AdminAuditAction,
-    WhiteInternetProvisioningStatus,
     WhiteInternetStatus,
 )
 from database.connection import session_scope
@@ -706,7 +705,6 @@ async def _adjust_grant_wi(
         if new_end <= now:
             wi_sub.expires_at = now
             wi_sub.status = WhiteInternetStatus.EXPIRED
-            wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_DELETE
             wi_sub.auto_renew_enabled = False
             wi_sub.pending_device_limit = None
             wi_sub.pending_from = None

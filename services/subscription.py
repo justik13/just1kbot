@@ -82,7 +82,6 @@ class SubscriptionService:
             and getattr(wi_sub, "status", None)
             in (
                 WhiteInternetStatus.ACTIVE,
-                WhiteInternetStatus.PENDING,
                 WhiteInternetStatus.EXHAUSTED,
             )
             and getattr(wi_sub, "expires_at", None)

@@ -1784,12 +1784,19 @@ async def _persist_server_health_and_epoch(
                             eu_bridge_cfg_changed = True
                     update_kwargs.pop("extra_data", None)
 
-                # Trigger VLESS re-provisioning only if epoch changed or is unsynced on a VLESS sync target server (ru_hub)
+                # Trigger VLESS / White Internet re-provisioning if epoch changed or is unsynced on an ru_hub
                 if is_vless_sync_target_server(updated_srv):
                     cur_synced = (dict(updated_srv.extra_data or {})).get("vless_synced_epoch")
                     if prev_epoch != updated_srv.xray_instance_epoch or cur_synced != updated_srv.xray_instance_epoch:
                         from services.vless_subscription_service import VlessSubscriptionService
                         VlessSubscriptionService.sync_all_active_to_server_background(updated_srv.id)
+
+                from database.repositories.servers_repo import is_wi_sync_target_server
+                if is_wi_sync_target_server(updated_srv):
+                    cur_wi_synced = (dict(updated_srv.extra_data or {})).get("wi_synced_epoch")
+                    if prev_epoch != updated_srv.xray_instance_epoch or cur_wi_synced != updated_srv.xray_instance_epoch:
+                        from services.white_internet_service import WhiteInternetService
+                        WhiteInternetService.sync_all_active_to_server_background(updated_srv.id)
 
         if not hosting_auto_disabled:
             db_server, applied = await update_server_health_snapshot(

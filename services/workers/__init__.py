@@ -22,7 +22,6 @@ from .heartbeat import heartbeat_loop
 from .node_monitor import node_monitor_loop
 from .notifications import subscription_notifications_loop
 from .traffic import traffic_sync_loop
-from .white_internet_reconciliation import white_internet_reconciliation_loop
 
 
 logger = logging.getLogger(__name__)
@@ -73,7 +72,6 @@ def _notifications(bot): return subscription_notifications_loop(bot, shutdown_ev
 def _credit_notifications(bot): return credit_notifications_loop(bot, shutdown_event)
 def _heartbeat(bot): return heartbeat_loop(shutdown_event, heartbeat_allowed)
 def _node_monitor(bot): return node_monitor_loop(bot, shutdown_event)
-def _white_internet_reconciliation(bot): return white_internet_reconciliation_loop(bot, shutdown_event)
 
 
 WORKERS: tuple[WorkerDefinition, ...] = (
@@ -83,7 +81,6 @@ WORKERS: tuple[WorkerDefinition, ...] = (
     WorkerDefinition("credit_notifications", _credit_notifications, False),
     WorkerDefinition("heartbeat", _heartbeat, False),
     WorkerDefinition("node_monitor", _node_monitor, False),
-    WorkerDefinition("white_internet_reconciliation", _white_internet_reconciliation, False),
 )
 
 

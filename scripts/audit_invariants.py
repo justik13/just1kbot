@@ -38,7 +38,6 @@ from config.enums import (
     AccountLedgerEntryType,
     ServerHealthState,
     ServerLifecycleStatus,
-    WhiteInternetProvisioningStatus,
     WhiteInternetStatus,
 )
 from database.connection import session_scope
@@ -81,12 +80,10 @@ async def assert_inv_2_server_lifecycle(session: AsyncSession) -> InvariantResul
 async def assert_inv_3_white_internet_subscriptions(session: AsyncSession) -> InvariantResult:
     """Inv 3: Subscriptions have valid statuses, non-null UUID and token."""
     valid_statuses = [s.value for s in WhiteInternetStatus]
-    valid_prov_statuses = [p.value for p in WhiteInternetProvisioningStatus]
     violations = await session.scalars(
         select(WhiteInternetSubscription).where(
             or_(
                 ~WhiteInternetSubscription.status.in_(valid_statuses),
-                ~WhiteInternetSubscription.provisioning_status.in_(valid_prov_statuses),
                 WhiteInternetSubscription.uuid.is_(None),
                 WhiteInternetSubscription.token.is_(None),
             )
@@ -130,7 +127,6 @@ async def assert_inv_4_subscription_traffic_pools(session: AsyncSession) -> Inva
                     WhiteInternetSubscription.status.in_([
                         WhiteInternetStatus.ACTIVE.value,
                         WhiteInternetStatus.EXHAUSTED.value,
-                        WhiteInternetStatus.PENDING.value,
                     ]),
                     available_bytes > max_quota_allowed,
                 ),
@@ -175,10 +171,10 @@ async def assert_inv_5_subscription_counter_monotonicity(session: AsyncSession) 
 
 
 async def assert_inv_6_subscription_live_uniqueness(session: AsyncSession) -> InvariantResult:
-    """Inv 6: Live users have at most one active/pending subscription."""
+    """Inv 6: Live users have at most one active/exhausted subscription."""
     res = await session.execute(
         select(WhiteInternetSubscription.user_id, func.count(WhiteInternetSubscription.id))
-        .where(WhiteInternetSubscription.status.in_(["PENDING", "ACTIVE", "EXHAUSTED"]))
+        .where(WhiteInternetSubscription.status.in_(["ACTIVE", "EXHAUSTED"]))
         .group_by(WhiteInternetSubscription.user_id)
         .having(func.count(WhiteInternetSubscription.id) > 1)
     )

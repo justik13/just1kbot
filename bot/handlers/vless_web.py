@@ -16,10 +16,7 @@ from aiohttp import web
 
 from bot import texts
 from config import constants
-from config.enums import (
-    WhiteInternetProvisioningStatus,
-    WhiteInternetStatus,
-)
+from config.enums import WhiteInternetStatus
 from database.connection import session_scope
 from database.models import Server
 from database.repositories import (
@@ -128,15 +125,6 @@ def get_vless_landing_active_html() -> str:
     return rendered
 
 
-_PENDING_REFRESH_SCRIPT = """let refreshTimer = setTimeout(function() { location.reload(); }, 5000);
-        function pauseAutoRefresh() {
-            if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
-        }
-        function resumeAutoRefresh() {
-            if (!refreshTimer) { refreshTimer = setTimeout(function() { location.reload(); }, 5000); }
-        }"""
-
-
 def _render_status_template(
     *,
     page_title: str,
@@ -169,37 +157,6 @@ def _render_status_template(
 @functools.lru_cache(maxsize=1)
 def get_vless_landing_inactive_html() -> str:
     return _render_status_template(page_title="Подключение к сервису")
-
-
-@functools.lru_cache(maxsize=1)
-def get_white_internet_pending_html() -> str:
-    return _render_status_template(
-        page_title="Настройка подключения",
-        head_extra='<noscript><meta http-equiv="refresh" content="5"></noscript>',
-        status_badge="Настройка доступа",
-        status_title="Настройка шлюза",
-        status_description=(
-            "Идёт подготовка защищённого шлюза. Обычно это занимает несколько секунд. Страница проверяет статус каждые 5 секунд."
-        ),
-        extra_hint='<p class="hint-note">Если Telegram не открывается, напишите нам через форму поддержки ниже</p>',
-        extra_script=_PENDING_REFRESH_SCRIPT,
-    )
-
-
-def _render_white_internet_pending_landing_html(bot_username: str = "") -> str:
-    """Render landing page for PENDING state with auto-refresh."""
-    clean_bot = (
-        html.escape(bot_username.strip().lstrip("@"))
-        if bot_username
-        else constants.DEFAULT_FALLBACK_BOT_USERNAME
-    )
-    bot_link = f"https://t.me/{clean_bot}"
-    repls = {"{clean_bot}": clean_bot, "{bot_link}": bot_link}
-    return re.sub(
-        r"\{(?:clean_bot|bot_link)\}",
-        lambda m: repls[m.group(0)],
-        get_white_internet_pending_html(),
-    )
 
 
 def _sanitize_telegram_proxy_url(raw_url: str | None) -> str:
@@ -749,13 +706,11 @@ async def serve_unified_subscription_feed(
 
         wi_total_quota = 0
         wi_available_bytes = 0
-        wi_is_pending = False
         wi_is_expired = False
         wi_is_exhausted = False
         wi_is_disabled = False
         if wi_sub is not None:
             wi_total_quota, wi_available_bytes = _compute_wi_traffic_stats(wi_sub)
-            wi_is_pending = wi_sub.status == WhiteInternetStatus.PENDING and not is_financial_hold
             wi_is_disabled = wi_sub.status == WhiteInternetStatus.DISABLED
             wi_is_expired = bool(
                 wi_sub.status == WhiteInternetStatus.EXPIRED
@@ -810,35 +765,8 @@ async def serve_unified_subscription_feed(
             fallback=_resolve_channel_url({}, default_bot_url),
         )
 
-        # 1. Neither option is active -> return pending or expired/inactive stub
+        # 1. Neither option is active -> return expired/inactive stub
         if not std_active and not wi_active:
-            if wi_is_pending:
-                if not raw_hwid and _is_browser_request(request):
-                    html_body = _render_white_internet_pending_landing_html(bot_username=bot_username)
-                    landing_headers = {
-                        **common_headers,
-                        "Content-Type": "text/html; charset=utf-8",
-                        "Content-Security-Policy": "default-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:;",
-                    }
-                    return web.Response(status=200, text=html_body, headers=landing_headers)
-                s_title, s_desc, s_ann = _resolve_stub_entry(
-                    stubs_map, "pending_gateway", bot_username=bot_username
-                )
-                return _build_unified_notice_response(
-                    title_text=s_title,
-                    notice_text=s_ann,
-                    desc_text=s_desc,
-                    common_headers=common_headers,
-                    bot_username=bot_username,
-                    support_url=support_url,
-                    channel_url=channel_url,
-                    announce_url=channel_url,
-                    upload_bytes=upload_bytes,
-                    download_bytes=download_bytes,
-                    expire_ts=expire_ts,
-                    ui_settings=ui_settings,
-                )
-
             if not raw_hwid and _is_browser_request(request):
                 raw_mtproto = await get_system_setting(session, "mtproto_proxy_url", "")
                 std_expired = bool(
@@ -922,7 +850,6 @@ async def serve_unified_subscription_feed(
             and wi_sub.status
             in (
                 WhiteInternetStatus.ACTIVE,
-                WhiteInternetStatus.PENDING,
                 WhiteInternetStatus.EXHAUSTED,
             )
             and wi_sub.expires_at
@@ -1120,39 +1047,11 @@ async def serve_unified_subscription_feed(
                 from database.repositories import servers_repo
 
                 wi_hubs = await servers_repo.get_wi_capable_ru_hubs(session)
-                ready_hubs = []
-                for hub in wi_hubs:
-                    if constants.WHITE_INTERNET_CAPABILITY not in (hub.capabilities or []):
-                        continue
-                    sync_entry = (
-                        wi_sub.node_sync_state.get(str(hub.id))
-                        if isinstance(getattr(wi_sub, "node_sync_state", None), dict)
-                        else None
-                    )
-                    if isinstance(sync_entry, dict):
-                        epoch_ok = (
-                            not hub.xray_instance_epoch
-                            or sync_entry.get("epoch") == hub.xray_instance_epoch
-                        )
-                        if (
-                            (
-                                sync_entry.get("version") == wi_sub.desired_version
-                                or (
-                                    wi_sub.status == WhiteInternetStatus.ACTIVE
-                                    and (sync_entry.get("version") or 0) > 0
-                                )
-                            )
-                            and sync_entry.get("active", True) is True
-                            and epoch_ok
-                        ):
-                            ready_hubs.append(hub)
-                            continue
-                    if (
-                        not getattr(wi_sub, "node_sync_state", None)
-                        and getattr(wi_sub, "provisioning_status", None) == WhiteInternetProvisioningStatus.ACTIVE
-                        and (getattr(wi_sub, "actual_version", 0) or 0) > 0
-                    ):
-                        ready_hubs.append(hub)
+                ready_hubs = [
+                    hub
+                    for hub in wi_hubs
+                    if constants.WHITE_INTERNET_CAPABILITY in (hub.capabilities or [])
+                ]
                 if ready_hubs:
                     ready_hubs.sort(key=servers_repo.server_priority_sort_key)
                     seen_bi_fragments: set[str] = set()
@@ -1169,55 +1068,34 @@ async def serve_unified_subscription_feed(
                             if frag not in seen_bi_fragments:
                                 seen_bi_fragments.add(frag)
                                 route_entries.append((route_key, lk))
-                elif wi_hubs:
-                    s_title, s_desc, _ = _resolve_stub_entry(stubs_map, "inline_wi_pending")
-                    stub_links.append(_make_inline_stub(s_title, s_desc))
-                sync_state = wi_sub.node_sync_state if isinstance(wi_sub.node_sync_state, dict) else {}
-                unsynced_hubs = []
-                for h in wi_hubs:
-                    if not (h.api_url and h.api_key):
-                        continue
-                    sync_entry = sync_state.get(str(h.id))
-                    is_unready = (
-                        not isinstance(sync_entry, dict)
-                        or sync_entry.get("active") is not True
-                        or (
-                            bool(h.xray_instance_epoch)
-                            and sync_entry.get("epoch") != h.xray_instance_epoch
-                        )
-                        or (sync_entry.get("version") or 0) <= 0
-                    )
-                    if is_unready:
-                        unsynced_hubs.append(h)
-                if device_client_uuid and is_bi_assigned and (is_new_device or unsynced_hubs):
+
+                last_wi_synced_ver = getattr(wi_sub, "last_synced_version", None)
+                cur_wi_ver = getattr(wi_sub, "desired_version", 1) or 1
+                wi_needs_sync = (
+                    is_new_device
+                    or wi_sub.last_synced_at is None
+                    or (now - wi_sub.last_synced_at).total_seconds() > 1800
+                    or bool(getattr(wi_sub, "pending_revoked_uuids", None))
+                    or (last_wi_synced_ver is not None and last_wi_synced_ver < cur_wi_ver)
+                )
+                if device_client_uuid and is_bi_assigned and wi_hubs and wi_needs_sync:
                     if is_new_device:
-                        wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
-                        wi_sub.provisioning_status = WhiteInternetProvisioningStatus.PENDING_UPDATE
+                        wi_sub.desired_version = cur_wi_ver + 1
                         await session.flush()
-                        await WhiteInternetService.queue_inline_sync(
-                            session,
-                            wi_sub,
-                            reason="feed_new_device",
-                            hub_nodes=wi_hubs,
-                            force=True,
-                        )
-                    elif unsynced_hubs:
-                        await WhiteInternetService.queue_inline_sync(
-                            session,
-                            wi_sub,
-                            reason=f"feed_unsync:{len(unsynced_hubs)}",
-                            hub_nodes=unsynced_hubs,
-                            force=True,
-                        )
+                    await WhiteInternetService.queue_inline_sync(
+                        session,
+                        wi_sub,
+                        reason="feed_new_device" if is_new_device else "feed_resync",
+                        hub_nodes=wi_hubs,
+                        force=True,
+                    )
             elif not (is_bi_explicitly_disabled and std_active and is_std_assigned):
                 s_title, s_desc, _ = _resolve_stub_entry(
                     stubs_map, "inline_wi_limit", limit=wi_limit
                 )
                 stub_links.append(_make_inline_stub(s_title, s_desc))
         elif wi_sub is not None and std_active:
-            if wi_is_pending:
-                wi_stub_key = "inline_wi_pending"
-            elif wi_is_exhausted and not wi_is_expired:
+            if wi_is_exhausted and not wi_is_expired:
                 wi_stub_key = "inline_wi_exhausted"
             elif wi_is_disabled:
                 wi_stub_key = "inline_wi_disabled"
@@ -1249,26 +1127,7 @@ async def serve_unified_subscription_feed(
             )
             custom_order = VlessSubscriptionService.parse_subscription_server_order(raw_combo_order)
 
-        wi_already_provisioned = bool(
-            wi_sub is not None
-            and (
-                (getattr(wi_sub, "actual_version", 0) or 0) > 0
-                or getattr(wi_sub, "provisioning_status", None) == WhiteInternetProvisioningStatus.ACTIVE
-                or bool(getattr(wi_sub, "node_sync_state", None))
-            )
-        )
-        wi_waiting_initial_setup = bool(
-            has_bi_feed
-            and not has_std_feed
-            and wi_hubs
-            and not ready_hubs
-            and not wi_already_provisioned
-        )
-        no_servers_mode = bool(
-            (has_std_feed or has_bi_feed)
-            and not route_entries
-            and not wi_waiting_initial_setup
-        )
+        no_servers_mode = bool((has_std_feed or has_bi_feed) and not route_entries)
         auto_cards_cfg: dict[str, dict[str, str]] = ui_settings.get("auto_cards") or {}  # type: ignore[assignment]
         auto_entries: list[tuple[str | None, dict[str, Any]]] = []
         if not no_servers_mode:

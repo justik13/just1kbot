@@ -1,8 +1,4 @@
 import { api } from "../api.js?v=2.8.0";
-import {
-    formatWiNodeSyncStatus,
-    formatWiProvisioningStatus,
-} from "../admin_labels.js?v=2.8.0";
 import { bindUserDetailActions } from "./user_detail_actions.js?v=2.8.0";
 import { renderHistoryTabContent } from "./user_detail_history.js?v=2.8.0";
 import {
@@ -74,45 +70,11 @@ function _renderDevicesHtml(devices, { hasStd = false, hasBi = false } = {}) {
 
 function _renderWiDiagnosticsHtml(wi) {
     if (!wi) return "";
-    const provStatus = formatWiProvisioningStatus(wi.provisioning_status);
-    const syncStateEntries =
-        wi.node_sync_state && typeof wi.node_sync_state === "object"
-            ? Object.entries(wi.node_sync_state)
-            : [];
-    const syncNodesHtml = syncStateEntries.length
-        ? syncStateEntries
-              .map(([nodeId, st]) => {
-                  let stText = "";
-                  let chipCls = "chip-muted";
-                  if (typeof st === "object" && st !== null) {
-                      if (st.status) {
-                          const rawStatus = String(st.status).toLowerCase();
-                          stText = formatWiNodeSyncStatus(st.status);
-                          if (rawStatus === "active" || rawStatus === "synced" || rawStatus === "synced_active") {
-                              chipCls = "chip-ok";
-                          } else if (rawStatus === "error" || rawStatus === "failed") {
-                              chipCls = "chip-err";
-                          }
-                      } else if ("active" in st) {
-                          stText = st.active ? "активен" : "отключён";
-                          if (st.version != null) stText += ` · v${st.version}`;
-                          chipCls = st.active ? "chip-ok" : "chip-muted";
-                      } else {
-                          stText = JSON.stringify(st);
-                      }
-                  } else {
-                      stText = formatWiNodeSyncStatus(st);
-                  }
-                  return `<span class="chip ${chipCls}">Нода #${escapeHtml(nodeId)}: ${escapeHtml(stText)}</span>`;
-              })
-              .join("")
-        : `<span class="muted">Нет данных по нодам</span>`;
 
     return `
         <div class="detail-grid" style="margin-top:4px;">
-            <div class="detail-item"><span class="detail-label">Провижининг</span><span>${escapeHtml(provStatus)}</span></div>
             <div class="detail-item"><span class="detail-label">Автопродление</span><span>${wi.auto_renew_enabled ? "Включено" : "Выключено"}</span></div>
-            <div class="detail-item"><span class="detail-label">Версия конфига</span><span class="mono tabular">${wi.actual_version ?? 0} / ${wi.desired_version ?? 1}</span></div>
+            <div class="detail-item"><span class="detail-label">Версия конфига</span><span class="mono tabular">${wi.last_synced_version ?? 0} / ${wi.desired_version ?? 1}</span></div>
             <div class="detail-item"><span class="detail-label">Синхронизация</span><span>${wi.last_synced_at ? formatRelativeTime(wi.last_synced_at) : "—"}</span></div>
             ${
                 wi.status_reason
@@ -120,7 +82,6 @@ function _renderWiDiagnosticsHtml(wi) {
                     : ""
             }
         </div>
-        <div class="filter-pills" style="margin-top:4px;">${syncNodesHtml}</div>
         ${
             wi.last_sync_error
                 ? `<div class="text-err" style="margin-top:8px; padding:8px 12px; border-radius:8px; background:var(--accent-red-soft); border:1px solid rgba(248,113,113,0.32); font-size:12px; white-space:pre-wrap;">${escapeHtml(wi.last_sync_error)}</div>`
@@ -227,7 +188,6 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
     const canDisableStd = Boolean(details.standard_end && !stdExpired && (!stdInfo || stdInfo.is_active !== false));
 
     const wiStatusMap = {
-        pending: "Настраивается",
         active: "Активен",
         expired: "Истёк",
         exhausted: "Трафик исчерпан",

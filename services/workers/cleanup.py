@@ -40,6 +40,8 @@ _last_vless_reconcile: float | None = None
 _last_old_cleanup: float = 0.0
 _last_vless_inventory_sweep_by_server: dict[int, float] = {}
 _vless_inventory_fail_backoff: dict[int, float] = {}
+_last_wi_inventory_sweep_by_server: dict[int, float] = {}
+_wi_inventory_fail_backoff: dict[int, float] = {}
 _pending_order_backoff_cache: TTLCache[Any, float] = TTLCache(maxsize=2000, ttl=300.0)
 _pending_webhook_backoff_cache: TTLCache[Any, float] = TTLCache(maxsize=2000, ttl=300.0)
 
@@ -66,10 +68,14 @@ async def cleanup_expired_subscriptions_loop(
     while not event.is_set():
         try:
             now = time.monotonic()
+            await _cleanup_expired_and_held_wi_subscriptions()
+            await _sweep_wi_pending_revocations_and_convergence()
+
             if _last_vless_reconcile is None or (now - _last_vless_reconcile) >= VLESS_RECONCILE_INTERVAL:
                 await _cleanup_expired_vless_network_grace()
                 await _sweep_vless_pending_revocations()
                 await _reconcile_vless_inventory_drift()
+                await _reconcile_wi_inventory_drift()
                 await _apply_due_white_internet_downgrades()
                 await _apply_due_standard_downgrades()
                 _last_vless_reconcile = now
@@ -374,8 +380,9 @@ async def _disable_orphaned_std_uuids_on_server(
     inv_versions_by_uuid: dict[str, int],
     *,
     node_epoch: str | None = None,
+    service: str = "vless",
 ) -> int:
-    """Deprovision orphaned Standard (:std) UUIDs on a single ru_hub with safe minimal monotonic versions."""
+    """Deprovision orphaned UUIDs on a single ru_hub with safe minimal monotonic versions."""
     from services.xray_node_client import deprovision_stale_uuids_on_server
 
     return await deprovision_stale_uuids_on_server(
@@ -385,87 +392,83 @@ async def _disable_orphaned_std_uuids_on_server(
         api_key,
         stale_uuids,
         inv_versions_by_uuid,
-        service="vless",
+        service=service,
         node_epoch=node_epoch,
     )
 
 
-async def _reconcile_vless_inventory_drift() -> int:
-    """Periodically reconcile Standard (:std) Xray inventory on active ru_hubs and deprovision orphaned UUIDs.
-
-    Fail-closed on DB or node API errors; strictly scoped to service='vless' (never touches white_internet).
-    """
-    from services.vless_subscription_service import VlessSubscriptionService
+async def _reconcile_service_inventory_drift(
+    *,
+    service: str,
+    label: str,
+    targets: list[tuple[int, str, str, list]],
+    last_sweep_by_server: dict[int, float],
+    fail_backoff_by_server: dict[int, float],
+    collect_expected_fn,
+    inbound_ok_fn,
+    managed_inbounds_ok_fn,
+    repair_missing_fn=None,
+) -> int:
+    """Shared inventory drift reconciliation for a service ('vless' or 'white_internet')."""
     from services.xray_node_client import XrayNodeClient
-
-    try:
-        async with session_scope() as session:
-            servers = await VlessSubscriptionService.get_configured_vless_servers(session)
-            targets = VlessSubscriptionService._extract_node_targets(servers)
-    except Exception as exc:
-        logger.warning("Standard inventory drift check aborted (failed to load servers): %s", exc)
-        return 0
 
     if not targets:
         return 0
 
     active_server_ids = {t[0] for t in targets}
-    for sid in list(_last_vless_inventory_sweep_by_server):
+    for sid in list(last_sweep_by_server):
         if sid not in active_server_ids:
-            _last_vless_inventory_sweep_by_server.pop(sid, None)
-    for sid in list(_vless_inventory_fail_backoff):
+            last_sweep_by_server.pop(sid, None)
+    for sid in list(fail_backoff_by_server):
         if sid not in active_server_ids:
-            _vless_inventory_fail_backoff.pop(sid, None)
+            fail_backoff_by_server.pop(sid, None)
 
     now_mono = time.monotonic()
-    due_targets: list[tuple[int, str, str]] = []
-    for srv_id, api_url, api_key in targets:
-        backoff_until = _vless_inventory_fail_backoff.get(srv_id, 0.0)
+    due_targets: list[tuple[int, str, str, list]] = []
+    for srv_id, api_url, api_key, extra_meta in targets:
+        backoff_until = fail_backoff_by_server.get(srv_id, 0.0)
         if now_mono < backoff_until:
             continue
-        last_ok = _last_vless_inventory_sweep_by_server.get(srv_id)
+        last_ok = last_sweep_by_server.get(srv_id)
         if last_ok is None or (now_mono - last_ok) >= VLESS_INVENTORY_DRIFT_INTERVAL:
-            due_targets.append((srv_id, api_url, api_key))
+            due_targets.append((srv_id, api_url, api_key, extra_meta))
 
     if not due_targets:
         return 0
 
     try:
-        expected_active_uuids = await _collect_expected_active_std_uuids()
+        expected_active_uuids = await collect_expected_fn()
     except Exception as exc:
-        logger.warning("Standard inventory drift check aborted (DB error): %s", exc)
+        logger.warning("%s inventory drift check aborted (DB error): %s", label, exc)
         return 0
 
-    total_deprovisioned = 0
+    total_healed = 0
     async with XrayNodeClient(timeout=15.0, max_retries=1) as client:
-        for server_id, api_url, api_key in due_targets:
+        for server_id, api_url, api_key, extra_meta in due_targets:
             try:
                 inv_ok, inv_data, inv_err = await client.get_inventory(
-                    api_url, api_key, service="vless"
+                    api_url, api_key, service=service
                 )
             except Exception as exc:
-                logger.debug("Standard inventory drift check skipped for server %d: %s", server_id, exc)
-                _vless_inventory_fail_backoff[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
+                logger.debug("%s inventory drift check skipped for server %d: %s", label, server_id, exc)
+                fail_backoff_by_server[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
                 continue
 
             if not inv_ok or not isinstance(inv_data, dict) or not isinstance(inv_data.get("inventory"), dict):
                 if inv_err:
-                    logger.debug("Standard inventory drift check failed on server %d: %s", server_id, inv_err)
-                _vless_inventory_fail_backoff[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
+                    logger.debug("%s inventory drift check failed on server %d: %s", label, server_id, inv_err)
+                fail_backoff_by_server[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
                 continue
 
             managed_inbounds = inv_data.get("managed_inbounds")
-            if managed_inbounds is not None and (
-                not isinstance(managed_inbounds, list)
-                or not any(_is_vless_inbound_tag(str(t)) for t in managed_inbounds)
-                or any(_is_wi_inbound_tag(str(t)) for t in managed_inbounds)
-            ):
+            if managed_inbounds is not None and not managed_inbounds_ok_fn(managed_inbounds):
                 logger.warning(
-                    "Standard inventory drift check skipped on server %d: unexpected managed_inbounds=%s",
+                    "%s inventory drift check skipped on server %d: unexpected managed_inbounds=%s",
+                    label,
                     server_id,
                     managed_inbounds,
                 )
-                _vless_inventory_fail_backoff[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
+                fail_backoff_by_server[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
                 continue
 
             inventory = inv_data["inventory"]
@@ -473,6 +476,7 @@ async def _reconcile_vless_inventory_drift() -> int:
             node_epoch_str = str(node_epoch).strip() if isinstance(node_epoch, str) and node_epoch.strip() else None
 
             node_active_uuids: set[str] = set()
+            node_healthy_uuids: set[str] = set()
             inv_versions_by_uuid: dict[str, int] = {}
             for raw_cid, info in inventory.items():
                 if not isinstance(info, dict):
@@ -483,29 +487,40 @@ async def _reconcile_vless_inventory_drift() -> int:
                 raw_ver = info.get("version")
                 if isinstance(raw_ver, int) and not isinstance(raw_ver, bool):
                     inv_versions_by_uuid[cid] = raw_ver
-                if info.get("observed_state") not in ("active", "partial"):
+                obs = info.get("observed_state")
+                if obs not in ("active", "partial"):
                     continue
                 inb_map = info.get("inbounds")
-                if (
-                    isinstance(inb_map, dict)
-                    and inb_map
-                    and not any(
-                        bool(present) and _is_vless_inbound_tag(str(tag))
-                        for tag, present in inb_map.items()
-                    )
-                ):
+                if not inbound_ok_fn(inb_map, extra_meta, info):
                     continue
                 node_active_uuids.add(cid)
+                if obs == "active" and info.get("all_inbounds_matched", True) is not False:
+                    node_healthy_uuids.add(cid)
 
             sweep_ok = True
+            if repair_missing_fn is not None:
+                missing_uuids = expected_active_uuids - node_healthy_uuids
+                if missing_uuids:
+                    try:
+                        total_healed += await repair_missing_fn(server_id, missing_uuids)
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed repairing missing %s UUIDs on server %d: %s",
+                            label,
+                            server_id,
+                            exc,
+                        )
+                        sweep_ok = False
+
             candidate_stale = sorted(node_active_uuids - expected_active_uuids)
             if candidate_stale:
                 # Re-read DB truth immediately after get_inventory to close TOCTOU races (fail closed on error).
                 try:
-                    fresh_expected = await _collect_expected_active_std_uuids()
+                    fresh_expected = await collect_expected_fn()
                 except Exception as exc:
                     logger.warning(
-                        "Standard inventory drift revocation aborted on server %d (DB re-check error): %s",
+                        "%s inventory drift revocation aborted on server %d (DB re-check error): %s",
+                        label,
                         server_id,
                         exc,
                     )
@@ -514,12 +529,13 @@ async def _reconcile_vless_inventory_drift() -> int:
                     stale_uuids = [u for u in candidate_stale if u not in fresh_expected]
                     if stale_uuids:
                         logger.info(
-                            "Deprovisioning %d orphaned Standard (:std) UUIDs on server %d.",
+                            "Deprovisioning %d orphaned %s UUIDs on server %d.",
                             len(stale_uuids),
+                            label,
                             server_id,
                         )
                         try:
-                            total_deprovisioned += await _disable_orphaned_std_uuids_on_server(
+                            total_healed += await _disable_orphaned_std_uuids_on_server(
                                 client,
                                 server_id,
                                 api_url,
@@ -527,22 +543,417 @@ async def _reconcile_vless_inventory_drift() -> int:
                                 stale_uuids,
                                 inv_versions_by_uuid,
                                 node_epoch=node_epoch_str,
+                                service=service,
                             )
                         except Exception as exc:
                             logger.warning(
-                                "Failed deprovisioning orphaned Standard (:std) UUIDs on server %d: %s",
+                                "Failed deprovisioning orphaned %s UUIDs on server %d: %s",
+                                label,
                                 server_id,
                                 exc,
                             )
                             sweep_ok = False
 
             if sweep_ok:
-                _last_vless_inventory_sweep_by_server[server_id] = time.monotonic()
-                _vless_inventory_fail_backoff.pop(server_id, None)
+                last_sweep_by_server[server_id] = time.monotonic()
+                fail_backoff_by_server.pop(server_id, None)
             else:
-                _vless_inventory_fail_backoff[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
+                fail_backoff_by_server[server_id] = time.monotonic() + VLESS_INVENTORY_DRIFT_FAIL_BACKOFF
 
-    return total_deprovisioned
+    return total_healed
+
+
+async def _reconcile_vless_inventory_drift() -> int:
+    """Periodically reconcile Standard (:std) Xray inventory on active ru_hubs and deprovision orphaned UUIDs.
+
+    Fail-closed on DB or node API errors; strictly scoped to service='vless' (never touches white_internet).
+    """
+    from services.vless_subscription_service import VlessSubscriptionService
+
+    try:
+        async with session_scope() as session:
+            servers = await VlessSubscriptionService.get_configured_vless_servers(session)
+            raw_targets = VlessSubscriptionService._extract_node_targets(servers)
+    except Exception as exc:
+        logger.warning("Standard inventory drift check aborted (failed to load servers): %s", exc)
+        return 0
+
+    targets = [(sid, api_url, api_key, []) for sid, api_url, api_key in raw_targets]
+
+    def _std_managed_ok(managed_inbounds: list) -> bool:
+        return (
+            isinstance(managed_inbounds, list)
+            and any(_is_vless_inbound_tag(str(t)) for t in managed_inbounds)
+            and not any(_is_wi_inbound_tag(str(t)) for t in managed_inbounds)
+        )
+
+    def _std_inbounds_ok(inb_map: Any, _extra_meta: list, _info: dict) -> bool:
+        if isinstance(inb_map, dict) and inb_map:
+            return any(bool(present) and _is_vless_inbound_tag(str(tag)) for tag, present in inb_map.items())
+        return True
+
+    return await _reconcile_service_inventory_drift(
+        service="vless",
+        label="Standard (:std)",
+        targets=targets,
+        last_sweep_by_server=_last_vless_inventory_sweep_by_server,
+        fail_backoff_by_server=_vless_inventory_fail_backoff,
+        collect_expected_fn=_collect_expected_active_std_uuids,
+        inbound_ok_fn=_std_inbounds_ok,
+        managed_inbounds_ok_fn=_std_managed_ok,
+    )
+
+
+async def _cleanup_expired_and_held_wi_subscriptions() -> None:
+    """Expire elapsed WI subscriptions (preserving 2h autorenew+downgrade grace) and deactivate held/deleted ones."""
+    from config.enums import WhiteInternetStatus
+    from database.models import WhiteInternetSubscription
+    from database.repositories import white_internet_repo
+    from services.white_internet_service import WhiteInternetService
+
+    current_time = now_utc()
+    try:
+        async with session_scope() as session:
+            exp_rows = (
+                await session.execute(
+                    select(WhiteInternetSubscription, User.financial_hold, User.is_deleted)
+                    .join(User, User.id == WhiteInternetSubscription.user_id)
+                    .where(
+                        WhiteInternetSubscription.status.in_(
+                            [WhiteInternetStatus.ACTIVE, WhiteInternetStatus.EXHAUSTED]
+                        ),
+                        WhiteInternetSubscription.expires_at.is_not(None),
+                        WhiteInternetSubscription.expires_at <= current_time,
+                    )
+                    .order_by(WhiteInternetSubscription.expires_at.asc())
+                    .limit(100)
+                )
+            ).all()
+
+            hold_user_ids = list(
+                (
+                    await session.scalars(
+                        select(WhiteInternetSubscription.user_id)
+                        .join(User, User.id == WhiteInternetSubscription.user_id)
+                        .where(
+                            WhiteInternetSubscription.status == WhiteInternetStatus.ACTIVE,
+                            or_(User.financial_hold.is_(True), User.is_deleted.is_(True)),
+                        )
+                        .limit(50)
+                    )
+                ).all()
+            )
+
+        for sub, is_hold, is_deleted in exp_rows:
+            autorenew_downgrade_grace = bool(
+                sub.auto_renew_enabled
+                and sub.pending_device_limit is not None
+                and sub.expires_at is not None
+                and not bool(is_hold)
+                and not bool(is_deleted)
+                and current_time < (sub.expires_at + timedelta(hours=2))
+            )
+            if autorenew_downgrade_grace:
+                continue
+            try:
+                async with session_scope() as session:
+                    await white_internet_repo.expire_subscription_atomic(session, sub.id)
+            except Exception as exc:
+                logger.warning("WI expiration failed for sub_id=%s: %s", sub.id, exc)
+
+        for uid in hold_user_ids:
+            try:
+                async with session_scope() as session:
+                    user = await session.get(User, uid)
+                    reason = "user_deleted" if (user and user.is_deleted) else "financial_hold"
+                    await WhiteInternetService.deactivate_user_subscriptions(
+                        session, uid, reason=reason
+                    )
+            except Exception as exc:
+                logger.warning("WI hold/deleted deactivation failed for user_id=%s: %s", uid, exc)
+    except Exception as exc:
+        logger.warning("Error in _cleanup_expired_and_held_wi_subscriptions: %s", exc)
+
+
+async def _sweep_wi_pending_revocations_and_convergence() -> None:
+    """Retry pending WI UUID revocations, converge out-of-sync subs, and resync WI servers after epoch drift."""
+    from database.models import WhiteInternetSubscription
+    from database.repositories import servers_repo, user_devices_repo, white_internet_repo
+    from services.white_internet_service import (
+        WhiteInternetService,
+        _effective_device_limit,
+        is_wi_subscription_effectively_active,
+    )
+    from services.xray_node_client import SyncResult, XrayNodeClient
+
+    try:
+        # 1. Retry pending_revoked_uuids
+        async with session_scope() as session:
+            from sqlalchemy import func
+
+            subs = (
+                await session.scalars(
+                    select(WhiteInternetSubscription)
+                    .where(
+                        WhiteInternetSubscription.pending_revoked_uuids.is_not(None),
+                        func.jsonb_array_length(WhiteInternetSubscription.pending_revoked_uuids) > 0,
+                    )
+                    .order_by(WhiteInternetSubscription.updated_at.asc())
+                    .limit(20)
+                )
+            ).all()
+            rev_hubs = await servers_repo.get_wi_revocation_ru_hubs(session)
+            targets = [
+                (h.id, h.api_url, h.api_key, h.xray_instance_epoch)
+                for h in rev_hubs
+                if h.api_url and h.api_key
+            ]
+            wi_limit_by_user: dict[int, int] = {}
+            users_by_id: dict[int, User] = {}
+            user_ids = list({int(s.user_id) for s in subs if getattr(s, "user_id", None)})
+            if user_ids:
+                for u in (await session.scalars(select(User).where(User.id.in_(user_ids)))).all():
+                    users_by_id[int(u.id)] = u
+            now = now_utc()
+            eff_by_sub_id: dict[int, bool] = {}
+            for s in subs:
+                uid_val = getattr(s, "user_id", None)
+                eff = bool(
+                    uid_val is not None
+                    and is_wi_subscription_effectively_active(s, users_by_id.get(int(uid_val)), now=now)
+                )
+                eff_by_sub_id[int(s.id)] = eff
+                if eff and uid_val is not None:
+                    lim = _effective_device_limit(s)
+                    wi_limit_by_user[int(uid_val)] = max(wi_limit_by_user.get(int(uid_val), 0), lim)
+            assigned_by_user, _ = await user_devices_repo.partition_bi_device_uuids_by_users(
+                session, wi_limit_by_user
+            )
+            sub_items = [
+                (
+                    s.id,
+                    eff_by_sub_id.get(int(s.id), False),
+                    str(getattr(s, "uuid", "") or "").strip().lower(),
+                    set(assigned_by_user.get(int(s.user_id), [])) if s.user_id else set(),
+                    int(getattr(s, "desired_version", 1) or 1),
+                    [u for u in (s.pending_revoked_uuids or []) if isinstance(u, str) and u.strip()],
+                )
+                for s in subs
+            ]
+
+        if targets and len(targets) == len(rev_hubs) and sub_items:
+            async with XrayNodeClient(timeout=10.0, max_retries=1) as client:
+                for sub_id, eff_active, active_sub_uuid, active_dev_uuids, sub_ver, uuids in sub_items:
+                    all_cleared = True
+                    for rev_uuid in uuids:
+                        clean_u = rev_uuid.strip().lower()
+                        is_live_uuid = eff_active and (
+                            clean_u == active_sub_uuid or clean_u in active_dev_uuids
+                        )
+                        if is_live_uuid:
+                            async with session_scope() as pop_sess:
+                                await white_internet_repo.pop_pending_revoked_uuid(pop_sess, sub_id, rev_uuid)
+                            continue
+                        hub_ok_all = True
+                        for _sid, api_url, api_key, target_epoch in targets:
+                            try:
+                                resp = await client.sync_client(
+                                    api_url,
+                                    api_key,
+                                    client_uuid=rev_uuid,
+                                    is_active=False,
+                                    version=sub_ver,
+                                    expected_node_epoch=target_epoch,
+                                    service="white_internet",
+                                )
+                                sync_res = resp.result if hasattr(resp, "result") else resp[0]
+                                if sync_res == SyncResult.ALREADY_NEWER:
+                                    inv_ok, inv_data, _ = await client.get_inventory(
+                                        api_url, api_key, client_ids=[rev_uuid], service="white_internet"
+                                    )
+                                    inv_map = (inv_data or {}).get("inventory") if inv_ok else None
+                                    entry = (
+                                        inv_map.get(rev_uuid) or inv_map.get(clean_u)
+                                        if isinstance(inv_map, dict)
+                                        else None
+                                    )
+                                    if not (
+                                        inv_ok
+                                        and (
+                                            entry is None
+                                            or (isinstance(entry, dict) and entry.get("observed_state") == "disabled")
+                                        )
+                                    ):
+                                        hub_ok_all = False
+                                elif sync_res != SyncResult.APPLIED:
+                                    hub_ok_all = False
+                            except Exception:
+                                hub_ok_all = False
+                        if hub_ok_all:
+                            async with session_scope() as pop_sess:
+                                await white_internet_repo.pop_pending_revoked_uuid(pop_sess, sub_id, rev_uuid)
+                        else:
+                            all_cleared = False
+                    if not all_cleared:
+                        async with session_scope() as touch_sess:
+                            locked = await white_internet_repo.get_subscription_with_lock(touch_sess, sub_id)
+                            if locked:
+                                locked.updated_at = now_utc()
+                                await touch_sess.flush()
+
+        # 2. Converge out-of-sync WI subscriptions
+        async with session_scope() as session:
+            out_of_sync_ids = list(
+                (
+                    await session.scalars(
+                        select(WhiteInternetSubscription.id)
+                        .where(
+                            or_(
+                                WhiteInternetSubscription.last_synced_version.is_(None),
+                                WhiteInternetSubscription.last_synced_version < WhiteInternetSubscription.desired_version,
+                            )
+                        )
+                        .order_by(WhiteInternetSubscription.updated_at.asc())
+                        .limit(20)
+                    )
+                ).all()
+            )
+
+        for sub_id in out_of_sync_ids:
+            sync_ok = False
+            try:
+                sync_ok = await WhiteInternetService.sync_subscription_to_nodes(sub_id)
+            except Exception as exc:
+                logger.warning("Out-of-sync WI reconciliation failed for sub_id=%s: %s", sub_id, exc)
+            if not sync_ok:
+                try:
+                    async with session_scope() as touch_sess:
+                        locked = await white_internet_repo.get_subscription_with_lock(touch_sess, sub_id)
+                        if locked:
+                            locked.updated_at = now_utc()
+                            await touch_sess.flush()
+                except Exception:
+                    pass
+
+        # 3. Converge WI servers whose epoch drift occurred while monitor wasn't active
+        async with session_scope() as session:
+            wi_servers = await WhiteInternetService.get_hub_nodes(session)
+            unsynced_wi_ids = [
+                s.id
+                for s in wi_servers
+                if s.xray_instance_epoch and (s.extra_data or {}).get("wi_synced_epoch") != s.xray_instance_epoch
+            ]
+
+        for srv_id in unsynced_wi_ids:
+            try:
+                await WhiteInternetService.sync_all_active_to_server(srv_id)
+            except Exception as exc:
+                logger.warning("WI server epoch convergence failed for server %s: %s", srv_id, exc)
+    except Exception as exc:
+        logger.warning("Error in _sweep_wi_pending_revocations_and_convergence: %s", exc)
+
+
+async def _collect_expected_active_wi_uuids_map() -> dict[str, int]:
+    """Return mapping of expected active WI UUID (lowercase) -> subscription_id."""
+    from config.enums import WhiteInternetStatus
+    from database.models import WhiteInternetSubscription
+    from database.repositories import user_devices_repo
+    from services.white_internet_service import _effective_device_limit, is_wi_subscription_effectively_active
+
+    async with session_scope() as session:
+        rows = (
+            await session.execute(
+                select(WhiteInternetSubscription, User)
+                .join(User, User.id == WhiteInternetSubscription.user_id)
+                .where(
+                    WhiteInternetSubscription.status == WhiteInternetStatus.ACTIVE,
+                    User.is_deleted.is_(False),
+                    User.financial_hold.is_(False),
+                )
+            )
+        ).all()
+        now = now_utc()
+        active_subs = [
+            sub
+            for sub, user in rows
+            if is_wi_subscription_effectively_active(sub, user, now=now)
+        ]
+        wi_limit_by_user = {
+            int(sub.user_id): _effective_device_limit(sub)
+            for sub in active_subs
+            if getattr(sub, "user_id", None) is not None
+        }
+        assigned_by_user, _ = await user_devices_repo.partition_bi_device_uuids_by_users(
+            session, wi_limit_by_user
+        )
+
+    uuid_to_sub_id: dict[str, int] = {}
+    for sub in active_subs:
+        if getattr(sub, "uuid", None):
+            uuid_to_sub_id[str(sub.uuid).strip().lower()] = int(sub.id)
+        if getattr(sub, "user_id", None) is not None:
+            for dev_u in assigned_by_user.get(int(sub.user_id), []):
+                if dev_u:
+                    uuid_to_sub_id[str(dev_u).strip().lower()] = int(sub.id)
+    return uuid_to_sub_id
+
+
+async def _collect_expected_active_wi_uuids() -> set[str]:
+    return set((await _collect_expected_active_wi_uuids_map()).keys())
+
+
+async def _reconcile_wi_inventory_drift() -> int:
+    """Periodically reconcile White Internet Xray inventory on active ru_hubs."""
+    from services.white_internet_service import WhiteInternetService, expected_wi_inbound_tags
+
+    try:
+        async with session_scope() as session:
+            servers = await WhiteInternetService.get_hub_nodes(session)
+            targets = [
+                (s.id, s.api_url, s.api_key, (s.extra_data or {}).get("xhttp_locations", []))
+                for s in servers
+                if s.api_url and s.api_key
+            ]
+    except Exception as exc:
+        logger.warning("WI inventory drift check aborted (failed to load servers): %s", exc)
+        return 0
+
+    def _wi_managed_ok(managed_inbounds: list) -> bool:
+        return (
+            isinstance(managed_inbounds, list)
+            and any(_is_wi_inbound_tag(str(t)) for t in managed_inbounds)
+            and not any(_is_vless_inbound_tag(str(t)) for t in managed_inbounds)
+        )
+
+    def _wi_inbounds_ok(inb_map: Any, xhttp_locs: list, _info: dict) -> bool:
+        if not isinstance(inb_map, dict) or not inb_map:
+            return True
+        present_tags = {tag for tag, present in inb_map.items() if present}
+        exp_tags = expected_wi_inbound_tags(xhttp_locs)
+        if exp_tags:
+            return exp_tags.issubset(present_tags)
+        return any(_is_wi_inbound_tag(str(tag)) for tag in present_tags)
+
+    async def _repair_missing_wi(_server_id: int, missing_uuids: set[str]) -> int:
+        uuid_map = await _collect_expected_active_wi_uuids_map()
+        sub_ids = sorted({uuid_map[u] for u in missing_uuids if u in uuid_map})
+        repaired = 0
+        for sid_sub in sub_ids:
+            if await WhiteInternetService.sync_subscription_to_nodes(sid_sub):
+                repaired += 1
+        return repaired
+
+    return await _reconcile_service_inventory_drift(
+        service="white_internet",
+        label="White Internet",
+        targets=targets,
+        last_sweep_by_server=_last_wi_inventory_sweep_by_server,
+        fail_backoff_by_server=_wi_inventory_fail_backoff,
+        collect_expected_fn=_collect_expected_active_wi_uuids,
+        inbound_ok_fn=_wi_inbounds_ok,
+        managed_inbounds_ok_fn=_wi_managed_ok,
+        repair_missing_fn=_repair_missing_wi,
+    )
 
 
 BATCH_DELETE_CHUNK_SIZE = 500

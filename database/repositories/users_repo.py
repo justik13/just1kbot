@@ -11,7 +11,6 @@ from config.constants import (
 )
 from config.enums import (
     OrderStatus,
-    WhiteInternetProvisioningStatus,
     WhiteInternetStatus,
 )
 from database.models import (
@@ -482,11 +481,9 @@ def get_effective_wi_active_condition(now=None):
     xray_active_subq = select(WhiteInternetSubscription.user_id).where(
         WhiteInternetSubscription.status.in_([
             WhiteInternetStatus.ACTIVE,
-            WhiteInternetStatus.PENDING,
             WhiteInternetStatus.EXHAUSTED,
         ]),
         WhiteInternetSubscription.expires_at > now,
-        WhiteInternetSubscription.provisioning_status != WhiteInternetProvisioningStatus.PENDING_DELETE,
     )
     return User.id.in_(xray_active_subq)
 
@@ -523,23 +520,19 @@ def get_effective_expiring_3d_condition(now=None):
         select(WhiteInternetSubscription.user_id).where(
             WhiteInternetSubscription.status.in_([
                 WhiteInternetStatus.ACTIVE,
-                WhiteInternetStatus.PENDING,
                 WhiteInternetStatus.EXHAUSTED,
             ]),
             WhiteInternetSubscription.expires_at > now,
             WhiteInternetSubscription.expires_at <= limit_3d,
-            WhiteInternetSubscription.provisioning_status != WhiteInternetProvisioningStatus.PENDING_DELETE,
         )
     )
     xray_longer = User.id.in_(
         select(WhiteInternetSubscription.user_id).where(
             WhiteInternetSubscription.status.in_([
                 WhiteInternetStatus.ACTIVE,
-                WhiteInternetStatus.PENDING,
                 WhiteInternetStatus.EXHAUSTED,
             ]),
             WhiteInternetSubscription.expires_at > limit_3d,
-            WhiteInternetSubscription.provisioning_status != WhiteInternetProvisioningStatus.PENDING_DELETE,
         )
     )
     return and_(
@@ -555,11 +548,9 @@ def get_effective_inactive_condition(now=None):
     xray_active_subq = select(WhiteInternetSubscription.user_id).where(
         WhiteInternetSubscription.status.in_([
             WhiteInternetStatus.ACTIVE,
-            WhiteInternetStatus.PENDING,
             WhiteInternetStatus.EXHAUSTED,
         ]),
         WhiteInternetSubscription.expires_at > now,
-        WhiteInternetSubscription.provisioning_status != WhiteInternetProvisioningStatus.PENDING_DELETE,
     )
     return and_(
         ~User.id.in_(_std_active_subq(now)),
