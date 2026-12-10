@@ -461,6 +461,12 @@ async def api_admin_user_details_handler(request: web.Request) -> web.Response:
                         "is_bi_priority": int(d.get("bi_priority") or 0) > 0,
                         "is_bi_assigned": bool(d.get("is_bi_assigned", False)),
                         "last_seen_at": d.get("last_seen_at"),
+                        "monthly_std_bytes": int(d.get("monthly_std_bytes", 0) or 0),
+                        "monthly_wi_bytes": int(d.get("monthly_wi_bytes", 0) or 0),
+                        "monthly_traffic_bytes": int(d.get("monthly_traffic_bytes", 0) or 0),
+                        "total_std_bytes": int(d.get("total_std_bytes", 0) or 0),
+                        "total_wi_bytes": int(d.get("total_wi_bytes", 0) or 0),
+                        "total_traffic_bytes": int(d.get("total_traffic_bytes", 0) or 0),
                     }
                     for d in devices
                 ],

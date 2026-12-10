@@ -335,6 +335,16 @@ async def record_vless_traffic_atomic(
                     ),
                 )
             )
+            if client_uuid:
+                from database.repositories import user_devices_repo
+
+                await user_devices_repo.record_device_traffic_delta(
+                    session,
+                    sub.user_id,
+                    client_uuid,
+                    current_cycle=current_cycle,
+                    std_delta=total_delta,
+                )
         await session.flush()
 
     return total_delta, delta_down, delta_up

@@ -341,6 +341,20 @@ function _buildDiagnosticsText(node) {
 }
 
 function _openEditModal(node, onDone) {
+    const tl = node.traffic_limit && typeof node.traffic_limit === "object" ? node.traffic_limit : null;
+    const initialLimitGb = Number(
+        node.hosting_limit_gb != null
+            ? node.hosting_limit_gb
+            : tl && tl.limit_bytes
+              ? Math.round(Number(tl.limit_bytes) / (1024 ** 3))
+              : 0
+    ) || 0;
+    const initialResetDay = Number(node.hosting_reset_day ?? (tl && tl.reset_day) ?? 1) || 1;
+    const initialUsedBytes = Number((tl && tl.used_bytes) || 0);
+    const initialUsedGbStr = initialUsedBytes > 0
+        ? (initialUsedBytes / (1024 ** 3)).toFixed(2).replace(/\.?0+$/, "")
+        : "0";
+
     const box = document.createElement("form");
     box.className = "field";
     box.style.gap = "12px";
@@ -359,10 +373,31 @@ function _openEditModal(node, onDone) {
             <label for="editNodeApiKeyInput">Новый API Токен (оставьте пустым, чтобы не менять)</label>
             <input id="editNodeApiKeyInput" name="api_key" class="input" type="password" maxlength="512" placeholder="••••••••" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false">
         </div>
+        <hr class="modal-divider">
+        <div class="grid-2">
+            <div class="field">
+                <label for="editNodeLimitGbInput">Лимит трафика, ГБ</label>
+                <input id="editNodeLimitGbInput" name="hosting_limit_gb" class="input tabular" type="number" min="0" max="1000000" step="1" value="${initialLimitGb}" aria-describedby="editNodeLimitHint" autocomplete="off">
+                <div id="editNodeLimitHint" class="meta-text">0 — без ограничений</div>
+            </div>
+            <div class="field">
+                <label for="editNodeResetDayInput">День сброса (1–31)</label>
+                <input id="editNodeResetDayInput" name="hosting_reset_day" class="input tabular" type="number" min="1" max="31" step="1" value="${initialResetDay}" autocomplete="off">
+            </div>
+        </div>
+        <div class="field">
+            <label for="editNodeUsedGbInput">Уже израсходовано за период, ГБ</label>
+            <input id="editNodeUsedGbInput" name="host_used_gb" class="input tabular" type="number" min="0" max="1000000" step="0.01" value="${escapeHtml(initialUsedGbStr)}" aria-describedby="editNodeUsedHint" autocomplete="off">
+            <div id="editNodeUsedHint" class="meta-text">Текущий расход от хостера или 0 для сброса</div>
+        </div>
         <button type="submit" class="btn btn-primary">Сохранить</button>
     `;
     const close = openModal(`Редактировать #${node.id}`, box);
     wireCountryFlagFields(box);
+    const usedInput = box.querySelector("#editNodeUsedGbInput");
+    usedInput?.addEventListener("input", () => {
+        usedInput.dataset.edited = "1";
+    });
     box.addEventListener("submit", async (e) => {
         e.preventDefault();
         const fd = new FormData(box);
@@ -384,6 +419,37 @@ function _openEditModal(node, onDone) {
                 if (newKey) {
                     payload.api_key = newKey;
                 }
+
+                const rawLimit = String(fd.get("hosting_limit_gb") ?? "").trim();
+                const parsedLimit = rawLimit === "" ? 0 : Number(rawLimit);
+                if (!Number.isInteger(parsedLimit) || parsedLimit < 0 || parsedLimit > 1000000) {
+                    showToast("Лимит трафика должен быть целым числом от 0 до 1000000 ГБ", "error");
+                    return;
+                }
+                if (parsedLimit !== initialLimitGb) {
+                    payload.hosting_limit_gb = parsedLimit;
+                }
+
+                const rawReset = String(fd.get("hosting_reset_day") ?? "").trim();
+                const parsedReset = Number(rawReset);
+                if (!Number.isInteger(parsedReset) || parsedReset < 1 || parsedReset > 31) {
+                    showToast("День сброса должен быть от 1 до 31", "error");
+                    return;
+                }
+                if (parsedReset !== initialResetDay) {
+                    payload.hosting_reset_day = parsedReset;
+                }
+
+                const rawUsed = String(fd.get("host_used_gb") ?? "").trim().replace(",", ".");
+                if (usedInput?.dataset.edited === "1" && rawUsed !== "") {
+                    const parsedUsed = Number(rawUsed);
+                    if (!Number.isFinite(parsedUsed) || parsedUsed < 0 || parsedUsed > 1000000) {
+                        showToast("Расход за период должен быть числом от 0 до 1000000 ГБ", "error");
+                        return;
+                    }
+                    payload.host_used_gb = parsedUsed;
+                }
+
                 await api.patchNode(node.id, payload);
                 showToast("Параметры обновлены");
                 close();

@@ -12,6 +12,7 @@ import {
     formatDate,
     formatRelativeTime,
     parseDate,
+    renderDeviceTrafficHtml,
     showToast,
 } from "../ui.js?v=2.8.0";
 
@@ -27,7 +28,7 @@ function _formatDisplayName(u) {
     return `Пользователь #${u.id}`;
 }
 
-function _renderDevicesHtml(devices) {
+function _renderDevicesHtml(devices, { hasStd = false, hasBi = false } = {}) {
     if (!devices.length) {
         return `<div class="muted">Устройства не привязаны</div>`;
     }
@@ -51,6 +52,7 @@ function _renderDevicesHtml(devices) {
             }
             const metaParts = [d.platform, d.app_version ? `v${d.app_version}` : ""].filter(Boolean);
             const metaText = metaParts.join(" · ");
+            const trafficHtml = renderDeviceTrafficHtml(d, { hasStd, hasBi });
             return `
                 <div class="item-row" style="padding:12px;">
                     <div class="row">
@@ -58,6 +60,7 @@ function _renderDevicesHtml(devices) {
                         <span class="meta-text">${d.last_seen_at ? formatRelativeTime(d.last_seen_at) : "—"}</span>
                     </div>
                     ${metaText ? `<div class="meta-text">${escapeHtml(metaText)}</div>` : ""}
+                    ${trafficHtml}
                     <div class="row" style="gap:8px; margin-top:4px; flex-wrap:nowrap;">
                         <button type="button" class="mono-copy" style="min-width:0; flex:1 1 auto; text-align:left;" data-copy-hwid="${escapeHtml(d.hwid)}" title="Копировать HWID">${escapeHtml(d.hwid)}</button>
                         <button type="button" class="btn btn-sm btn-danger" data-del-hwid="${escapeHtml(d.hwid)}" style="flex-shrink:0;">Удалить</button>
@@ -537,7 +540,10 @@ export async function renderUserDetailView(root, userSummary, onBack, onReloadUs
                 <h2 class="card-title">Устройства (${devices.length})</h2>
             </div>
             <div id="detDevicesList" class="field" style="gap:8px;">
-                ${_renderDevicesHtml(devices)}
+                ${_renderDevicesHtml(devices, {
+                    hasStd: Boolean(stdInfo && stdInfo.is_active !== false && !stdExpired),
+                    hasBi: Boolean(wi && !["disabled", "expired", "revoked"].includes(wiStatusKey) && !wiIsExpiredByDate),
+                })}
             </div>
         </section>
 

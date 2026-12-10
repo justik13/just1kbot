@@ -1151,6 +1151,12 @@ dialog.modal-dialog::backdrop {
     flex-shrink: 0;
 }
 
+.modal-divider {
+    border: none;
+    border-top: 1px solid var(--border-subtle);
+    margin: 4px 0;
+}
+
 .toast {
     position: fixed;
     inset: auto;
@@ -2282,6 +2288,35 @@ details[open] > summary .disclosure-pill svg {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.device-traffic {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.device-traffic--indented {
+    padding-left: 36px;
+}
+
+.device-traffic-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    font-size: 12px;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+}
+
+.device-traffic-label {
+    color: var(--text-muted);
+}
+
+.device-traffic-val {
+    color: var(--text-secondary);
 }
 
 .device-bi-bar {
