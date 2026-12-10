@@ -152,13 +152,6 @@ STUB_SPECS: tuple[StubSpec, ...] = (
         default_title=texts.FEED_STUB_WI_DEVICE_LIMIT,
         default_desc="Управление в кабинете",
     ),
-    StubSpec(
-        key="inline_no_locations",
-        group="inline",
-        label="Нет серверов (технические работы)",
-        default_title=texts.FEED_STUB_NO_LOCATIONS,
-        default_desc="Идут работы, нажмите ⟳ позже",
-    ),
 )
 
 STUB_SPECS_BY_KEY: dict[str, StubSpec] = {spec.key: spec for spec in STUB_SPECS}

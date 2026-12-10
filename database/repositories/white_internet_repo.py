@@ -734,7 +734,7 @@ async def reset_traffic_used_atomic(
 ) -> WhiteInternetSubscription:
     """Zeroes traffic usage counters for ACTIVE or EXHAUSTED subscription under row lock.
 
-    State Guard: rejects DISABLED, PENDING_DELETE, or EXPIRED subscriptions.
+    State Guard: rejects DISABLED or EXPIRED subscriptions.
     Preserves node_traffic_snapshots to prevent worker delta desynchronization.
     """
     sub = await get_subscription_with_lock(session, subscription_id)
@@ -922,9 +922,9 @@ async def extend_subscription_atomic(
     Contract:
     - Active subscriptions: Adds days to the active end date without resetting mid-cycle
       traffic consumption.
-    - Expired/Exhausted/Pending subscriptions: Reactivates the subscription to ACTIVE, resets
-      cycle usage counters (traffic_used_bytes=0, etc.) for the new period, and schedules
-      node provisioning (PENDING_UPDATE).
+    - Expired/Exhausted subscriptions: Reactivates the subscription to ACTIVE, resets
+      cycle usage counters (traffic_used_bytes=0, etc.) for the new period, and increments
+      desired_version for node synchronization.
     - Disabled subscriptions: Explicitly rejected with WhiteInternetInactiveSubscriptionError.
     """
     if not isinstance(subscription_id, int) or subscription_id < 1 or subscription_id > 2_147_483_647:

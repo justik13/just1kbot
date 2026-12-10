@@ -143,7 +143,6 @@ FEED_STUB_WI_DEVICE_LIMIT = "⚠️ БИ: лимит устройств ({limit}
 FEED_STUB_WI_EXHAUSTED = "⚠️ Белый интернет: 0 ГБ"
 FEED_STUB_WI_DISABLED = "⛔ Белый интернет: отключён"
 FEED_STUB_WI_EXPIRED = "⛔ Белый интернет: истёк"
-FEED_STUB_NO_LOCATIONS = "⚠️ Нет доступных локаций"
 
 WL_VLESS_TAG = "⚪️ Белый интернет"
 
