@@ -677,10 +677,13 @@ async def _cleanup_expired_and_held_wi_subscriptions() -> None:
 
 async def _sweep_wi_pending_revocations_and_convergence() -> None:
     """Retry pending WI UUID revocations, converge out-of-sync subs, and resync WI servers after epoch drift."""
-    from config.enums import WhiteInternetStatus
     from database.models import WhiteInternetSubscription
     from database.repositories import servers_repo, user_devices_repo, white_internet_repo
-    from services.white_internet_service import WhiteInternetService, is_wi_subscription_effectively_active
+    from services.white_internet_service import (
+        WhiteInternetService,
+        _effective_device_limit,
+        is_wi_subscription_effectively_active,
+    )
     from services.xray_node_client import SyncResult, XrayNodeClient
 
     try:
@@ -712,12 +715,16 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
                 for u in (await session.scalars(select(User).where(User.id.in_(user_ids)))).all():
                     users_by_id[int(u.id)] = u
             now = now_utc()
+            eff_by_sub_id: dict[int, bool] = {}
             for s in subs:
                 uid_val = getattr(s, "user_id", None)
-                if uid_val is None:
-                    continue
-                if is_wi_subscription_effectively_active(s, users_by_id.get(int(uid_val)), now=now):
-                    lim = max(1, int(getattr(s, "device_limit", 1) or 1))
+                eff = bool(
+                    uid_val is not None
+                    and is_wi_subscription_effectively_active(s, users_by_id.get(int(uid_val)), now=now)
+                )
+                eff_by_sub_id[int(s.id)] = eff
+                if eff and uid_val is not None:
+                    lim = _effective_device_limit(s)
                     wi_limit_by_user[int(uid_val)] = max(wi_limit_by_user.get(int(uid_val), 0), lim)
             assigned_by_user, _ = await user_devices_repo.partition_bi_device_uuids_by_users(
                 session, wi_limit_by_user
@@ -725,7 +732,7 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
             sub_items = [
                 (
                     s.id,
-                    s.status,
+                    eff_by_sub_id.get(int(s.id), False),
                     str(getattr(s, "uuid", "") or "").strip().lower(),
                     set(assigned_by_user.get(int(s.user_id), [])) if s.user_id else set(),
                     int(getattr(s, "desired_version", 1) or 1),
@@ -736,11 +743,11 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
 
         if targets and len(targets) == len(rev_hubs) and sub_items:
             async with XrayNodeClient(timeout=10.0, max_retries=1) as client:
-                for sub_id, sub_status, active_sub_uuid, active_dev_uuids, sub_ver, uuids in sub_items:
+                for sub_id, eff_active, active_sub_uuid, active_dev_uuids, sub_ver, uuids in sub_items:
                     all_cleared = True
                     for rev_uuid in uuids:
                         clean_u = rev_uuid.strip().lower()
-                        is_live_uuid = sub_status == WhiteInternetStatus.ACTIVE and (
+                        is_live_uuid = eff_active and (
                             clean_u == active_sub_uuid or clean_u in active_dev_uuids
                         )
                         if is_live_uuid:
@@ -919,13 +926,13 @@ async def _reconcile_wi_inventory_drift() -> int:
         )
 
     def _wi_inbounds_ok(inb_map: Any, xhttp_locs: list, _info: dict) -> bool:
-        exp_tags = expected_wi_inbound_tags(xhttp_locs)
-        if not exp_tags:
-            return True
         if not isinstance(inb_map, dict) or not inb_map:
             return True
         present_tags = {tag for tag, present in inb_map.items() if present}
-        return exp_tags.issubset(present_tags)
+        exp_tags = expected_wi_inbound_tags(xhttp_locs)
+        if exp_tags:
+            return exp_tags.issubset(present_tags)
+        return any(_is_wi_inbound_tag(str(tag)) for tag in present_tags)
 
     async def _repair_missing_wi(_server_id: int, missing_uuids: set[str]) -> int:
         uuid_map = await _collect_expected_active_wi_uuids_map()

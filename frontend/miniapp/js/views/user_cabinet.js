@@ -665,8 +665,6 @@ function _renderConnectTab(body, d, reload, root) {
     const { isStdGrace, graceHoursLeft } = _getStdGraceInfo(d, std);
     const stdIsPermanent = isPermanentIso(std.expires_at);
 
-    const wiStatus = String(wi.status || "").toUpperCase();
-    const wiPending = Boolean(wiHasPeriod && wiStatus === "PENDING");
     const wiMetrics = _getWiTrafficMetrics(wi);
     const wiRemainingBytes = wiMetrics.remainingBytes;
     const wiRemainingGb = formatBytesGb(wiRemainingBytes);
@@ -724,7 +722,7 @@ function _renderConnectTab(body, d, reload, root) {
 
     const wiTileHtml = wiHasPeriod
         ? `
-            <button type="button" class="channel-col is-wi ${wiExhausted ? "is-warn" : (wiPending ? "" : "is-active")}" data-jump-tariffs="1">
+            <button type="button" class="channel-col is-wi ${wiExhausted ? "is-warn" : "is-active"}" data-jump-tariffs="1">
                 <div>
                     <div class="channel-tile-head">
                         <span class="channel-name">Белый интернет</span>
@@ -732,13 +730,13 @@ function _renderConnectTab(body, d, reload, root) {
                     </div>
                     <div class="channel-purpose">Для мобильной сети</div>
                 </div>
-                <div class="channel-metric">${wiPending ? `<span style="font-size:15px;">Настройка</span>` : `${wiExhausted ? "0" : wiRemainingGb} <span class="channel-metric-unit">из ${wiTotalGb} ГБ</span>`}</div>
+                <div class="channel-metric">${wiExhausted ? "0" : wiRemainingGb} <span class="channel-metric-unit">из ${wiTotalGb} ГБ</span></div>
                 <div class="channel-foot">
                     <div class="progress-track" aria-hidden="true">
-                        <div class="progress-fill" style="background:${wiExhausted ? "var(--accent-amber)" : "var(--accent-white)"}; transform:scaleX(${wiExhausted ? 0.03 : (wiPending ? 0 : (Number(wiRemainingPct || 0) / 100).toFixed(3))});"></div>
+                        <div class="progress-fill" style="background:${wiExhausted ? "var(--accent-amber)" : "var(--accent-white)"}; transform:scaleX(${wiExhausted ? 0.03 : (Number(wiRemainingPct || 0) / 100).toFixed(3)});"></div>
                     </div>
                     <div class="channel-meta">
-                        <span>${Number(wi.device_limit || 1)} устр. · ${wiPending ? "Настройка" : (wiShortDate ? `до ${wiShortDate}` : "")}</span>
+                        <span>${Number(wi.device_limit || 1)} устр.${wiShortDate ? ` · до ${wiShortDate}` : ""}</span>
                         <span class="channel-affordance">Тариф ›</span>
                     </div>
                 </div>
@@ -764,8 +762,7 @@ function _renderConnectTab(body, d, reload, root) {
         `;
 
     const isWiOnlyExhausted = Boolean(!std.active && wiExhausted);
-    const isWiOnlyPending = Boolean(!std.active && wiPending);
-    const isFirstSetup = Boolean((d.devices || []).length === 0 && !isWiOnlyExhausted && !isWiOnlyPending);
+    const isFirstSetup = Boolean((d.devices || []).length === 0 && !isWiOnlyExhausted);
     const payDisabled = Boolean(d.financial_hold || d.payments_maintenance);
     const pricing = d.pricing || {};
     const wiPacks = pricing.wi_topup_packs || [
@@ -823,28 +820,17 @@ function _renderConnectTab(body, d, reload, root) {
             </div>
             <div class="price-tile-grid">
                 ${wiPacks.map((p) => `
-                    <button type="button" class="price-tile" data-exhausted-pack="${p.gb}" ${payDisabled || wiPending ? "disabled" : ""}>
+                    <button type="button" class="price-tile" data-exhausted-pack="${p.gb}" ${payDisabled ? "disabled" : ""}>
                         <span class="price-tile-top">+${p.gb} ГБ</span>
                         <span class="price-tile-price">${p.price_rub} ₽</span>
                     </button>
                 `).join("")}
             </div>
-            <button id="wiExhaustedTopupBtn" type="button" class="btn btn-primary btn-lg" ${payDisabled || wiPending ? "disabled" : ""}>Докупить трафик</button>
+            <button id="wiExhaustedTopupBtn" type="button" class="btn btn-primary btn-lg" ${payDisabled ? "disabled" : ""}>Докупить трафик</button>
             <div class="connect-pair">
-                <button type="button" class="btn btn-sm" id="wiExhaustedRenewBtn" ${payDisabled || wiPending ? "disabled" : ""}>Продлить +30 дн.</button>
+                <button type="button" class="btn btn-sm" id="wiExhaustedRenewBtn" ${payDisabled ? "disabled" : ""}>Продлить +30 дн.</button>
                 <button type="button" class="btn btn-sm" data-quick-buy="standard" ${payDisabled ? "disabled" : ""}>Подключить Стандарт</button>
             </div>
-        </div>
-    `;
-
-    const pendingDockHtml = `
-        <div class="connect-dock">
-            <div class="connect-dock-head">
-                <span class="connect-dock-title">Настраиваем шлюз</span>
-                <span class="muted" style="font-size:12px;">1–2 минуты</span>
-            </div>
-            <p class="muted" style="font-size:12px;">Подключение заработает автоматически сразу после завершения настройки</p>
-            <button type="button" class="btn btn-secondary btn-lg" id="pendingRefreshBtn">${_ICONS.refresh} Обновить статус</button>
         </div>
     `;
 
@@ -888,21 +874,17 @@ function _renderConnectTab(body, d, reload, root) {
         ? `Льготный период · ~${graceHoursLeft} ч.`
         : (isWiOnlyExhausted
             ? "Белый интернет · 0 ГБ"
-            : (isWiOnlyPending
-                ? "Настройка"
-                : "Активен"));
+            : "Активен");
     const headlineText = isStdGrace
         ? "Подписка закончилась"
         : (isWiOnlyExhausted
             ? "Трафик закончился"
-            : (isWiOnlyPending
-                ? "Подготовка доступа"
-                : "Доступ"));
+            : "Доступ");
 
     body.innerHTML = `
         <section class="hero-section">
             <div class="hero-title-group">
-                <span class="hero-status ${isStdGrace || isWiOnlyExhausted ? "warn" : (isWiOnlyPending ? "muted" : "")}"><span class="status-dot-sm" aria-hidden="true"></span>${statusBadgeText}</span>
+                <span class="hero-status ${isStdGrace || isWiOnlyExhausted ? "warn" : ""}"><span class="status-dot-sm" aria-hidden="true"></span>${statusBadgeText}</span>
                 <h1 class="hero-headline-lg">${headlineText}</h1>
                 ${isStdGrace ? `<p class="hero-sub">Продлите подписку сейчас, чтобы доступ не отключился.</p>` : ""}
             </div>
@@ -929,9 +911,7 @@ function _renderConnectTab(body, d, reload, root) {
                 ${connectDockHtml}
                 ${guidesTriggerHtml}
             ` : `
-                ${isWiOnlyExhausted
-                    ? exhaustedDockHtml
-                    : (isWiOnlyPending ? pendingDockHtml : connectDockHtml)}
+                ${isWiOnlyExhausted ? exhaustedDockHtml : connectDockHtml}
                 ${appInstallHtml}
                 ${isWiOnlyExhausted ? "" : troubleshootHtml}
             `}
@@ -1010,13 +990,13 @@ function _renderConnectTab(body, d, reload, root) {
     const wiExhaustedBtn = body.querySelector("#wiExhaustedTopupBtn");
     if (wiExhaustedBtn) {
         wiExhaustedBtn.addEventListener("click", () => {
-            if (payDisabled || wiPending) return;
+            if (payDisabled) return;
             _openWiManageModal(d, reload, connectModalHelpers);
         });
     }
     body.querySelectorAll("[data-exhausted-pack]").forEach((btn) => {
         btn.addEventListener("click", () => {
-            if (payDisabled || wiPending) return;
+            if (payDisabled) return;
             const packGb = Number(btn.dataset.exhaustedPack);
             _openWiManageModal(d, reload, connectModalHelpers, Number.isFinite(packGb) ? packGb : null);
         });
@@ -1024,13 +1004,9 @@ function _renderConnectTab(body, d, reload, root) {
     const wiExhaustedRenewBtn = body.querySelector("#wiExhaustedRenewBtn");
     if (wiExhaustedRenewBtn) {
         wiExhaustedRenewBtn.addEventListener("click", () => {
-            if (payDisabled || wiPending) return;
+            if (payDisabled) return;
             _openWiPurchaseModal(d, "renew", reload, connectModalHelpers);
         });
-    }
-    const pendingRefreshBtn = body.querySelector("#pendingRefreshBtn");
-    if (pendingRefreshBtn) {
-        pendingRefreshBtn.addEventListener("click", () => reload());
     }
     _bindGuideEvents(body, root);
     _bindDevicesEvents(body, d, reload);

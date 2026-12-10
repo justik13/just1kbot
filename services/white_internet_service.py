@@ -71,7 +71,9 @@ def expected_wi_inbound_tags(xhttp_locations: list | None) -> set[str]:
             code = loc.get("location_code") or loc.get("code")
             if code:
                 tags.add(f"just1k-wl-inbound-{code}")
-    return tags or {"just1k-wl-default"}
+        elif isinstance(loc, str) and loc.strip():
+            tags.add(f"just1k-wl-inbound-{loc.strip()}")
+    return tags
 
 
 def is_wi_subscription_effectively_active(
@@ -422,7 +424,7 @@ class WhiteInternetService:
 
         sub_id_snap = sub.id
         ver_snap = int(sub.desired_version or 1)
-        idem_key = f"{reason}:{sub_id_snap}:{ver_snap}:{force}"
+        idem_key = None if force else f"{reason}:{sub_id_snap}:{ver_snap}"
 
         async def _post_commit_sync() -> None:
             async with session_scope() as read_sess:
@@ -863,7 +865,7 @@ class WhiteInternetService:
         target_version: int,
         *,
         is_active: bool = True,
-        idempotency_key: str,
+        idempotency_key: str | None,
     ) -> tuple[bool, str | None, int | None]:
         """Execute concurrent HTTP client sync across target WI ru_hub nodes outside DB transactions."""
         all_ok = True
@@ -888,6 +890,11 @@ class WhiteInternetService:
                 if not c_uuid:
                     continue
                 try:
+                    req_idem_key = (
+                        f"{idempotency_key}:{srv_id}:{node_epoch or 'none'}:{c_uuid}"
+                        if idempotency_key
+                        else None
+                    )
                     resp = await xray_client.sync_client(
                         api_url,
                         api_key,
@@ -895,7 +902,7 @@ class WhiteInternetService:
                         is_active=is_active,
                         version=target_version,
                         expected_node_epoch=node_epoch,
-                        idempotency_key=f"{idempotency_key}:{srv_id}:{c_uuid}",
+                        idempotency_key=req_idem_key,
                         service="white_internet",
                     )
                     sync_res = resp.result if hasattr(resp, "result") else resp[0]
@@ -914,8 +921,20 @@ class WhiteInternetService:
                             present_tags = {
                                 tag for tag, present in inb_map.items() if present
                             } if isinstance(inb_map, dict) else set()
-                            inbounds_ok = not exp_inbounds or exp_inbounds.issubset(present_tags)
-                            matched = obs == expected_state and inbounds_ok
+                            inbounds_ok = (
+                                exp_inbounds.issubset(present_tags)
+                                if exp_inbounds
+                                else any(
+                                    t.startswith("just1k-wl-") or t == "just1k-wl-default"
+                                    for t in present_tags
+                                )
+                            )
+                            all_matched = (
+                                client_inv.get("all_inbounds_matched", True) is not False
+                                if isinstance(client_inv, dict)
+                                else False
+                            )
+                            matched = obs == expected_state and inbounds_ok and all_matched
                         else:
                             matched = inv_ok and (
                                 client_inv is None
@@ -953,7 +972,27 @@ class WhiteInternetService:
                                         await ep_sess.flush()
                         except Exception as ep_exc:
                             logger.debug("WI epoch refresh after FENCED failed for hub %s: %s", srv_id, ep_exc)
-                    elif sync_res != SyncResult.APPLIED:
+                    elif sync_res == SyncResult.APPLIED:
+                        verified_epoch = getattr(resp, "verified_epoch", None)
+                        if node_epoch and verified_epoch and verified_epoch != node_epoch:
+                            hub_ok = False
+                            hub_err = "verified_epoch_mismatch"
+                        elif is_active and hasattr(resp, "all_inbounds_verified"):
+                            v_inbounds = {
+                                str(t) for t in (getattr(resp, "verified_inbounds", None) or [])
+                            }
+                            inbounds_ok = (
+                                exp_inbounds.issubset(v_inbounds)
+                                if exp_inbounds
+                                else any(
+                                    t.startswith("just1k-wl-") or t == "just1k-wl-default"
+                                    for t in v_inbounds
+                                )
+                            )
+                            if not bool(resp.all_inbounds_verified) or not inbounds_ok:
+                                hub_ok = False
+                                hub_err = "verified_inbounds_incomplete"
+                    else:
                         hub_ok = False
                         hub_err = err_msg or f"sync_{sync_res}"
                 except Exception as exc:

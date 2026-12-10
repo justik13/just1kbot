@@ -993,6 +993,7 @@ async def toggle_node(
         await _bump_active_vless_versions_and_queue_resync(session)
     elif target_active and role == "ru_hub":
         from services.vless_subscription_service import VlessSubscriptionService
+        from services.white_internet_service import WhiteInternetService
 
         sid = updated.id
 
@@ -1004,6 +1005,7 @@ async def toggle_node(
             except Exception as exc:
                 logger.warning("Pre-provision v2 topology sync failed (%s); continuing.", exc)
             VlessSubscriptionService.sync_all_active_to_server_background(sid)
+            WhiteInternetService.sync_all_active_to_server_background(sid)
 
         queue_post_commit_task(session, _sync_topology_then_ru)
     elif target_active and role == "eu_hub":
@@ -1269,6 +1271,7 @@ async def set_node_lifecycle(
             and get_server_role(updated) == "ru_hub"
         ):
             from services.vless_subscription_service import VlessSubscriptionService
+            from services.white_internet_service import WhiteInternetService
 
             sid = updated.id
 
@@ -1280,6 +1283,7 @@ async def set_node_lifecycle(
                 except Exception as exc:
                     logger.warning("Pre-provision v2 topology sync failed (%s); continuing.", exc)
                 VlessSubscriptionService.sync_all_active_to_server_background(sid)
+                WhiteInternetService.sync_all_active_to_server_background(sid)
 
             queue_post_commit_task(session, _sync_topology_then_ru)
         else:
