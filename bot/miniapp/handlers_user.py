@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
 import html
 import logging
@@ -36,6 +37,7 @@ from config.constants import (
     STANDARD_PLANS,
     VPN_ACCESS_GRACE_HOURS,
     WHITE_INTERNET_BASE_PRICE_RUB,
+    WHITE_INTERNET_BASE_TRAFFIC_BYTES,
     WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB,
     WHITE_INTERNET_MAX_DEVICE_LIMIT,
     WHITE_INTERNET_TOPUP_PACKS,
@@ -411,6 +413,29 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
             else 0
         )
 
+        pending_cutoff = now - timedelta(hours=2)
+        pending_order = await session.scalar(
+            select(Order)
+            .where(
+                Order.user_id == user.id,
+                Order.status == "pending",
+                Order.external_id.isnot(None),
+                Order.created_at >= pending_cutoff,
+            )
+            .order_by(Order.created_at.desc())
+            .limit(1)
+        )
+        latest_pending_order: dict[str, Any] | None = None
+        if pending_order is not None:
+            p_meta = pending_order.metadata_ if isinstance(pending_order.metadata_, dict) else {}
+            p_auto = p_meta.get("auto_purchase") if isinstance(p_meta.get("auto_purchase"), dict) else {}
+            latest_pending_order = {
+                "order_id": str(pending_order.id),
+                "service_type": pending_order.service_type,
+                "target_service_type": p_auto.get("service_type") or pending_order.service_type,
+                "amount_rub": int(pending_order.amount_rub or 0),
+            }
+
         return web.json_response({
             "ok": True,
             "server_now": now.isoformat(),
@@ -480,6 +505,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                     for days, (base, step) in sorted(STANDARD_PLANS.items())
                 },
                 "wi_base_price_rub": int(WHITE_INTERNET_BASE_PRICE_RUB),
+                "wi_base_traffic_gb": max(1, int(WHITE_INTERNET_BASE_TRAFFIC_BYTES // (1024**3))),
                 "wi_extra_device_price_rub": int(WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB),
                 "wi_max_devices": WHITE_INTERNET_MAX_DEVICE_LIMIT,
                 "wi_topup_packs": [
@@ -490,6 +516,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
             "devices": devices,
             "referrals": referrals,
             "history": [_serialize_ledger_entry(e) for e in history_rows],
+            "latest_pending_order": latest_pending_order,
         })
 
 

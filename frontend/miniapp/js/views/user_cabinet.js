@@ -21,6 +21,7 @@ import {
     openTopupModal as _openTopupModal,
     openWiManageModal as _openWiManageModal,
     openWiPurchaseModal as _openWiPurchaseModal,
+    resumePendingPaymentOrder as _resumePendingPaymentOrder,
 } from "./user_cabinet_modals.js?v=2.8.0";
 import {
     bindNyEventBanner,
@@ -160,6 +161,7 @@ function _detectPlatform() {
     if (/Android/i.test(ua)) return "android";
     if (/Windows/i.test(ua)) return "windows";
     if (isMac) return "macos";
+    if (/Linux/i.test(ua)) return "linux";
     return "ios";
 }
 
@@ -310,6 +312,15 @@ export async function loadAndRenderUserCabinet(initialRoot, options = {}) {
                 loadOptions: persistentLoadOptions,
                 preserveScroll: false,
             });
+        }
+        if (options.checkPendingPayment) {
+            const onReload = (extraOpts = {}) => loadAndRenderUserCabinet(document.getElementById("appRoot") || liveRoot, {
+                ...(persistentLoadOptions || {}),
+                resetTab: false,
+                skipStaleRender: !extraOpts.tab,
+                ...extraOpts,
+            });
+            void _resumePendingPaymentOrder(data, onReload, (tab) => { _state.tab = tab; });
         }
     } catch (err) {
         const liveRoot = document.getElementById("appRoot");
@@ -498,6 +509,9 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
 
 function _buildGuideHtml({ defaultOpen = false, stepNum = null } = {}) {
     const platformLabels = { ios: "iOS", android: "Android", windows: "Windows", macos: "macOS" };
+    const summaryPlatformLabel = _state.platform === "linux"
+        ? "Linux"
+        : (platformLabels[_state.platform] || "iOS");
     const platformIcons = {
         ios: `<svg class="pill-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>`,
         android: `<svg class="pill-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="7" width="14" height="11" rx="2"/><path d="M8 7V5a4 4 0 0 1 8 0v2"/><line x1="9" y1="3" x2="7.5" y2="1.5"/><line x1="15" y1="3" x2="16.5" y2="1.5"/><line x1="9" y1="11" x2="9.01" y2="11"/><line x1="15" y1="11" x2="15.01" y2="11"/></svg>`,
@@ -510,7 +524,7 @@ function _buildGuideHtml({ defaultOpen = false, stepNum = null } = {}) {
     return `
         <details class="guide-details guide-details-prominent" id="connectGuide"${defaultOpen ? " open" : ""}>
             <summary class="guide-summary">
-                <span class="guide-summary-title">${titlePrefix}<span>${stepNum != null ? "Установите приложение" : `Скачать приложение (${platformLabels[_state.platform] || "iOS"})`}</span></span>
+                <span class="guide-summary-title">${titlePrefix}<span>${stepNum != null ? "Установите приложение" : `Скачать приложение (${summaryPlatformLabel})`}</span></span>
                 <span class="disclosure-pill"><span>${defaultOpen ? "Свернуть" : "Открыть"}</span>${_ICONS.chevronDown}</span>
             </summary>
             <div class="guide-body">
@@ -618,7 +632,7 @@ function _renderConnectTab(body, d, reload, root) {
     const isAnyActive = Boolean(std.active || wiHasPeriod);
     const subUrl = d.subscription_url || "";
     const backupSubUrl = d.subscription_backup_url || "";
-    const desktopFirst = _state.platform === "windows" || _state.platform === "macos";
+    const desktopFirst = _state.platform === "windows" || _state.platform === "macos" || _state.platform === "linux";
 
     if (!isAnyActive) {
         body.innerHTML = `
@@ -1219,7 +1233,7 @@ function _renderTariffsTab(body, d, reload, root) {
             </div>
             <ul class="plan-features-list">
                 <li>Работает отдельно от «Стандарта» или вместе с ним</li>
-                <li>50 ГБ на устройство · 30 дней · доп. устройство +${wiExtra} ₽</li>
+                <li>${Number(pricing.wi_base_traffic_gb || 50)} ГБ на устройство · 30 дней · доп. устройство +${wiExtra} ₽</li>
             </ul>
             ${wiHasPeriod ? `
                 <div class="field">

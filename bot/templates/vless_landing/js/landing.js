@@ -4,11 +4,48 @@
         const subUrlTextEl = document.getElementById("subUrlText");
         if (subUrlTextEl) subUrlTextEl.textContent = subUrl;
 
+        function _openClientScheme(url) {
+            const ua = navigator.userAgent || "";
+            const isApple = /iPad|iPhone|iPod|Macintosh|MacIntel/i.test(ua);
+            const isSafari = /^((?!chrome|android).)*safari/i.test(ua);
+            if (isApple || isSafari) {
+                window.location.href = url;
+                return;
+            }
+            try {
+                const iframe = document.createElement("iframe");
+                iframe.style.display = "none";
+                iframe.src = url;
+                document.body.appendChild(iframe);
+                window.setTimeout(function() {
+                    try {
+                        iframe.remove();
+                    } catch (e) {
+                        /* already detached */
+                    }
+                }, 2000);
+            } catch (e) {
+                window.location.href = url;
+            }
+        }
+
         const deepLinkHapp = document.getElementById("deepLinkHapp");
-        if (deepLinkHapp) deepLinkHapp.href = "happ://add/" + subUrl;
+        if (deepLinkHapp) {
+            deepLinkHapp.href = "happ://add/" + subUrl;
+            deepLinkHapp.addEventListener("click", function(e) {
+                e.preventDefault();
+                _openClientScheme("happ://add/" + subUrl);
+            });
+        }
 
         const deepLinkIncy = document.getElementById("deepLinkIncy");
-        if (deepLinkIncy) deepLinkIncy.href = "incy://add/" + subUrl;
+        if (deepLinkIncy) {
+            deepLinkIncy.href = "incy://add/" + subUrl;
+            deepLinkIncy.addEventListener("click", function(e) {
+                e.preventDefault();
+                _openClientScheme("incy://add/" + subUrl);
+            });
+        }
 
         function updateActiveClient(client) {
             const btnHapp = document.getElementById("deepLinkHapp");
@@ -32,13 +69,7 @@
         const hasExplicitClient = openClientParam === "happ" || openClientParam === "incy";
         if (hasExplicitClient) {
             updateActiveClient(openClientParam);
-            const deepLink = openClientParam + "://add/" + subUrl;
-            const a = document.createElement("a");
-            a.href = deepLink;
-            a.style.display = "none";
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
+            _openClientScheme(openClientParam + "://add/" + subUrl);
         }
 
         let activePlatform = "ios";

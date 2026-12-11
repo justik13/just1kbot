@@ -69,6 +69,18 @@
         "sub": "App Store",
         "link_key": "incy_appstore"
       }
+    ],
+    "linux": [
+      {
+        "name": "Happ Desktop",
+        "sub": "Linux x64 (.AppImage)",
+        "link_key": "happ_linux_appimage"
+      },
+      {
+        "name": "INCY Platforms",
+        "sub": "Релизы на GitHub",
+        "link_key": "incy_desktop_releases"
+      }
     ]
   },
   "kz_billing_address": {

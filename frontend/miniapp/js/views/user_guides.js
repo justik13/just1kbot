@@ -164,13 +164,15 @@ export function renderUserGuidesView(root, state, data, onBack) {
     const validTabs = ["ios", "android", "desktop", "faq"];
     if (!validTabs.includes(state.guideTab)) {
         if (state.platform === "android") state.guideTab = "android";
-        else if (state.platform === "windows" || state.platform === "macos") state.guideTab = "desktop";
+        else if (state.platform === "windows" || state.platform === "macos" || state.platform === "linux") state.guideTab = "desktop";
         else state.guideTab = "ios";
     }
     if (!state.guideIosMethod || state.guideIosMethod === "tf") state.guideIosMethod = "region";
     if (!state.guideAndroidMethod) state.guideAndroidMethod = "play";
     if (!state.guideDesktopMethod) {
-        state.guideDesktopMethod = state.platform === "macos" ? "mac" : "win";
+        if (state.platform === "macos") state.guideDesktopMethod = "mac";
+        else if (state.platform === "linux") state.guideDesktopMethod = "linux";
+        else state.guideDesktopMethod = "win";
     }
 
     if (!_guidesDataCache) {
@@ -206,7 +208,20 @@ export function renderUserGuidesView(root, state, data, onBack) {
     }
 
     const guideData = _guidesDataCache;
-    const stdLimit = Number((data && data.standard && data.standard.device_limit) || 2);
+    const std = (data && data.standard) || {};
+    const wi = (data && data.wi) || {};
+    const stdActive = Boolean(std.active);
+    const wiActive = Boolean(wi.has_period || wi.active);
+    const stdLimit = Number(std.device_limit || 2);
+    const wiLimit = Number(wi.device_limit || 1);
+    let faqDeviceLimit = String(stdLimit);
+    if (stdActive && wiActive) {
+        faqDeviceLimit = stdLimit === wiLimit
+            ? String(stdLimit)
+            : `${stdLimit} («Стандарт») / ${wiLimit} («Белый интернет»)`;
+    } else if (wiActive && !stdActive) {
+        faqDeviceLimit = String(wiLimit);
+    }
 
     let subTabsHtml = "";
     let contentHtml = "";
@@ -242,7 +257,7 @@ export function renderUserGuidesView(root, state, data, onBack) {
         `;
         contentHtml = _renderPlatformGuideContent(guideData.desktop, state.guideDesktopMethod, guideData);
     } else {
-        contentHtml = _renderFaqContent(guideData.faq, stdLimit);
+        contentHtml = _renderFaqContent(guideData.faq, faqDeviceLimit);
     }
 
     root.innerHTML = `
