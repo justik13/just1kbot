@@ -25,6 +25,15 @@ from services.topology_sync_service import _resolve_eu_relay_port, build_v2_topo
 from services.workers import node_monitor
 
 
+@pytest.fixture(autouse=True)
+def _stub_dynamic_trusted_proxies_dns(monkeypatch: pytest.MonkeyPatch):
+    """Avoid real socket.getaddrinfo lookups for *.example.test during unit tests."""
+    monkeypatch.setattr(
+        "utils.http_rate_limiter.refresh_dynamic_trusted_proxies",
+        AsyncMock(return_value=set()),
+    )
+
+
 def _make_ru_hub(server_id: int = 10, blocked_eu_ids: list[int] | None = None) -> Server:
     extra = {
         "role": "ru_hub",
