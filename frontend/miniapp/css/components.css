@@ -2300,6 +2300,12 @@ details[open] > summary .disclosure-pill svg {
     align-items: center;
     gap: 12px;
     min-width: 0;
+    flex: 1;
+}
+
+.device-info-body {
+    min-width: 0;
+    flex: 1;
 }
 
 .device-icon-box {
@@ -2318,44 +2324,23 @@ details[open] > summary .disclosure-pill svg {
 
 .device-name-row {
     display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
     min-width: 0;
 }
 
 .device-name-row > .device-name {
     min-width: 0;
-    max-width: 100%;
+    flex: 1 1 auto;
 }
 
-.device-activity-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 1px 6px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 500;
-    line-height: 1.4;
+.device-seen {
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
     flex-shrink: 0;
-}
-
-.device-activity-badge.is-recent {
-    color: var(--accent-emerald);
-    background: rgba(16, 185, 129, 0.12);
-    border: 1px solid rgba(16, 185, 129, 0.25);
-}
-
-.device-activity-badge.is-recent .status-dot-sm {
-    background: var(--accent-emerald);
-}
-
-.device-activity-badge.is-stale {
-    color: var(--accent-amber);
-    background: rgba(245, 158, 11, 0.10);
-    border: 1px solid rgba(245, 158, 11, 0.24);
 }
 
 .device-meta {

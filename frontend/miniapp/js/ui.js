@@ -719,7 +719,6 @@ export function openModal(
 export function showConfirmModal({
     title = "Подтверждение",
     message = "",
-    warning = "",
     confirmText = "Подтвердить",
     cancelText = "Отмена",
     isDestructive = false,
@@ -740,15 +739,6 @@ export function showConfirmModal({
     p.style.margin = "0";
     p.style.whiteSpace = "pre-line";
     p.textContent = message;
-
-    let warnEl = null;
-    if (warning) {
-        warnEl = document.createElement("div");
-        warnEl.className = "notice-box notice-warn notice-compact";
-        const warnSpan = document.createElement("span");
-        warnSpan.textContent = warning;
-        warnEl.append(warnSpan);
-    }
 
     const btnGroup = document.createElement("div");
     btnGroup.className = "btn-group";
@@ -771,11 +761,7 @@ export function showConfirmModal({
     okBtn.textContent = confirmText;
 
     btnGroup.append(cancelBtn, okBtn);
-    if (warnEl) {
-        box.append(p, warnEl, btnGroup);
-    } else {
-        box.append(p, btnGroup);
-    }
+    box.append(p, btnGroup);
 
     let busy = false;
     const close = openModal(title, box, {

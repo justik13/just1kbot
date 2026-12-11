@@ -1810,12 +1810,16 @@ export function openSlotReplaceModal(slotTitle, targetDev, activeDevices, applyF
             ${activeDevices.map((dev) => {
                 const label = dev.device_name || dev.platform || "Устройство";
                 const osText = [dev.platform, dev.os_version].filter(Boolean).join(" ");
-                const seenRel = dev.last_seen_at ? `Активно ${formatRelativeTime(dev.last_seen_at, nowMs)}` : "";
-                const meta = [osText, dev.app_version, seenRel].filter(Boolean).join(" · ");
+                const meta = [osText, dev.app_version].filter(Boolean).join(" · ");
+                const rawSeen = dev.last_seen_at ? formatRelativeTime(dev.last_seen_at, nowMs) : "";
+                const seenShort = rawSeen ? rawSeen.split(",")[0].trim() : "";
                 return `
                     <button type="button" class="item-row" data-replace-from="${escapeHtml(dev.hwid)}" style="text-align:left; cursor:pointer; align-items:center; flex-direction:row; justify-content:space-between; gap:12px; padding:12px; border-color:rgba(255,255,255,0.25);">
                         <div style="min-width:0; flex:1;">
-                            <div style="font-weight:600; font-size:13px; color:var(--text-primary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(label)}</div>
+                            <div style="display:flex; align-items:baseline; justify-content:space-between; gap:8px; min-width:0;">
+                                <div style="font-weight:600; font-size:13px; color:var(--text-primary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0;">${escapeHtml(label)}</div>
+                                ${seenShort ? `<span class="device-seen">${escapeHtml(seenShort)}</span>` : ""}
+                            </div>
                             ${meta ? `<div class="muted" style="font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(meta)}</div>` : ""}
                         </div>
                         <span class="chip ${chipClass}" style="flex-shrink:0;">Перенести</span>
