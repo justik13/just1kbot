@@ -12,7 +12,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, exists, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from bot.handlers import webhook as webhook_handler
@@ -69,17 +70,25 @@ async def _cleanup_pg_fixtures(
             )
         if user_ids:
             await session.execute(
-                delete(AccountLedgerEntry).where(AccountLedgerEntry.user_id.in_(user_ids))
-            )
-            await session.execute(delete(Order).where(Order.user_id.in_(user_ids)))
-            await session.execute(
                 delete(DeviceRegistrationEvent).where(DeviceRegistrationEvent.user_id.in_(user_ids))
             )
             await session.execute(delete(UserDevice).where(UserDevice.user_id.in_(user_ids)))
             await session.execute(
                 delete(WhiteInternetSubscription).where(WhiteInternetSubscription.user_id.in_(user_ids))
             )
-            await session.execute(delete(User).where(User.id.in_(user_ids)))
+            has_ledger = exists(
+                select(AccountLedgerEntry.id).where(AccountLedgerEntry.user_id == User.id)
+            )
+            deletable_users = list(
+                (
+                    await session.scalars(
+                        select(User.id).where(User.id.in_(user_ids), ~has_ledger)
+                    )
+                ).all()
+            )
+            if deletable_users:
+                await session.execute(delete(Order).where(Order.user_id.in_(deletable_users)))
+                await session.execute(delete(User).where(User.id.in_(deletable_users)))
         if server_ids:
             await session.execute(delete(Server).where(Server.id.in_(server_ids)))
         await session.commit()
@@ -208,6 +217,13 @@ async def test_live_pg_account_ledger_buckets_debt_and_idempotency():
             assert bal_after.real_position == Decimal("0.00")
             assert bal_after.debt == Decimal("0.00")
             assert bal_after.bonus_available == Decimal("20.00")
+
+            # 5. Append-only DB trigger blocks DELETE on account_ledger_entries
+            with pytest.raises(IntegrityError):
+                async with session.begin_nested():
+                    await session.execute(
+                        delete(AccountLedgerEntry).where(AccountLedgerEntry.user_id == user.id)
+                    )
             await session.commit()
 
         async with sm() as session:
