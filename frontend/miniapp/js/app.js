@@ -55,6 +55,18 @@ function _parsePositiveInt(raw) {
     return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+function _resolveStartParam() {
+    try {
+        const tgStart = window.Telegram?.WebApp?.initDataUnsafe?.start_param;
+        if (tgStart) return String(tgStart).trim().toLowerCase();
+        const params = new URLSearchParams(window.location.search || "");
+        const raw = params.get("tgWebAppStartParam") || params.get("startapp") || "";
+        return String(raw).trim().toLowerCase();
+    } catch {
+        return "";
+    }
+}
+
 function _parseDeepLink() {
     try {
         const params = new URLSearchParams(window.location.search || "");
@@ -124,6 +136,7 @@ const appState = {
     auditLoadAttempted: false,
     auditQuery: "",
     pendingDeepLink: _parseDeepLink(),
+    pendingPaidCheck: _resolveStartParam() === "paid",
     onOpenUser: (userId) => {
         const id = _parsePositiveInt(userId);
         if (id == null) return;
@@ -306,10 +319,13 @@ async function _renderAdminView(options = {}) {
         appState.selectedUserId = null;
         _updateTelegramBackButton(null);
         root = remountAppRoot(root);
+        const checkPendingPayment = Boolean(appState.pendingPaidCheck);
+        appState.pendingPaidCheck = false;
         await loadAndRenderUserCabinet(root, {
             isActive: () => seq === _tabSwitchSeq && appState.mode === "cabinet",
             tab: cabinetTab,
             returnScrollY,
+            checkPendingPayment,
         });
         return;
     }
@@ -794,8 +810,11 @@ async function bootstrap() {
         if (!me.user.is_admin) {
             if (modeSwitch) modeSwitch.hidden = true;
             _syncModeSwitch();
+            const checkPendingPayment = Boolean(appState.pendingPaidCheck);
+            appState.pendingPaidCheck = false;
             await loadAndRenderUserCabinet(root, {
                 isActive: () => appState.mode === "cabinet",
+                checkPendingPayment,
             });
             return;
         }

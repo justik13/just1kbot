@@ -73,36 +73,190 @@ function _calcProjectedExpiryIso(currentExpiresAt, addDays, nowMs) {
     return new Date(baseMs + Number(addDays || 0) * 86400 * 1000).toISOString();
 }
 
-function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
-    if (!res) {
-        showToast("Не удалось оформить платёж. Попробуйте ещё раз.", "error");
-        return;
+const _PENDING_ORDER_KEY_PREFIX = "j1k_pending_order_v1";
+const _ACKED_PAID_ORDER_KEY_PREFIX = "j1k_acked_paid_order_v1";
+const _PENDING_ORDER_TTL_MS = 2 * 3600 * 1000;
+let _cachedStorageUserId = "";
+
+export function syncPendingOrderUserId(rawId) {
+    if (rawId != null && String(rawId).trim()) {
+        _cachedStorageUserId = String(rawId).trim();
     }
-    if (res.fulfillment_error || res.fulfillment_failed) {
-        showToast(res.fulfillment_error || "Не удалось активировать подписку. Средства сохранены на балансе.", "error");
-        onReload();
-        return;
+}
+
+function _resolveStorageUserId(d = null) {
+    const profileId = d && d.user_profile && d.user_profile.telegram_id;
+    if (profileId != null && String(profileId).trim()) {
+        _cachedStorageUserId = String(profileId).trim();
+        return _cachedStorageUserId;
     }
-    if (!res.confirmation_url) {
-        const st = String(res.status || "").toLowerCase();
-        if (st === "canceled" || st === "pending") {
-            showToast("Платёж не был завершён. Попробуйте оформить заново.", "error");
+    if (_cachedStorageUserId) {
+        return _cachedStorageUserId;
+    }
+    const tgId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
+    if (tgId != null && String(tgId).trim()) {
+        return String(tgId).trim();
+    }
+    return "";
+}
+
+function _pendingOrderStorageKey(userId = "") {
+    return userId ? `${_PENDING_ORDER_KEY_PREFIX}_${userId}` : _PENDING_ORDER_KEY_PREFIX;
+}
+
+function _ackedPaidOrderStorageKey(userId = "") {
+    return userId ? `${_ACKED_PAID_ORDER_KEY_PREFIX}_${userId}` : _ACKED_PAID_ORDER_KEY_PREFIX;
+}
+
+function _savePendingOrder(record, userId = "") {
+    try {
+        if (!record || !record.order_id) return;
+        const scopedId = userId || _resolveStorageUserId();
+        localStorage.setItem(
+            _pendingOrderStorageKey(scopedId),
+            JSON.stringify({ ...record, user_id: scopedId || null, saved_at: Date.now() })
+        );
+    } catch {
+        /* ignore storage failures */
+    }
+}
+
+function _loadPendingOrder(userId = "") {
+    try {
+        const scopedId = userId || _resolveStorageUserId();
+        const key = _pendingOrderStorageKey(scopedId);
+        const raw = localStorage.getItem(key);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.order_id) return null;
+        if (scopedId && parsed.user_id && String(parsed.user_id) !== String(scopedId)) {
+            localStorage.removeItem(key);
+            return null;
+        }
+        if (parsed.saved_at && (Date.now() - Number(parsed.saved_at)) > _PENDING_ORDER_TTL_MS) {
+            localStorage.removeItem(key);
+            return null;
+        }
+        return parsed;
+    } catch {
+        return null;
+    }
+}
+
+function _clearPendingOrder(orderId = null, userId = "") {
+    try {
+        const scopedId = userId || _resolveStorageUserId();
+        const key = _pendingOrderStorageKey(scopedId);
+        if (!orderId) {
+            localStorage.removeItem(key);
             return;
         }
-        if (res.service_type && res.service_type !== "topup") {
-            onTabSwitch("connect");
+        const cur = _loadPendingOrder(scopedId);
+        if (cur && String(cur.order_id) === String(orderId)) {
+            localStorage.removeItem(key);
         }
-        showToast(successMsg);
-        onReload();
+    } catch {
+        /* ignore storage failures */
+    }
+}
+
+function _markPaidOrderAcked(orderId, userId = "") {
+    try {
+        if (!orderId) return;
+        const scopedId = userId || _resolveStorageUserId();
+        localStorage.setItem(
+            _ackedPaidOrderStorageKey(scopedId),
+            JSON.stringify({ order_id: String(orderId), acked_at: Date.now() })
+        );
+    } catch {
+        /* ignore storage failures */
+    }
+}
+
+function _isPaidOrderAcked(orderId, userId = "") {
+    try {
+        if (!orderId) return false;
+        const scopedId = userId || _resolveStorageUserId();
+        const key = _ackedPaidOrderStorageKey(scopedId);
+        const raw = localStorage.getItem(key);
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.order_id) return false;
+        if (parsed.acked_at && (Date.now() - Number(parsed.acked_at)) > _PENDING_ORDER_TTL_MS) {
+            localStorage.removeItem(key);
+            return false;
+        }
+        return String(parsed.order_id) === String(orderId);
+    } catch {
+        return false;
+    }
+}
+
+function _applyPaidOrderResult({
+    st,
+    orderId,
+    userId = "",
+    targetServiceType,
+    toPayRub,
+    successMsg,
+    onReload,
+    onTabSwitch,
+    alreadyFresh = false,
+}) {
+    _clearPendingOrder(orderId, userId);
+    _markPaidOrderAcked(orderId, userId);
+    const autoStatus = String(st.auto_purchase_status || "").toLowerCase();
+    if (autoStatus === "insufficient_balance" || autoStatus === "failed") {
+        const creditedRub = Number(st.amount_rub || toPayRub || 0);
+        const honestMsg = creditedRub > 0
+            ? `Зачислено ${creditedRub} ₽. Деньги на счёте — оформите тариф с баланса.`
+            : "Деньги зачислены на счёт. Оформите тариф с баланса.";
+        const warnWrap = document.createElement("div");
+        warnWrap.className = "field";
+        warnWrap.style.gap = "12px";
+        warnWrap.innerHTML = `
+            <div class="notice-box notice-warn">
+                <span>${escapeHtml(honestMsg)}</span>
+            </div>
+            <button id="modalPayGoTariffsBtn" type="button" class="btn btn-primary btn-lg">Перейти к тарифам</button>
+        `;
+        const closeWarn = openModal("Оплата зачислена", warnWrap);
+        warnWrap.querySelector("#modalPayGoTariffsBtn")?.addEventListener("click", () => {
+            closeWarn();
+            onTabSwitch("tariffs");
+            onReload({ tab: "tariffs" });
+        });
+        if (!alreadyFresh) {
+            onReload({ forceFetch: true });
+        }
         return;
     }
-
-    openExternalLink(res.confirmation_url);
-    if (!res.order_id) {
-        showToast("Открываем страницу оплаты...");
-        return;
+    const targetSvc = targetServiceType || st.service_type;
+    const switchToConnect = Boolean(targetSvc && targetSvc !== "topup");
+    if (switchToConnect) {
+        onTabSwitch("connect");
     }
+    showToast(successMsg || "Оплата подтверждена");
+    if (alreadyFresh) {
+        if (switchToConnect) {
+            onReload({ localOnly: true, tab: "connect" });
+        }
+    } else {
+        onReload({ forceFetch: true });
+    }
+}
 
+function _openPaymentWaitModal({
+    orderId,
+    userId = "",
+    confirmationUrl = null,
+    targetServiceType = null,
+    toPayRub = 0,
+    successMsg = "Оплата подтверждена",
+    onReload,
+    onTabSwitch,
+    initialStatusCheck = false,
+}) {
     const wrap = document.createElement("div");
     wrap.className = "field";
     wrap.style.gap = "12px";
@@ -111,7 +265,7 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
             Страница оплаты открыта. После оплаты статус обновится сам — или нажмите «Проверить оплату».
         </div>
         <button id="modalPayCheckBtn" type="button" class="btn btn-primary btn-lg">Проверить оплату</button>
-        <button id="modalPayReopenBtn" type="button" class="btn btn-secondary">Открыть оплату снова</button>
+        ${confirmationUrl ? `<button id="modalPayReopenBtn" type="button" class="btn btn-secondary">Открыть оплату снова</button>` : ""}
     `;
 
     const hintEl = wrap.querySelector("#modalPayHint");
@@ -152,56 +306,39 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
         checkBtn.disabled = true;
         if (manual) checkBtn.textContent = "Проверяем...";
         try {
-            const st = await api.checkOrderStatus(res.order_id);
+            const st = await api.checkOrderStatus(orderId);
             if (!wrap.isConnected || terminal) {
                 cleanup();
                 return;
             }
             if (st.status === "paid") {
                 cleanup();
-                const autoStatus = String(st.auto_purchase_status || "").toLowerCase();
-                if (autoStatus === "insufficient_balance" || autoStatus === "failed") {
-                    const creditedRub = Number(st.amount_rub || res.to_pay_rub || 0);
-                    const honestMsg = creditedRub > 0
-                        ? `Зачислено ${creditedRub} ₽. Деньги на счёте — оформите тариф с баланса.`
-                        : "Деньги зачислены на счёт. Оформите тариф с баланса.";
-                    wrap.innerHTML = `
-                        <div class="notice-box notice-warn">
-                            <span>${escapeHtml(honestMsg)}</span>
-                        </div>
-                        <button id="modalPayGoTariffsBtn" type="button" class="btn btn-primary btn-lg">Перейти к тарифам</button>
-                    `;
-                    const goBtn = wrap.querySelector("#modalPayGoTariffsBtn");
-                    if (goBtn) {
-                        goBtn.addEventListener("click", () => {
-                            close();
-                            onTabSwitch("tariffs");
-                            onReload({ tab: "tariffs" });
-                        });
-                    }
-                    onReload();
-                    return;
-                }
                 close();
-                const targetSvc = res.target_service_type || st.service_type;
-                if (targetSvc && targetSvc !== "topup") {
-                    onTabSwitch("connect");
-                }
-                showToast(successMsg);
-                onReload();
+                _applyPaidOrderResult({
+                    st,
+                    orderId,
+                    userId,
+                    targetServiceType,
+                    toPayRub,
+                    successMsg,
+                    onReload,
+                    onTabSwitch,
+                });
                 return;
             }
             if (st.status === "canceled") {
                 cleanup();
+                _clearPendingOrder(orderId, userId);
                 hintEl.textContent = "Платёж отменён или истёк. Попробуйте оформить заказ заново.";
-                reopenBtn.hidden = true;
+                if (reopenBtn) reopenBtn.hidden = true;
                 checkBtn.hidden = true;
                 return;
             }
             if (st.status === "refunded" || st.status === "partially_refunded") {
                 cleanup();
+                _clearPendingOrder(orderId, userId);
                 hintEl.textContent = "Платёж возвращён. Если нужно, оформите заказ заново.";
-                reopenBtn.hidden = true;
+                if (reopenBtn) reopenBtn.hidden = true;
                 checkBtn.hidden = true;
                 onReload();
                 return;
@@ -270,7 +407,147 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
         }
         checkNow(true);
     });
-    reopenBtn.addEventListener("click", () => openExternalLink(res.confirmation_url));
+    if (reopenBtn && confirmationUrl) {
+        reopenBtn.addEventListener("click", () => openExternalLink(confirmationUrl));
+    }
+    if (initialStatusCheck) {
+        void checkNow(false);
+    }
+}
+
+export async function resumePendingPaymentOrder(d, onReload, onTabSwitch) {
+    const userId = _resolveStorageUserId(d);
+    const stored = _loadPendingOrder(userId);
+    const serverOrder = d && d.latest_pending_order && d.latest_pending_order.order_id
+        ? d.latest_pending_order
+        : null;
+    const candidates = [];
+    if (stored && serverOrder && String(stored.order_id) === String(serverOrder.order_id)) {
+        candidates.push({
+            ...stored,
+            ...serverOrder,
+            confirmation_url: stored.confirmation_url || null,
+            success_msg: stored.success_msg || null,
+        });
+    } else {
+        if (serverOrder) candidates.push(serverOrder);
+        if (stored && stored.order_id) candidates.push(stored);
+    }
+    if (!candidates.length) return false;
+
+    let pendingFallback = null;
+    for (const candidate of candidates) {
+        if (_isPaidOrderAcked(candidate.order_id, userId)) {
+            _clearPendingOrder(candidate.order_id, userId);
+            continue;
+        }
+        if (String(candidate.status || "").toLowerCase() === "paid") {
+            _applyPaidOrderResult({
+                st: candidate,
+                orderId: candidate.order_id,
+                userId,
+                targetServiceType: candidate.target_service_type,
+                toPayRub: candidate.to_pay_rub ?? candidate.amount_rub,
+                successMsg: candidate.success_msg || "Оплата подтверждена",
+                onReload,
+                onTabSwitch,
+                alreadyFresh: true,
+            });
+            return true;
+        }
+        try {
+            const st = await api.checkOrderStatus(candidate.order_id);
+            if (st.status === "paid") {
+                _applyPaidOrderResult({
+                    st,
+                    orderId: candidate.order_id,
+                    userId,
+                    targetServiceType: candidate.target_service_type,
+                    toPayRub: candidate.to_pay_rub ?? candidate.amount_rub,
+                    successMsg: candidate.success_msg || "Оплата подтверждена",
+                    onReload,
+                    onTabSwitch,
+                });
+                return true;
+            }
+            if (st.status === "pending") {
+                if (!pendingFallback || (serverOrder && String(candidate.order_id) === String(serverOrder.order_id))) {
+                    pendingFallback = candidate;
+                }
+                continue;
+            }
+            _clearPendingOrder(candidate.order_id, userId);
+        } catch (err) {
+            if (err && (err.status === 400 || err.status === 404)) {
+                _clearPendingOrder(candidate.order_id, userId);
+            }
+        }
+    }
+
+    if (pendingFallback) {
+        _openPaymentWaitModal({
+            orderId: pendingFallback.order_id,
+            userId,
+            confirmationUrl: pendingFallback.confirmation_url || null,
+            targetServiceType: pendingFallback.target_service_type,
+            toPayRub: pendingFallback.to_pay_rub ?? pendingFallback.amount_rub ?? 0,
+            successMsg: pendingFallback.success_msg || "Оплата подтверждена",
+            onReload,
+            onTabSwitch,
+        });
+        return true;
+    }
+    return false;
+}
+
+function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
+    if (!res) {
+        showToast("Не удалось оформить платёж. Попробуйте ещё раз.", "error");
+        return;
+    }
+    if (res.fulfillment_error || res.fulfillment_failed) {
+        showToast(res.fulfillment_error || "Не удалось активировать подписку. Средства сохранены на балансе.", "error");
+        onReload();
+        return;
+    }
+    if (!res.confirmation_url) {
+        const st = String(res.status || "").toLowerCase();
+        if (st === "canceled" || st === "pending") {
+            showToast("Платёж не был завершён. Попробуйте оформить заново.", "error");
+            return;
+        }
+        if (res.service_type && res.service_type !== "topup") {
+            onTabSwitch("connect");
+        }
+        showToast(successMsg);
+        onReload();
+        return;
+    }
+
+    if (res.order_id) {
+        _savePendingOrder({
+            order_id: res.order_id,
+            target_service_type: res.target_service_type || res.service_type || null,
+            to_pay_rub: Number(res.to_pay_rub || 0),
+            success_msg: successMsg,
+            confirmation_url: res.confirmation_url,
+        });
+    }
+    openExternalLink(res.confirmation_url);
+    if (!res.order_id) {
+        showToast("Открываем страницу оплаты...");
+        return;
+    }
+
+    _openPaymentWaitModal({
+        orderId: res.order_id,
+        confirmationUrl: res.confirmation_url,
+        targetServiceType: res.target_service_type || res.service_type || null,
+        toPayRub: Number(res.to_pay_rub || 0),
+        successMsg,
+        onReload,
+        onTabSwitch,
+    });
 }
 
 export function openTopupModal(minTopup, onReload, onTabSwitch, initialAmount = null) {
@@ -343,6 +620,7 @@ export function openTopupModal(minTopup, onReload, onTabSwitch, initialAmount = 
 
 export function openStandardPlanModal(d, mode, onReload, helpers) {
     const { getStdGraceInfo, safeFormatDate = _uiSafeFormatDate, serverNowMs, onTabSwitch } = helpers || {};
+    const isRenew = mode === "renew";
     const std = d.standard || {};
     const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
     const availBal = Math.max(0, Number(bal.total || 0));
@@ -994,6 +1272,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
     const topupBlocked = Boolean(d.topup_blocked);
     const topupDisabled = Boolean(d.financial_hold || d.payments_maintenance || topupBlocked);
     const base = Number(pricing.wi_base_price_rub || 250);
+    const wiBaseGb = Number(pricing.wi_base_traffic_gb || 50);
     const extra = Number(pricing.wi_extra_device_price_rub || 200);
     const curLimit = Math.max(1, Number(wi.device_limit || 1));
     const isActivePeriod = Boolean(
@@ -1055,14 +1334,14 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
             })() : ""}
         `}
         <div class="field">
-            <span id="wiPurchaseDevicesLabel" style="font-size:12px; color:var(--text-secondary);">${isRenew ? "Количество слотов на новый период (+30 дн.)" : "Количество устройств (по 50 ГБ на слот)"}</span>
+            <span id="wiPurchaseDevicesLabel" style="font-size:12px; color:var(--text-secondary);">${isRenew ? "Количество слотов на новый период (+30 дн.)" : `Количество устройств (по ${wiBaseGb} ГБ на слот)`}</span>
             <div class="price-tile-grid" role="group" aria-labelledby="wiPurchaseDevicesLabel">
                 ${[1, 2, 3].map((n) => {
                     const p = base + (n - 1) * extra;
                     const isDisabled = isActivePeriod && n < curLimit;
                     return `
                         <button type="button" class="price-tile ${devices === n ? "active" : ""}" aria-pressed="${devices === n ? "true" : "false"}" data-wi-cnt="${n}" ${isDisabled ? "disabled" : ""}>
-                            <span class="price-tile-top">${n} устр. · ${n * 50} ГБ</span>
+                            <span class="price-tile-top">${n} устр. · ${n * wiBaseGb} ГБ</span>
                             <span class="price-tile-price">${p} ₽</span>
                         </button>
                     `;
@@ -1128,7 +1407,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
             if (nextWiExpStr) {
                 quoteLines.push(`<div class="quote-line"><span>Активно после продления</span><strong>до ${escapeHtml(nextWiExpStr)}</strong></div>`);
             }
-            quoteLines.push(`<div class="quote-line"><span>Трафик</span><strong>+${devices * 50} ГБ к текущему остатку</strong></div>`);
+            quoteLines.push(`<div class="quote-line"><span>Трафик</span><strong>+${devices * wiBaseGb} ГБ к текущему остатку</strong></div>`);
         }
         if (discount > 0) {
             quoteLines.push(`<div class="quote-line"><span>Приветственная скидка</span><strong style="color:var(--accent-emerald);">-${discount} ₽</strong></div>`);
@@ -1221,6 +1500,7 @@ export function openWiManageModal(d, onReload, helpers, initialPackGb = null) {
     const minTopup = Number(pricing.min_topup_rub || 20);
     const wiCurLimit = Number(wi.device_limit || 1);
     const wiMaxDevices = pricing.wi_max_devices || 3;
+    const wiBaseGb = Number(pricing.wi_base_traffic_gb || 50);
     const wiPacks = pricing.wi_topup_packs || [];
     const wiLimitBytes = Math.max(0, Number(wi.traffic_limit_bytes || 0));
     const wiRemBytes = wi.available_traffic_bytes != null
@@ -1471,7 +1751,7 @@ export function openWiManageModal(d, onReload, helpers, initialPackGb = null) {
             const target = Number(b.dataset.modalWiDg);
             showConfirmModal({
                 title: "Снизить число слотов?",
-                message: `Со следующего периода${wiExpStr ? ` (${wiExpStr})` : ""} лимит уменьшится до ${target} устр. (${target * 50} ГБ). До конца текущего срока сохранится ${wiCurLimit} устр.`,
+                message: `Со следующего периода${wiExpStr ? ` (${wiExpStr})` : ""} лимит уменьшится до ${target} устр. (${target * wiBaseGb} ГБ). До конца текущего срока сохранится ${wiCurLimit} устр.`,
                 confirmText: `Снизить до ${target} устр.`,
                 cancelText: "Отмена",
                 onConfirm: async () => {

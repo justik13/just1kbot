@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
 import html
 import logging
@@ -13,7 +14,7 @@ import uuid
 from aiohttp import web
 from cachetools import TTLCache
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from bot.miniapp.auth import require_authenticated_user
 from bot.miniapp.schemas import (
@@ -36,6 +37,7 @@ from config.constants import (
     STANDARD_PLANS,
     VPN_ACCESS_GRACE_HOURS,
     WHITE_INTERNET_BASE_PRICE_RUB,
+    WHITE_INTERNET_BASE_TRAFFIC_BYTES,
     WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB,
     WHITE_INTERNET_MAX_DEVICE_LIMIT,
     WHITE_INTERNET_TOPUP_PACKS,
@@ -411,10 +413,44 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
             else 0
         )
 
+        pending_cutoff = now - timedelta(hours=2)
+        paid_cutoff = now - timedelta(minutes=15)
+        recent_order = await session.scalar(
+            select(Order)
+            .where(
+                Order.user_id == user.id,
+                Order.external_id.isnot(None),
+                or_(
+                    and_(Order.status == "pending", Order.created_at >= pending_cutoff),
+                    and_(
+                        Order.status == "paid",
+                        Order.paid_at.isnot(None),
+                        Order.paid_at >= paid_cutoff,
+                    ),
+                ),
+            )
+            .order_by(Order.created_at.desc())
+            .limit(1)
+        )
+        latest_pending_order: dict[str, Any] | None = None
+        if recent_order is not None:
+            p_meta = recent_order.metadata_ if isinstance(recent_order.metadata_, dict) else {}
+            p_auto = p_meta.get("auto_purchase") if isinstance(p_meta.get("auto_purchase"), dict) else {}
+            latest_pending_order = {
+                "order_id": str(recent_order.id),
+                "status": recent_order.status,
+                "service_type": recent_order.service_type,
+                "target_service_type": p_auto.get("service_type") or recent_order.service_type,
+                "amount_rub": int(recent_order.amount_rub or 0),
+                "auto_purchase_status": p_meta.get("auto_purchase_status"),
+                "auto_purchase_error": p_meta.get("auto_purchase_error"),
+            }
+
         return web.json_response({
             "ok": True,
             "server_now": now.isoformat(),
             "user_profile": {
+                "telegram_id": int(user.telegram_id),
                 "created_at": user.created_at.isoformat() if user.created_at else None,
                 "total_traffic_bytes": max(0, int(user.total_traffic_bytes or 0))
                 + max(0, int(user.total_wi_traffic_bytes or 0)),
@@ -480,6 +516,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                     for days, (base, step) in sorted(STANDARD_PLANS.items())
                 },
                 "wi_base_price_rub": int(WHITE_INTERNET_BASE_PRICE_RUB),
+                "wi_base_traffic_gb": max(1, int(WHITE_INTERNET_BASE_TRAFFIC_BYTES // (1024**3))),
                 "wi_extra_device_price_rub": int(WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB),
                 "wi_max_devices": WHITE_INTERNET_MAX_DEVICE_LIMIT,
                 "wi_topup_packs": [
@@ -490,6 +527,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
             "devices": devices,
             "referrals": referrals,
             "history": [_serialize_ledger_entry(e) for e in history_rows],
+            "latest_pending_order": latest_pending_order,
         })
 
 

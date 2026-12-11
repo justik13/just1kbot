@@ -3483,12 +3483,15 @@ body.is-reordering * {
 }
 
 .platform-pills-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    display: flex;
+    flex-wrap: wrap;
+    flex-wrap: balance;
     gap: 8px;
 }
 
 .platform-pills-grid .pill-btn {
+    flex: 1 1 92px;
+    min-inline-size: 0;
     justify-content: center;
     padding: 0 8px;
 }
@@ -3698,10 +3701,6 @@ body.is-reordering * {
 
     .seg-btn {
         min-width: 0;
-    }
-
-    .platform-pills-grid {
-        grid-template-columns: 1fr 1fr;
     }
 }
 
