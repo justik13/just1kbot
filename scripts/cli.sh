@@ -1116,6 +1116,14 @@ cmd_update_post() {
         fi
     fi
 
+    # Single-file bind mount (./Caddyfile:/etc/caddy/Caddyfile:ro) keeps pointing
+    # to the old inode after `git pull` replaces Caddyfile. Force-recreating caddy
+    # ensures the running container mounts the updated Caddyfile.
+    local need_caddy_recreate="false"
+    if [[ -n "$rollback_commit" ]] && git diff --name-only "$rollback_commit"..HEAD -- Caddyfile 2>/dev/null | grep -q .; then
+        need_caddy_recreate="true"
+    fi
+
     info "Шаг 5/6. Запуск обновлённых сервисов..."
     ensure_subscription_domains_caddy
     if [[ "$need_network_recreate" == "true" ]]; then
@@ -1125,6 +1133,10 @@ cmd_update_post() {
         dc_up --remove-orphans
     else
         dc_up --remove-orphans
+        if [[ "$need_caddy_recreate" == "true" ]]; then
+            info "Обновлён Caddyfile — пересоздаю контейнер caddy для подхвата нового inode..."
+            dc_up --no-deps --force-recreate caddy
+        fi
     fi
 
     info "Шаг 6/6. Проверка статуса здоровья сервисов (Healthcheck)..."
