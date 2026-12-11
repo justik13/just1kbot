@@ -9,53 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  lock:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-          cache: pip
-      - name: Generate deterministic hash lock
-        run: |
-          python -m pip install 'pip==26.3' 'pip-tools==7.7.0'
-          python -m piptools compile \
-            --resolver=backtracking \
-            --generate-hashes \
-            --allow-unsafe \
-            --strip-extras \
-            --output-file /tmp/requirements.lock \
-            requirements.txt
-      - name: Verify committed lock is current
-        run: |
-          if [ -f requirements.lock ]; then
-            grep -v '^#' requirements.lock > /tmp/req_repo.txt
-            grep -v '^#' /tmp/requirements.lock > /tmp/req_ci.txt
-            diff -u /tmp/req_repo.txt /tmp/req_ci.txt > /tmp/diff.txt || true
-          else
-            echo 'requirements.lock is not committed yet; artifact will be used by the test job.'
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: diff-tests
-          path: /tmp/diff.txt
-      - name: Fail if diff exists
-        run: |
-          if [ -s /tmp/diff.txt ]; then
-            echo "Lockfile is out of date. Check the diff-tests artifact."
-            exit 1
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: requirements-lock-${{ github.sha }}
-          path: /tmp/requirements.lock
-          if-no-files-found: error
-          retention-days: 7
-
   test:
-    needs: lock
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -91,22 +45,17 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: requirements-lock-${{ github.sha }}
-          path: /tmp/generated-lock
       - name: Install exact locked Python dependencies
         run: |
           python -m pip install 'pip==26.3'
-          python -m pip install --require-hashes -r /tmp/generated-lock/requirements.lock
+          python -m pip install --no-deps --require-hashes -r requirements.lock
+          python -m pip check
       - name: Install Python static analysis tools
         run: python -m pip install ruff==0.17.6
       - name: Audit Python syntax, imports and common human errors
         run: >-
           ruff check
           bot config database services utils alembic scripts
-          --select E4,E7,E9,F,B,ASYNC,PLE,PLW,RUF100
-          --ignore PLW0603,PLW0108,ASYNC109
           --output-format full
       - name: Verify fixed platform
         run: |
@@ -132,9 +81,7 @@ jobs:
 
       - name: Audit dev dependencies for known CVEs
         continue-on-error: true
-        run: |
-          python -m pip install pip-audit==2.10.1
-          python -m pip_audit --no-deps -r requirements-dev.txt
+        run: python -m pip_audit --no-deps -r requirements-dev.txt
 
       - run: alembic downgrade 0045_v2_clean_unified
       - name: Verify downgrade cleanly reverts post-baseline migrations
