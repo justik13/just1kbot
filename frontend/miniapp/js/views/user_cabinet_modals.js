@@ -330,41 +330,59 @@ function _openPaymentWaitModal({
 
 export async function resumePendingPaymentOrder(d, onReload, onTabSwitch) {
     const stored = _loadPendingOrder();
-    const serverPending = d && d.latest_pending_order;
-    const candidate = stored || (serverPending && serverPending.order_id ? serverPending : null);
-    if (!candidate || !candidate.order_id) return false;
-
-    try {
-        const st = await api.checkOrderStatus(candidate.order_id);
-        if (st.status === "paid") {
-            _applyPaidOrderResult({
-                st,
-                orderId: candidate.order_id,
-                targetServiceType: candidate.target_service_type,
-                toPayRub: candidate.to_pay_rub ?? candidate.amount_rub,
-                successMsg: candidate.success_msg || "Оплата подтверждена",
-                onReload,
-                onTabSwitch,
-            });
-            return true;
-        }
-        if (st.status === "pending") {
-            _openPaymentWaitModal({
-                orderId: candidate.order_id,
-                confirmationUrl: candidate.confirmation_url || null,
-                targetServiceType: candidate.target_service_type,
-                toPayRub: candidate.to_pay_rub ?? candidate.amount_rub ?? 0,
-                successMsg: candidate.success_msg || "Оплата подтверждена",
-                onReload,
-                onTabSwitch,
-            });
-            return true;
-        }
-        _clearPendingOrder(candidate.order_id);
-        return false;
-    } catch {
-        return false;
+    const serverPending = d && d.latest_pending_order && d.latest_pending_order.order_id
+        ? d.latest_pending_order
+        : null;
+    const candidates = [];
+    if (stored && serverPending && String(stored.order_id) === String(serverPending.order_id)) {
+        candidates.push({ ...serverPending, ...stored });
+    } else {
+        if (stored && stored.order_id) candidates.push(stored);
+        if (serverPending) candidates.push(serverPending);
     }
+    if (!candidates.length) return false;
+
+    let pendingFallback = null;
+    for (const candidate of candidates) {
+        try {
+            const st = await api.checkOrderStatus(candidate.order_id);
+            if (st.status === "paid") {
+                _applyPaidOrderResult({
+                    st,
+                    orderId: candidate.order_id,
+                    targetServiceType: candidate.target_service_type,
+                    toPayRub: candidate.to_pay_rub ?? candidate.amount_rub,
+                    successMsg: candidate.success_msg || "Оплата подтверждена",
+                    onReload,
+                    onTabSwitch,
+                });
+                return true;
+            }
+            if (st.status === "pending") {
+                if (!pendingFallback || (serverPending && String(candidate.order_id) === String(serverPending.order_id))) {
+                    pendingFallback = candidate;
+                }
+                continue;
+            }
+            _clearPendingOrder(candidate.order_id);
+        } catch {
+            /* try remaining candidate */
+        }
+    }
+
+    if (pendingFallback) {
+        _openPaymentWaitModal({
+            orderId: pendingFallback.order_id,
+            confirmationUrl: pendingFallback.confirmation_url || null,
+            targetServiceType: pendingFallback.target_service_type,
+            toPayRub: pendingFallback.to_pay_rub ?? pendingFallback.amount_rub ?? 0,
+            successMsg: pendingFallback.success_msg || "Оплата подтверждена",
+            onReload,
+            onTabSwitch,
+        });
+        return true;
+    }
+    return false;
 }
 
 function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
