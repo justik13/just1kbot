@@ -281,7 +281,7 @@ export function formatRelativeTime(iso, nowMs = Date.now()) {
     if (!d) return "—";
     const refNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
     const diffSec = Math.floor((refNow - d.getTime()) / 1000);
-    if (diffSec < 0) return "только что";
+    if (diffSec <= -120) return formatDate(iso);
     if (diffSec < 60) return "только что";
     const diffMin = Math.floor(diffSec / 60);
     if (diffMin < 60) return `${diffMin} мин назад`;

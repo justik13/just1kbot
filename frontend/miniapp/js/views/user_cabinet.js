@@ -1421,7 +1421,6 @@ function _renderTariffsTab(body, d, reload, root) {
         });
     }
     bindNyEventBanner(body, _makeNyModalOptions(d, reload, root));
-    _bindDisclosurePills(body);
 }
 
 /** Привязать переключатель автопродления с защитой от двойного нажатия. */
@@ -1470,7 +1469,7 @@ function _bindDisclosurePills(container) {
 function _getDeviceActivityInfo(dev, nowMs) {
     const raw = dev && dev.last_seen_at ? String(dev.last_seen_at) : "";
     const relFull = raw ? formatRelativeTime(raw, nowMs) : "";
-    const relShort = relFull ? relFull.split(",")[0].trim() : "";
+    const relShort = relFull && relFull !== "—" ? relFull.split(",")[0].trim() : "";
     const exact = raw ? safeFormatDate(raw) : "";
     return { relShort, exact };
 }

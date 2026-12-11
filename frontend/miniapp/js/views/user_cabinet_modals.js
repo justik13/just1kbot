@@ -1812,7 +1812,7 @@ export function openSlotReplaceModal(slotTitle, targetDev, activeDevices, applyF
                 const osText = [dev.platform, dev.os_version].filter(Boolean).join(" ");
                 const meta = [osText, dev.app_version].filter(Boolean).join(" · ");
                 const rawSeen = dev.last_seen_at ? formatRelativeTime(dev.last_seen_at, nowMs) : "";
-                const seenShort = rawSeen ? rawSeen.split(",")[0].trim() : "";
+                const seenShort = rawSeen && rawSeen !== "—" ? rawSeen.split(",")[0].trim() : "";
                 return `
                     <button type="button" class="item-row" data-replace-from="${escapeHtml(dev.hwid)}" style="text-align:left; cursor:pointer; align-items:center; flex-direction:row; justify-content:space-between; gap:12px; padding:12px; border-color:rgba(255,255,255,0.25);">
                         <div style="min-width:0; flex:1;">
