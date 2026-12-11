@@ -73,29 +73,57 @@ function _calcProjectedExpiryIso(currentExpiresAt, addDays, nowMs) {
     return new Date(baseMs + Number(addDays || 0) * 86400 * 1000).toISOString();
 }
 
-const _PENDING_ORDER_KEY = "j1k_pending_order_v1";
+const _PENDING_ORDER_KEY_PREFIX = "j1k_pending_order_v1";
+const _ACKED_PAID_ORDER_KEY_PREFIX = "j1k_acked_paid_order_v1";
 const _PENDING_ORDER_TTL_MS = 2 * 3600 * 1000;
 
-function _savePendingOrder(record) {
+function _resolveStorageUserId(d = null) {
+    const profileId = d && d.user_profile && d.user_profile.telegram_id;
+    if (profileId != null && String(profileId).trim()) {
+        return String(profileId).trim();
+    }
+    const tgId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
+    if (tgId != null && String(tgId).trim()) {
+        return String(tgId).trim();
+    }
+    return "";
+}
+
+function _pendingOrderStorageKey(userId = "") {
+    return userId ? `${_PENDING_ORDER_KEY_PREFIX}_${userId}` : _PENDING_ORDER_KEY_PREFIX;
+}
+
+function _ackedPaidOrderStorageKey(userId = "") {
+    return userId ? `${_ACKED_PAID_ORDER_KEY_PREFIX}_${userId}` : _ACKED_PAID_ORDER_KEY_PREFIX;
+}
+
+function _savePendingOrder(record, userId = "") {
     try {
         if (!record || !record.order_id) return;
+        const scopedId = userId || _resolveStorageUserId();
         localStorage.setItem(
-            _PENDING_ORDER_KEY,
-            JSON.stringify({ ...record, saved_at: Date.now() })
+            _pendingOrderStorageKey(scopedId),
+            JSON.stringify({ ...record, user_id: scopedId || null, saved_at: Date.now() })
         );
     } catch {
         /* ignore storage failures */
     }
 }
 
-function _loadPendingOrder() {
+function _loadPendingOrder(userId = "") {
     try {
-        const raw = localStorage.getItem(_PENDING_ORDER_KEY);
+        const scopedId = userId || _resolveStorageUserId();
+        const key = _pendingOrderStorageKey(scopedId);
+        const raw = localStorage.getItem(key);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
         if (!parsed || !parsed.order_id) return null;
+        if (scopedId && parsed.user_id && String(parsed.user_id) !== String(scopedId)) {
+            localStorage.removeItem(key);
+            return null;
+        }
         if (parsed.saved_at && (Date.now() - Number(parsed.saved_at)) > _PENDING_ORDER_TTL_MS) {
-            localStorage.removeItem(_PENDING_ORDER_KEY);
+            localStorage.removeItem(key);
             return null;
         }
         return parsed;
@@ -104,31 +132,67 @@ function _loadPendingOrder() {
     }
 }
 
-function _clearPendingOrder(orderId = null) {
+function _clearPendingOrder(orderId = null, userId = "") {
     try {
+        const scopedId = userId || _resolveStorageUserId();
+        const key = _pendingOrderStorageKey(scopedId);
         if (!orderId) {
-            localStorage.removeItem(_PENDING_ORDER_KEY);
+            localStorage.removeItem(key);
             return;
         }
-        const cur = _loadPendingOrder();
+        const cur = _loadPendingOrder(scopedId);
         if (cur && String(cur.order_id) === String(orderId)) {
-            localStorage.removeItem(_PENDING_ORDER_KEY);
+            localStorage.removeItem(key);
         }
     } catch {
         /* ignore storage failures */
     }
 }
 
+function _markPaidOrderAcked(orderId, userId = "") {
+    try {
+        if (!orderId) return;
+        const scopedId = userId || _resolveStorageUserId();
+        localStorage.setItem(
+            _ackedPaidOrderStorageKey(scopedId),
+            JSON.stringify({ order_id: String(orderId), acked_at: Date.now() })
+        );
+    } catch {
+        /* ignore storage failures */
+    }
+}
+
+function _isPaidOrderAcked(orderId, userId = "") {
+    try {
+        if (!orderId) return false;
+        const scopedId = userId || _resolveStorageUserId();
+        const key = _ackedPaidOrderStorageKey(scopedId);
+        const raw = localStorage.getItem(key);
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.order_id) return false;
+        if (parsed.acked_at && (Date.now() - Number(parsed.acked_at)) > _PENDING_ORDER_TTL_MS) {
+            localStorage.removeItem(key);
+            return false;
+        }
+        return String(parsed.order_id) === String(orderId);
+    } catch {
+        return false;
+    }
+}
+
 function _applyPaidOrderResult({
     st,
     orderId,
+    userId = "",
     targetServiceType,
     toPayRub,
     successMsg,
     onReload,
     onTabSwitch,
 }) {
-    _clearPendingOrder(orderId);
+    _clearPendingOrder(orderId, userId);
+    _markPaidOrderAcked(orderId, userId);
     const autoStatus = String(st.auto_purchase_status || "").toLowerCase();
     if (autoStatus === "insufficient_balance" || autoStatus === "failed") {
         const creditedRub = Number(st.amount_rub || toPayRub || 0);
@@ -163,6 +227,7 @@ function _applyPaidOrderResult({
 
 function _openPaymentWaitModal({
     orderId,
+    userId = "",
     confirmationUrl = null,
     targetServiceType = null,
     toPayRub = 0,
@@ -231,6 +296,7 @@ function _openPaymentWaitModal({
                 _applyPaidOrderResult({
                     st,
                     orderId,
+                    userId,
                     targetServiceType,
                     toPayRub,
                     successMsg,
@@ -241,7 +307,7 @@ function _openPaymentWaitModal({
             }
             if (st.status === "canceled") {
                 cleanup();
-                _clearPendingOrder(orderId);
+                _clearPendingOrder(orderId, userId);
                 hintEl.textContent = "Платёж отменён или истёк. Попробуйте оформить заказ заново.";
                 if (reopenBtn) reopenBtn.hidden = true;
                 checkBtn.hidden = true;
@@ -249,7 +315,7 @@ function _openPaymentWaitModal({
             }
             if (st.status === "refunded" || st.status === "partially_refunded") {
                 cleanup();
-                _clearPendingOrder(orderId);
+                _clearPendingOrder(orderId, userId);
                 hintEl.textContent = "Платёж возвращён. Если нужно, оформите заказ заново.";
                 if (reopenBtn) reopenBtn.hidden = true;
                 checkBtn.hidden = true;
@@ -329,27 +395,51 @@ function _openPaymentWaitModal({
 }
 
 export async function resumePendingPaymentOrder(d, onReload, onTabSwitch) {
-    const stored = _loadPendingOrder();
-    const serverPending = d && d.latest_pending_order && d.latest_pending_order.order_id
+    const userId = _resolveStorageUserId(d);
+    const stored = _loadPendingOrder(userId);
+    const serverOrder = d && d.latest_pending_order && d.latest_pending_order.order_id
         ? d.latest_pending_order
         : null;
     const candidates = [];
-    if (stored && serverPending && String(stored.order_id) === String(serverPending.order_id)) {
-        candidates.push({ ...serverPending, ...stored });
+    if (stored && serverOrder && String(stored.order_id) === String(serverOrder.order_id)) {
+        candidates.push({
+            ...stored,
+            ...serverOrder,
+            confirmation_url: stored.confirmation_url || null,
+            success_msg: stored.success_msg || null,
+        });
     } else {
+        if (serverOrder) candidates.push(serverOrder);
         if (stored && stored.order_id) candidates.push(stored);
-        if (serverPending) candidates.push(serverPending);
     }
     if (!candidates.length) return false;
 
     let pendingFallback = null;
     for (const candidate of candidates) {
+        if (_isPaidOrderAcked(candidate.order_id, userId)) {
+            _clearPendingOrder(candidate.order_id, userId);
+            continue;
+        }
+        if (String(candidate.status || "").toLowerCase() === "paid") {
+            _applyPaidOrderResult({
+                st: candidate,
+                orderId: candidate.order_id,
+                userId,
+                targetServiceType: candidate.target_service_type,
+                toPayRub: candidate.to_pay_rub ?? candidate.amount_rub,
+                successMsg: candidate.success_msg || "Оплата подтверждена",
+                onReload,
+                onTabSwitch,
+            });
+            return true;
+        }
         try {
             const st = await api.checkOrderStatus(candidate.order_id);
             if (st.status === "paid") {
                 _applyPaidOrderResult({
                     st,
                     orderId: candidate.order_id,
+                    userId,
                     targetServiceType: candidate.target_service_type,
                     toPayRub: candidate.to_pay_rub ?? candidate.amount_rub,
                     successMsg: candidate.success_msg || "Оплата подтверждена",
@@ -359,20 +449,23 @@ export async function resumePendingPaymentOrder(d, onReload, onTabSwitch) {
                 return true;
             }
             if (st.status === "pending") {
-                if (!pendingFallback || (serverPending && String(candidate.order_id) === String(serverPending.order_id))) {
+                if (!pendingFallback || (serverOrder && String(candidate.order_id) === String(serverOrder.order_id))) {
                     pendingFallback = candidate;
                 }
                 continue;
             }
-            _clearPendingOrder(candidate.order_id);
-        } catch {
-            /* try remaining candidate */
+            _clearPendingOrder(candidate.order_id, userId);
+        } catch (err) {
+            if (err && (err.status === 400 || err.status === 404)) {
+                _clearPendingOrder(candidate.order_id, userId);
+            }
         }
     }
 
     if (pendingFallback) {
         _openPaymentWaitModal({
             orderId: pendingFallback.order_id,
+            userId,
             confirmationUrl: pendingFallback.confirmation_url || null,
             targetServiceType: pendingFallback.target_service_type,
             toPayRub: pendingFallback.to_pay_rub ?? pendingFallback.amount_rub ?? 0,

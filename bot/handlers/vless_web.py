@@ -436,21 +436,25 @@ def _render_vless_landing_html(
         )
     else:
         backup_html = ""
+    eff_device_limit = max(1, int(device_limit or 1))
     repls_active = {
         "{page_title}": html.escape(effective_title),
         "{tier}": html.escape(tier),
         "{tariff_badge_html}": badge_html,
-        "{device_limit}": str(device_limit or 1),
+        "{device_limit}": str(eff_device_limit),
         "{status_pill_cls}": html.escape(status_pill_cls),
         "{status_pill_text}": html.escape(status_pill_text),
         "{status_notice_html}": notice_html,
         "{backup_sub_block}": backup_html,
     }
-    return re.sub(
+    rendered = re.sub(
         r"\{(?:page_title|tier|tariff_badge_html|device_limit|status_pill_cls|status_pill_text|status_notice_html|backup_sub_block)\}",
         lambda m: repls_active[m.group(0)],
         get_vless_landing_active_html(),
     )
+    if eff_device_limit == 1:
+        rendered = rendered.replace("до 1 устройств", "до 1 устройства")
+    return rendered
 
 
 

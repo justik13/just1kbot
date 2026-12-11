@@ -130,10 +130,20 @@ function _renderPlatformGuideContent(sectionData, selectedMethodId, guideData) {
     return parts.join("");
 }
 
-function _renderFaqContent(faqItems, deviceLimit) {
+function _formatDeviceLimitUpTo(count) {
+    const n = Math.max(1, Number(count || 1));
+    return n === 1 ? "до 1 устройства" : `до ${n} устройств`;
+}
+
+function _renderFaqContent(faqItems, deviceLimitPhrase) {
+    const fallbackPhrase = _formatDeviceLimitUpTo(2);
+    const phrase = String(deviceLimitPhrase || fallbackPhrase);
     return (faqItems || [])
         .map((item, idx) => {
-            const answer = String(item.a_html || "").replace("{device_limit}", String(deviceLimit || 2));
+            const rawAnswer = String(item.a_html || "");
+            const answer = rawAnswer.includes("до {device_limit} устройств")
+                ? rawAnswer.replace("до {device_limit} устройств", phrase)
+                : rawAnswer.replace("{device_limit}", phrase);
             return `
                 <details class="guide-details" ${idx === 0 ? "open" : ""}>
                     <summary class="guide-summary">
@@ -214,13 +224,13 @@ export function renderUserGuidesView(root, state, data, onBack) {
     const wiActive = Boolean(wi.has_period || wi.active);
     const stdLimit = Number(std.device_limit || 2);
     const wiLimit = Number(wi.device_limit || 1);
-    let faqDeviceLimit = String(stdLimit);
+    let faqDeviceLimit = _formatDeviceLimitUpTo(stdLimit);
     if (stdActive && wiActive) {
         faqDeviceLimit = stdLimit === wiLimit
-            ? String(stdLimit)
-            : `${stdLimit} («Стандарт») / ${wiLimit} («Белый интернет»)`;
+            ? _formatDeviceLimitUpTo(stdLimit)
+            : `${_formatDeviceLimitUpTo(stdLimit)} («Стандарт») и ${_formatDeviceLimitUpTo(wiLimit)} («Белый интернет»)`;
     } else if (wiActive && !stdActive) {
-        faqDeviceLimit = String(wiLimit);
+        faqDeviceLimit = _formatDeviceLimitUpTo(wiLimit);
     }
 
     let subTabsHtml = "";

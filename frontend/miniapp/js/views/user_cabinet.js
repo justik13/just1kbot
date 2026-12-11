@@ -508,15 +508,13 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
 }
 
 function _buildGuideHtml({ defaultOpen = false, stepNum = null } = {}) {
-    const platformLabels = { ios: "iOS", android: "Android", windows: "Windows", macos: "macOS" };
-    const summaryPlatformLabel = _state.platform === "linux"
-        ? "Linux"
-        : (platformLabels[_state.platform] || "iOS");
+    const platformLabels = { ios: "iOS", android: "Android", windows: "Windows", macos: "macOS", linux: "Linux" };
     const platformIcons = {
         ios: `<svg class="pill-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>`,
         android: `<svg class="pill-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="7" width="14" height="11" rx="2"/><path d="M8 7V5a4 4 0 0 1 8 0v2"/><line x1="9" y1="3" x2="7.5" y2="1.5"/><line x1="15" y1="3" x2="16.5" y2="1.5"/><line x1="9" y1="11" x2="9.01" y2="11"/><line x1="15" y1="11" x2="15.01" y2="11"/></svg>`,
         windows: `<svg class="pill-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>`,
         macos: `<svg class="pill-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg>`,
+        linux: `<svg class="pill-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
     };
     const clients = getPlatformApps(_state.platform);
     const titlePrefix = stepNum != null ? `<span class="step-badge-sm" aria-hidden="true">${stepNum}</span>` : "";
@@ -524,7 +522,7 @@ function _buildGuideHtml({ defaultOpen = false, stepNum = null } = {}) {
     return `
         <details class="guide-details guide-details-prominent" id="connectGuide"${defaultOpen ? " open" : ""}>
             <summary class="guide-summary">
-                <span class="guide-summary-title">${titlePrefix}<span>${stepNum != null ? "Установите приложение" : `Скачать приложение (${summaryPlatformLabel})`}</span></span>
+                <span class="guide-summary-title">${titlePrefix}<span>${stepNum != null ? "Установите приложение" : `Скачать приложение (${platformLabels[_state.platform] || "iOS"})`}</span></span>
                 <span class="disclosure-pill"><span>${defaultOpen ? "Свернуть" : "Открыть"}</span>${_ICONS.chevronDown}</span>
             </summary>
             <div class="guide-body">

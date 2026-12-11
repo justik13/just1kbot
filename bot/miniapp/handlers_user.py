@@ -14,7 +14,7 @@ import uuid
 from aiohttp import web
 from cachetools import TTLCache
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from bot.miniapp.auth import require_authenticated_user
 from bot.miniapp.schemas import (
@@ -414,32 +414,43 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
         )
 
         pending_cutoff = now - timedelta(hours=2)
-        pending_order = await session.scalar(
+        paid_cutoff = now - timedelta(minutes=15)
+        recent_order = await session.scalar(
             select(Order)
             .where(
                 Order.user_id == user.id,
-                Order.status == "pending",
                 Order.external_id.isnot(None),
-                Order.created_at >= pending_cutoff,
+                or_(
+                    and_(Order.status == "pending", Order.created_at >= pending_cutoff),
+                    and_(
+                        Order.status == "paid",
+                        Order.paid_at.isnot(None),
+                        Order.paid_at >= paid_cutoff,
+                    ),
+                ),
             )
             .order_by(Order.created_at.desc())
             .limit(1)
         )
         latest_pending_order: dict[str, Any] | None = None
-        if pending_order is not None:
-            p_meta = pending_order.metadata_ if isinstance(pending_order.metadata_, dict) else {}
+        if recent_order is not None:
+            p_meta = recent_order.metadata_ if isinstance(recent_order.metadata_, dict) else {}
             p_auto = p_meta.get("auto_purchase") if isinstance(p_meta.get("auto_purchase"), dict) else {}
             latest_pending_order = {
-                "order_id": str(pending_order.id),
-                "service_type": pending_order.service_type,
-                "target_service_type": p_auto.get("service_type") or pending_order.service_type,
-                "amount_rub": int(pending_order.amount_rub or 0),
+                "order_id": str(recent_order.id),
+                "status": recent_order.status,
+                "service_type": recent_order.service_type,
+                "target_service_type": p_auto.get("service_type") or recent_order.service_type,
+                "amount_rub": int(recent_order.amount_rub or 0),
+                "auto_purchase_status": p_meta.get("auto_purchase_status"),
+                "auto_purchase_error": p_meta.get("auto_purchase_error"),
             }
 
         return web.json_response({
             "ok": True,
             "server_now": now.isoformat(),
             "user_profile": {
+                "telegram_id": int(user.telegram_id),
                 "created_at": user.created_at.isoformat() if user.created_at else None,
                 "total_traffic_bytes": max(0, int(user.total_traffic_bytes or 0))
                 + max(0, int(user.total_wi_traffic_bytes or 0)),
