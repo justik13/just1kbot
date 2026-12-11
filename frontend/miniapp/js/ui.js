@@ -275,12 +275,13 @@ export function parseDate(value) {
     return Number.isFinite(d.getTime()) ? d : null;
 }
 
-export function formatRelativeTime(iso) {
+export function formatRelativeTime(iso, nowMs = Date.now()) {
     if (!iso) return "—";
     const d = parseDate(iso);
     if (!d) return "—";
-    const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
-    if (diffSec < 0) return formatDate(iso);
+    const refNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+    const diffSec = Math.floor((refNow - d.getTime()) / 1000);
+    if (diffSec <= -120) return formatDate(iso);
     if (diffSec < 60) return "только что";
     const diffMin = Math.floor(diffSec / 60);
     if (diffMin < 60) return `${diffMin} мин назад`;
@@ -736,6 +737,7 @@ export function showConfirmModal({
     p.style.lineHeight = "1.5";
     p.style.fontSize = "13px";
     p.style.margin = "0";
+    p.style.whiteSpace = "pre-line";
     p.textContent = message;
 
     const btnGroup = document.createElement("div");

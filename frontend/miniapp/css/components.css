@@ -1613,6 +1613,41 @@ dialog.modal-dialog::backdrop {
     overflow: hidden;
 }
 
+.wi-onboarding-details::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+}
+
+.wi-onboarding-details:not([open])::details-content {
+    block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .wi-onboarding-details::details-content {
+        transition: block-size, content-visibility, display;
+        transition-duration: 0.24s;
+        transition-timing-function: ease-out;
+        transition-behavior: allow-discrete;
+    }
+}
+
+.wi-guide-list {
+    margin: 0;
+    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+}
+
+.wi-guide-list strong {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
 .guide-details.guide-details-prominent {
     border-color: var(--border-strong);
     background: var(--bg-surface);
@@ -2265,6 +2300,12 @@ details[open] > summary .disclosure-pill svg {
     align-items: center;
     gap: 12px;
     min-width: 0;
+    flex: 1;
+}
+
+.device-info-body {
+    min-width: 0;
+    flex: 1;
 }
 
 .device-icon-box {
@@ -2279,6 +2320,27 @@ details[open] > summary .disclosure-pill svg {
 
 .device-icon-box.is-bi {
     color: var(--text-primary);
+}
+
+.device-name-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+}
+
+.device-name-row > .device-name {
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.device-seen {
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .device-meta {

@@ -3,6 +3,7 @@ import {
     copyText,
     escapeHtml,
     formatBytesGb,
+    formatRelativeTime,
     isPermanentIso,
     openExternalLink,
     remountAppRoot,
@@ -34,6 +35,23 @@ import {
 } from "../ny_event.js?v=2.8.0";
 import { getPlatformApps, loadGuidesData, renderUserGuidesView } from "./user_guides.js?v=2.8.0";
 
+function _consumeInitialTopupParam() {
+    try {
+        const params = new URLSearchParams(window.location.search || "");
+        const raw = params.get("topup");
+        if (!raw) return null;
+        const parsed = Number.parseInt(raw, 10);
+        params.delete("topup");
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash || ""}`;
+        window.history.replaceState(null, "", nextUrl);
+        if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100000) return null;
+        return parsed;
+    } catch {
+        return null;
+    }
+}
+
 const _state = {
     tab: null,
     platform: _detectPlatform(),
@@ -48,6 +66,7 @@ const _state = {
     guideIosMethod: "region",
     guideAndroidMethod: "play",
     guideDesktopMethod: null,
+    pendingTopupAmount: _consumeInitialTopupParam(),
 };
 
 let _dashReqId = 0;
@@ -1288,6 +1307,20 @@ function _renderTariffsTab(body, d, reload, root) {
         </section>
 
         ${showBalanceBelowPlans ? balanceCardHtml : ""}
+
+        <details class="guide-details wi-onboarding-details" id="tariffsCompareDetails">
+            <summary class="guide-summary">
+                <span class="guide-summary-title"><span>В чём разница между тарифами</span></span>
+                <span class="disclosure-pill"><span>Открыть</span>${_ICONS.chevronDown}</span>
+            </summary>
+            <div class="guide-body">
+                <ul class="wi-guide-list">
+                    <li><strong>Стандарт:</strong> безлимитный трафик для Wi-Fi, дома и обычной мобильной сети.</li>
+                    <li><strong>Белый интернет:</strong> пакет ГБ для мобильной сети при строгих ограничениях.</li>
+                    <li><strong>Оба вместе:</strong> дома и на Wi-Fi работает «Стандарт» без расхода ГБ, а в мобильной сети переключайтесь на «Белый интернет» в INCY или Happ.</li>
+                </ul>
+            </div>
+        </details>
     `;
 
     const checkCanPay = () => {
@@ -1332,6 +1365,16 @@ function _renderTariffsTab(body, d, reload, root) {
             }
         });
     });
+
+    _bindDisclosurePills(body);
+
+    if (_state.pendingTopupAmount != null) {
+        const prefill = _state.pendingTopupAmount;
+        _state.pendingTopupAmount = null;
+        if (!payDisabled && !topupBlocked) {
+            _openTopupModal(minTopup, reload, modalHelpers.onTabSwitch, Math.max(minTopup, prefill));
+        }
+    }
 
     const stdBuyBtn = body.querySelector("#stdBuyBtn");
     if (stdBuyBtn) stdBuyBtn.addEventListener("click", () => {
@@ -1411,8 +1454,29 @@ function _bindAutoRenewToggle(chk, scope, stateKey, onChanged = null) {
     });
 }
 
+function _bindDisclosurePills(container) {
+    if (!container) return;
+    container.querySelectorAll("details.wi-onboarding-details").forEach((el) => {
+        const sync = () => {
+            const lbl = el.querySelector(":scope > summary .disclosure-pill > span");
+            if (lbl) lbl.textContent = el.open ? "Свернуть" : "Открыть";
+        };
+        sync();
+        el.addEventListener("toggle", sync);
+    });
+}
+
+function _getDeviceActivityInfo(dev, nowMs) {
+    const raw = dev && dev.last_seen_at ? String(dev.last_seen_at) : "";
+    const relFull = raw ? formatRelativeTime(raw, nowMs) : "";
+    const relShort = relFull && relFull !== "—" ? relFull.split(",")[0].trim() : "";
+    const exact = raw ? safeFormatDate(raw) : "";
+    return { relShort, exact };
+}
+
 function _buildDevicesSectionHtml(d) {
     const devices = [...(d.devices || [])].sort((a, b) => (a.id || 0) - (b.id || 0));
+    const nowMs = _serverNowMs();
     const std = d.standard || {};
     const stdActive = Boolean(!d.financial_hold && std && std.active);
     const wi = d.wi || {};
@@ -1454,8 +1518,7 @@ function _buildDevicesSectionHtml(d) {
             const isBi = Boolean(wiActive && dev.is_bi_assigned);
 
             const leftMeta = meta || shortHwid;
-            const dateLabel = safeFormatDate(dev.last_seen_at);
-            const metaLine = [leftMeta, dateLabel].filter(Boolean).join(" · ");
+            const activity = _getDeviceActivityInfo(dev, nowMs);
             const trafficHtml = renderDeviceTrafficHtml(dev, {
                 hasStd: stdActive,
                 hasBi: wiActive,
@@ -1505,9 +1568,12 @@ function _buildDevicesSectionHtml(d) {
                     <div class="device-top">
                         <div class="device-info">
                             <div class="device-icon-box ${isBi && needBiToggles ? "is-bi" : ""}">${devIcon}</div>
-                            <div style="min-width:0;">
-                                <div class="device-name">${escapeHtml(label)}</div>
-                                <div class="device-meta">${escapeHtml(metaLine)}</div>
+                            <div class="device-info-body">
+                                <div class="device-name-row">
+                                    <div class="device-name">${escapeHtml(label)}</div>
+                                    ${activity.relShort ? `<span class="device-seen"${activity.exact ? ` title="${escapeHtml(`Последняя активность: ${activity.exact}`)}"` : ""}>${escapeHtml(activity.relShort)}</span>` : ""}
+                                </div>
+                                <div class="device-meta">${escapeHtml(leftMeta)}</div>
                             </div>
                         </div>
                         <button type="button" class="btn btn-icon btn-danger" data-del="${escapeHtml(dev.hwid)}" data-name="${escapeHtml(label)}" aria-label="Удалить ${escapeHtml(label)}" title="Удалить">${_ICONS.trash}</button>
@@ -1561,19 +1627,33 @@ function _buildDevicesSectionHtml(d) {
 }
 
 function _bindDevicesEvents(container, d, reload) {
+    const devices = [...(d?.devices || [])].sort((a, b) => (a.id || 0) - (b.id || 0));
+
     container.querySelectorAll("[data-del]").forEach((btn) => {
         btn.addEventListener("click", () => {
+            const hwid = btn.dataset.del;
+            const dev = devices.find((item) => item.hwid === hwid) || null;
             const devName = btn.dataset.name || "это устройство";
+            const nowMs = _serverNowMs();
+            const act = _getDeviceActivityInfo(dev, nowMs);
+            const osText = dev ? [dev.platform, dev.os_version].filter(Boolean).join(" ") : "";
+            const detailParts = [
+                osText,
+                act.relShort ? `последняя активность: ${act.relShort}` : "",
+            ].filter(Boolean);
+            const message = detailParts.length
+                ? `«${devName}» потеряет доступ к подключению. Вы сможете добавить его снова позже.\n\n${detailParts.join(" · ")}`
+                : `«${devName}» потеряет доступ к подключению. Вы сможете добавить его снова позже.`;
             showConfirmModal({
                 title: "Удалить устройство?",
-                message: `«${devName}» потеряет доступ к подключению. Вы сможете добавить его снова позже.`,
+                message,
                 confirmText: "Удалить",
                 cancelText: "Отмена",
                 isDestructive: true,
                 onConfirm: async () => {
                     btn.disabled = true;
                     try {
-                        await api.deleteDevice(btn.dataset.del);
+                        await api.deleteDevice(hwid);
                         showToast("Устройство удалено");
                         await reload();
                     } catch (err) {
@@ -1630,7 +1710,6 @@ function _bindDevicesEvents(container, d, reload) {
         });
     }
 
-    const devices = [...(d?.devices || [])].sort((a, b) => (a.id || 0) - (b.id || 0));
     const stdLimit = Number((d?.standard && d.standard.device_limit) || 2);
     const wiLimit = Number((d?.wi && d.wi.device_limit) || 1);
     const activeStdDevices = devices.filter((dev) => dev.is_std_assigned);
@@ -1686,7 +1765,7 @@ function _bindDevicesEvents(container, d, reload) {
                         });
                         return;
                     }
-                    _openSlotReplaceModal(slotTitle, targetDev, activeDevices, applyFn, reload, chipClass);
+                    _openSlotReplaceModal(slotTitle, targetDev, activeDevices, applyFn, reload, chipClass, _serverNowMs());
                     return;
                 }
 

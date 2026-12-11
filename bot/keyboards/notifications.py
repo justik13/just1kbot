@@ -29,9 +29,15 @@ def get_action_notification_keyboard(
     text: str,
     tab: str = "connect",
     miniapp_url: str | None = None,
+    extra_params: dict[str, str | int] | None = None,
 ) -> InlineKeyboardMarkup:
     """Single WebApp button opening Mini App at specified tab."""
-    target_url = _build_miniapp_url({"tab": tab} if tab else None, miniapp_url=miniapp_url)
+    params: dict[str, str | int] = {}
+    if tab:
+        params["tab"] = tab
+    if extra_params:
+        params.update(extra_params)
+    target_url = _build_miniapp_url(params or None, miniapp_url=miniapp_url)
 
     builder = InlineKeyboardBuilder()
     builder.button(
@@ -46,11 +52,22 @@ def get_pre_expiry_keyboard() -> InlineKeyboardMarkup:
     return get_action_notification_keyboard(texts.BTN_RENEW_ACCESS, tab="tariffs")
 
 
+def get_pre_expiry_autorenew_ok_keyboard() -> InlineKeyboardMarkup:
+    return get_action_notification_keyboard(texts.BTN_OPEN_CABINET, tab="tariffs")
+
+
 def get_post_expiry_keyboard() -> InlineKeyboardMarkup:
     return get_action_notification_keyboard(texts.BTN_RESUME_ACCESS, tab="tariffs")
 
 
-def get_autorenew_failed_keyboard() -> InlineKeyboardMarkup:
+def get_autorenew_failed_keyboard(topup_amount: int | None = None) -> InlineKeyboardMarkup:
+    amount = int(topup_amount or 0)
+    if amount > 0:
+        return get_action_notification_keyboard(
+            f"Пополнить {amount} ₽",
+            tab="tariffs",
+            extra_params={"topup": amount},
+        )
     return get_action_notification_keyboard(texts.BTN_TOPUP_BALANCE, tab="tariffs")
 
 
