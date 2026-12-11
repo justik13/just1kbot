@@ -1135,7 +1135,7 @@ cmd_update_post() {
         dc_up --remove-orphans
         if [[ "$need_caddy_recreate" == "true" ]]; then
             info "Обновлён Caddyfile — пересоздаю контейнер caddy для подхвата нового inode..."
-            dc_up --force-recreate caddy
+            dc_up --no-deps --force-recreate caddy
         fi
     fi
 
