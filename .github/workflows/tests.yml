@@ -68,6 +68,8 @@ jobs:
       - name: Check frontend JavaScript syntax
         run: find frontend/miniapp/js bot/templates/vless_landing/js -type f -name '*.js' -print0 | xargs -0 -n1 node --check
       - run: alembic upgrade head
+      - name: Verify database and domain invariants
+        run: python scripts/audit_invariants.py
       - name: Legal compliance stop-word audit
         run: python scripts/audit_stop_words.py
       - name: Run unit tests

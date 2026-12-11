@@ -23,16 +23,22 @@ from database.models import (
 )
 
 
-def test_alembic_single_head_and_migration_parent():
+def test_alembic_single_head_and_linear_chain():
     repo_root = Path(__file__).resolve().parents[1]
     cfg = Config(str(repo_root / "alembic.ini"))
     cfg.set_main_option("script_location", str(repo_root / "alembic"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
     assert len(heads) == 1, f"Expected exactly 1 Alembic head, found {heads}"
-    head_rev = script.get_revision(heads[0])
-    assert head_rev.revision == "0054_simplify_wi_sync"
-    assert head_rev.down_revision == "0053_user_device_traffic"
+    bases = script.get_bases()
+    assert len(bases) == 1, f"Expected exactly 1 Alembic base, found {bases}"
+    revisions = list(script.walk_revisions(base="base", head="heads"))
+    assert revisions, "Expected non-empty Alembic revision history"
+    assert revisions[0].revision == heads[0]
+    for rev in revisions:
+        assert not isinstance(rev.down_revision, (tuple, list)), (
+            f"Merge migration unexpected in linear chain: {rev.revision} -> {rev.down_revision}"
+        )
 
 
 def test_models_orm_columns_and_defaults():
