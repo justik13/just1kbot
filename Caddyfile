@@ -18,7 +18,14 @@ http:// {
 	encode zstd gzip
 	log {
 		output stdout
-		format console
+		format filter {
+			wrap console
+			fields {
+				request>headers>X-Telegram-Init-Data delete
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+			}
+		}
 	}
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"

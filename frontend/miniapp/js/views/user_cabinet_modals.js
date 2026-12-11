@@ -76,11 +76,22 @@ function _calcProjectedExpiryIso(currentExpiresAt, addDays, nowMs) {
 const _PENDING_ORDER_KEY_PREFIX = "j1k_pending_order_v1";
 const _ACKED_PAID_ORDER_KEY_PREFIX = "j1k_acked_paid_order_v1";
 const _PENDING_ORDER_TTL_MS = 2 * 3600 * 1000;
+let _cachedStorageUserId = "";
+
+export function syncPendingOrderUserId(rawId) {
+    if (rawId != null && String(rawId).trim()) {
+        _cachedStorageUserId = String(rawId).trim();
+    }
+}
 
 function _resolveStorageUserId(d = null) {
     const profileId = d && d.user_profile && d.user_profile.telegram_id;
     if (profileId != null && String(profileId).trim()) {
-        return String(profileId).trim();
+        _cachedStorageUserId = String(profileId).trim();
+        return _cachedStorageUserId;
+    }
+    if (_cachedStorageUserId) {
+        return _cachedStorageUserId;
     }
     const tgId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
     if (tgId != null && String(tgId).trim()) {
@@ -190,6 +201,7 @@ function _applyPaidOrderResult({
     successMsg,
     onReload,
     onTabSwitch,
+    alreadyFresh = false,
 }) {
     _clearPendingOrder(orderId, userId);
     _markPaidOrderAcked(orderId, userId);
@@ -214,15 +226,24 @@ function _applyPaidOrderResult({
             onTabSwitch("tariffs");
             onReload({ tab: "tariffs" });
         });
-        onReload({ forceFetch: true });
+        if (!alreadyFresh) {
+            onReload({ forceFetch: true });
+        }
         return;
     }
     const targetSvc = targetServiceType || st.service_type;
-    if (targetSvc && targetSvc !== "topup") {
+    const switchToConnect = Boolean(targetSvc && targetSvc !== "topup");
+    if (switchToConnect) {
         onTabSwitch("connect");
     }
     showToast(successMsg || "Оплата подтверждена");
-    onReload({ forceFetch: true });
+    if (alreadyFresh) {
+        if (switchToConnect) {
+            onReload({ localOnly: true, tab: "connect" });
+        }
+    } else {
+        onReload({ forceFetch: true });
+    }
 }
 
 function _openPaymentWaitModal({
@@ -430,6 +451,7 @@ export async function resumePendingPaymentOrder(d, onReload, onTabSwitch) {
                 successMsg: candidate.success_msg || "Оплата подтверждена",
                 onReload,
                 onTabSwitch,
+                alreadyFresh: true,
             });
             return true;
         }

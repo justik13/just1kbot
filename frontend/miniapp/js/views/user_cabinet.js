@@ -22,6 +22,7 @@ import {
     openWiManageModal as _openWiManageModal,
     openWiPurchaseModal as _openWiPurchaseModal,
     resumePendingPaymentOrder as _resumePendingPaymentOrder,
+    syncPendingOrderUserId as _syncPendingOrderUserId,
 } from "./user_cabinet_modals.js?v=2.8.0";
 import {
     bindNyEventBanner,
@@ -237,6 +238,7 @@ export async function prefetchCabinetBalance() {
         const [data] = await _fetchDashboardBundle();
         if (!data) return;
         _state.data = data;
+        _syncPendingOrderUserId(data?.user_profile?.telegram_id);
         _syncServerClock(data);
         syncTopbarProfilePreview(data);
     } catch {
@@ -275,7 +277,7 @@ export async function loadAndRenderUserCabinet(initialRoot, options = {}) {
         }
     };
 
-    const hasCached = Boolean(_state.data && !options.forceFetch);
+    const hasCached = Boolean(_state.data);
     const currentDisplayedTab = root?.querySelector("#userTabBody")?.dataset?.tab;
     if (hasCached) {
         resolveDefaultTab(_state.data);
@@ -297,6 +299,7 @@ export async function loadAndRenderUserCabinet(initialRoot, options = {}) {
         const liveRoot = document.getElementById("appRoot");
         if (reqId !== _dashReqId || !isActive() || !liveRoot || !liveRoot.isConnected) return;
         _state.data = data;
+        _syncPendingOrderUserId(data?.user_profile?.telegram_id);
         _syncServerClock(data);
         resolveDefaultTab(data);
 
@@ -314,12 +317,23 @@ export async function loadAndRenderUserCabinet(initialRoot, options = {}) {
             });
         }
         if (options.checkPendingPayment) {
-            const onReload = (extraOpts = {}) => loadAndRenderUserCabinet(document.getElementById("appRoot") || liveRoot, {
-                ...(persistentLoadOptions || {}),
-                resetTab: false,
-                skipStaleRender: !extraOpts.tab,
-                ...extraOpts,
-            });
+            const onReload = (extraOpts = {}) => {
+                if (extraOpts.localOnly && _state.data) {
+                    if (extraOpts.tab) _state.tab = extraOpts.tab;
+                    _render(document.getElementById("appRoot") || liveRoot, {
+                        loadOptions: persistentLoadOptions,
+                        preserveScroll: false,
+                        remount: Boolean(extraOpts.tab),
+                    });
+                    return;
+                }
+                return loadAndRenderUserCabinet(document.getElementById("appRoot") || liveRoot, {
+                    ...(persistentLoadOptions || {}),
+                    resetTab: false,
+                    skipStaleRender: !extraOpts.tab,
+                    ...extraOpts,
+                });
+            };
             void _resumePendingPaymentOrder(data, onReload, (tab) => { _state.tab = tab; });
         }
     } catch (err) {
