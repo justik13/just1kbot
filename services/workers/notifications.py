@@ -1,7 +1,9 @@
 import asyncio
 import logging
+import math
 import time
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup
@@ -13,6 +15,7 @@ from bot.keyboards.notifications import (
     get_action_notification_keyboard,
     get_autorenew_failed_keyboard,
     get_post_expiry_keyboard,
+    get_pre_expiry_autorenew_ok_keyboard,
     get_pre_expiry_keyboard,
 )
 from bot.texts import (
@@ -22,6 +25,10 @@ from bot.texts.runtime.notifications import (
     NOTIFY_1D,
     NOTIFY_2H,
     NOTIFY_3D,
+    NOTIFY_AUTORENEW_STATUS_OFF,
+    NOTIFY_AUTORENEW_STATUS_ON_GENERIC,
+    NOTIFY_AUTORENEW_STATUS_ON_OK,
+    NOTIFY_AUTORENEW_STATUS_ON_SHORTFALL,
     NOTIFY_EXPIRED,
     NOTIFY_STANDARD_AUTORENEWED,
     NOTIFY_WI_AUTORENEWED,
@@ -30,6 +37,7 @@ from bot.texts.runtime.notifications import (
     TIME_SOON_LABEL,
 )
 from config.constants import (
+    MIN_TOPUP_RUB,
     NOTIFICATION_INTERVAL,
     WORKER_ERROR_SLEEP_INTERVAL,
 )
@@ -277,6 +285,102 @@ async def _has_active_pending_order(
     return pending_id is not None
 
 
+def _compute_autorenew_shortfall(
+    due_rub: int | Decimal,
+    available: int | Decimal,
+    debt: int | Decimal,
+) -> tuple[int, int, str]:
+    """Return (shortfall_rub, suggested_topup_rub, debt_part) for insufficient-balance alerts."""
+    due_dec = Decimal(str(due_rub or 0))
+    avail_dec = max(Decimal("0"), Decimal(str(available or 0)))
+    debt_dec = max(Decimal("0"), Decimal(str(debt or 0)))
+    missing_dec = max(Decimal("0"), debt_dec + due_dec - avail_dec)
+    shortfall_rub = max(1, int(math.ceil(missing_dec))) if missing_dec > 0 else 0
+    topup_amount = max(int(MIN_TOPUP_RUB), shortfall_rub) if shortfall_rub > 0 else int(MIN_TOPUP_RUB)
+    debt_rub = int(math.ceil(debt_dec)) if debt_dec > 0 else 0
+    debt_part = f", задолженность {debt_rub} ₽" if debt_rub > 0 else ""
+    return shortfall_rub, topup_amount, debt_part
+
+
+async def _build_pre_expiry_autorenew_addon(
+    session: AsyncSession,
+    user: User,
+    *,
+    service: str,
+    auto_renew_enabled: bool,
+    vless_sub: VlessSubscription | None = None,
+    wi_sub=None,
+) -> tuple[str, InlineKeyboardMarkup]:
+    """Build brief auto-renew status suffix and CTA keyboard for pre-expiry reminders."""
+    if not auto_renew_enabled:
+        return NOTIFY_AUTORENEW_STATUS_OFF, get_pre_expiry_keyboard()
+
+    if user.financial_hold:
+        return NOTIFY_AUTORENEW_STATUS_ON_GENERIC, get_pre_expiry_keyboard()
+
+    try:
+        from config.tariffs import calculate_wi_tier_price
+        from database.repositories.account_ledger_repo import get_account_balance
+        from services.order_service import OrderService
+        from services.subscription import SubscriptionService
+
+        due_rub: int | None = None
+        if service == "white_internet" and wi_sub is not None:
+            eff_limit = int(wi_sub.pending_device_limit or wi_sub.device_limit or 1)
+            due_rub = int(calculate_wi_tier_price(eff_limit))
+        elif service == "standard" and vless_sub is not None:
+            has_pending_downgrade = vless_sub.pending_device_limit is not None
+            if has_pending_downgrade:
+                std_limit = max(2, int(vless_sub.pending_device_limit))
+            else:
+                std_limit = max(2, await SubscriptionService.get_effective_device_limit(session, user))
+            quote = await OrderService.quote_standard_change(
+                session,
+                user.id,
+                std_limit,
+                30,
+                operation="renew",
+                allow_early_downgrade=has_pending_downgrade,
+            )
+            if not quote.get("blocked_reason") and quote.get("due_rub") is not None:
+                due_rub = int(quote["due_rub"])
+
+        if due_rub is None:
+            return NOTIFY_AUTORENEW_STATUS_ON_GENERIC, get_pre_expiry_keyboard()
+
+        bal = await get_account_balance(session, user_id=user.id)
+        avail_rub = max(0, int(bal.available))
+        if bal.debt > 0 or bal.available < due_rub:
+            shortfall_rub, topup_amount, debt_part = _compute_autorenew_shortfall(
+                due_rub, bal.available, bal.debt
+            )
+            return (
+                NOTIFY_AUTORENEW_STATUS_ON_SHORTFALL.format(
+                    shortfall_rub=shortfall_rub,
+                    due_rub=due_rub,
+                    available_rub=avail_rub,
+                    debt_part=debt_part,
+                ),
+                get_autorenew_failed_keyboard(topup_amount=topup_amount),
+            )
+
+        return (
+            NOTIFY_AUTORENEW_STATUS_ON_OK.format(
+                due_rub=due_rub,
+                available_rub=avail_rub,
+            ),
+            get_pre_expiry_autorenew_ok_keyboard(),
+        )
+    except Exception as exc:
+        logger.warning(
+            "Failed to build pre-expiry auto-renew addon for user_id=%s (%s): %s",
+            user.id,
+            service,
+            exc,
+        )
+        return NOTIFY_AUTORENEW_STATUS_ON_GENERIC, get_pre_expiry_keyboard()
+
+
 async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
     """Automatically renew White Internet (priority) and Standard subscriptions from wallet balance."""
     from config.enums import WhiteInternetStatus
@@ -369,13 +473,18 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                         cache_key = ("wi", user.id)
                         if _autorenew_fail_notified.get(cache_key) != cycle_key and not user.is_bot_blocked:
                             _autorenew_fail_notified[cache_key] = cycle_key
+                            shortfall_rub, topup_amount, debt_part = _compute_autorenew_shortfall(
+                                due_rub, bal.available, bal.debt
+                            )
                             push_tg_id = user.telegram_id
                             push_text = NOTIFY_AUTORENEW_INSUFFICIENT_FUNDS.format(
                                 service="Белый Интернет",
                                 due_rub=int(due_rub),
-                                available_rub=int(bal.available),
+                                available_rub=max(0, int(bal.available)),
+                                debt_part=debt_part,
+                                shortfall_rub=shortfall_rub,
                             )
-                            push_kb = get_autorenew_failed_keyboard()
+                            push_kb = get_autorenew_failed_keyboard(topup_amount=topup_amount)
                     elif sub.pending_device_limit is not None and sub.expires_at > current_time:
                         # Do NOT cut paid device slots 24h early when a deferred downgrade is scheduled:
                         # warn about insufficient balance above, but wait until expires_at to charge.
@@ -521,13 +630,18 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                         cache_key = ("std", user.id)
                         if _autorenew_fail_notified.get(cache_key) != cycle_key and not user.is_bot_blocked:
                             _autorenew_fail_notified[cache_key] = cycle_key
+                            shortfall_rub, topup_amount, debt_part = _compute_autorenew_shortfall(
+                                due_rub, bal.available, bal.debt
+                            )
                             push_tg_id = user.telegram_id
                             push_text = NOTIFY_AUTORENEW_INSUFFICIENT_FUNDS.format(
                                 service="Стандарт",
                                 due_rub=due_rub,
-                                available_rub=int(bal.available),
+                                available_rub=max(0, int(bal.available)),
+                                debt_part=debt_part,
+                                shortfall_rub=shortfall_rub,
                             )
-                            push_kb = get_autorenew_failed_keyboard()
+                            push_kb = get_autorenew_failed_keyboard(topup_amount=topup_amount)
                     elif has_pending_downgrade and vless_sub.expires_at > current_time:
                         # Do NOT cut paid device slots 24h early when a deferred downgrade is scheduled:
                         # warn about insufficient balance above, but wait until expires_at to charge.
@@ -612,6 +726,7 @@ async def _send_pre_expiry_notifications(
         for uid in batch_ids:
             telegram_id: int | None = None
             msg: str | None = None
+            reply_kb: InlineKeyboardMarkup | None = None
             notification_type: str | None = None
             retry_count = 0
 
@@ -678,6 +793,18 @@ async def _send_pre_expiry_notifications(
                 if not msg or not notification_type:
                     continue
 
+                if not is_permanent_subscription(vless_sub.expires_at):
+                    addon_html, reply_kb = await _build_pre_expiry_autorenew_addon(
+                        session,
+                        user,
+                        service="standard",
+                        auto_renew_enabled=bool(vless_sub.auto_renew_enabled),
+                        vless_sub=vless_sub,
+                    )
+                    msg = f"{msg}{addon_html}"
+                else:
+                    reply_kb = get_pre_expiry_keyboard()
+
                 _maybe_reset_retry_on_type_change(
                     user,
                     notification_type,
@@ -699,7 +826,7 @@ async def _send_pre_expiry_notifications(
                     bot,
                     telegram_id,
                     msg,
-                    reply_markup=get_pre_expiry_keyboard(),
+                    reply_markup=reply_kb or get_pre_expiry_keyboard(),
                     parse_mode="HTML",
                     raise_forbidden=True,
                 )
@@ -965,6 +1092,7 @@ async def _send_white_internet_notifications(
             telegram_id: int | None = None
             notify_type: str | None = None
             msg: str | None = None
+            wi_reply_kb: InlineKeyboardMarkup | None = None
 
             async with session_scope() as session:
                 sub = await session.scalar(
@@ -1035,6 +1163,16 @@ async def _send_white_internet_notifications(
                         await session.flush()
                     continue
 
+                if notify_type != "expired":
+                    addon_html, wi_reply_kb = await _build_pre_expiry_autorenew_addon(
+                        session,
+                        user,
+                        service="white_internet",
+                        auto_renew_enabled=bool(sub.auto_renew_enabled),
+                        wi_sub=sub,
+                    )
+                    msg = f"{msg}{addon_html}"
+
                 target_user_id = user.id
                 telegram_id = user.telegram_id
 
@@ -1048,7 +1186,7 @@ async def _send_white_internet_notifications(
                 wi_kb = (
                     get_post_expiry_keyboard()
                     if notify_type == "expired"
-                    else get_pre_expiry_keyboard()
+                    else (wi_reply_kb or get_pre_expiry_keyboard())
                 )
                 await safe_send_message(
                     bot,

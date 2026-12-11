@@ -1613,6 +1613,41 @@ dialog.modal-dialog::backdrop {
     overflow: hidden;
 }
 
+.wi-onboarding-details::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+}
+
+.wi-onboarding-details:not([open])::details-content {
+    block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .wi-onboarding-details::details-content {
+        transition: block-size, content-visibility, display;
+        transition-duration: 0.24s;
+        transition-timing-function: ease-out;
+        transition-behavior: allow-discrete;
+    }
+}
+
+.wi-guide-list {
+    margin: 0;
+    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+}
+
+.wi-guide-list strong {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
 .guide-details.guide-details-prominent {
     border-color: var(--border-strong);
     background: var(--bg-surface);
@@ -2279,6 +2314,48 @@ details[open] > summary .disclosure-pill svg {
 
 .device-icon-box.is-bi {
     color: var(--text-primary);
+}
+
+.device-name-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.device-name-row > .device-name {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.device-activity-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.4;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.device-activity-badge.is-recent {
+    color: var(--accent-emerald);
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.25);
+}
+
+.device-activity-badge.is-recent .status-dot-sm {
+    background: var(--accent-emerald);
+}
+
+.device-activity-badge.is-stale {
+    color: var(--accent-amber);
+    background: rgba(245, 158, 11, 0.10);
+    border: 1px solid rgba(245, 158, 11, 0.24);
 }
 
 .device-meta {

@@ -2,6 +2,7 @@ import { api } from "../api.js?v=2.8.0";
 import {
     escapeHtml,
     formatBytesGb,
+    formatRelativeTime,
     isPermanentIso,
     newIdempotencyKey,
     openExternalLink,
@@ -1793,7 +1794,7 @@ export function openWiManageModal(d, onReload, helpers, initialPackGb = null) {
     updateView();
 }
 
-export function openSlotReplaceModal(slotTitle, targetDev, activeDevices, applyFn, onReplaced, chipClass = "chip-wi") {
+export function openSlotReplaceModal(slotTitle, targetDev, activeDevices, applyFn, onReplaced, chipClass = "chip-wi", nowMs = Date.now()) {
     const wrap = document.createElement("div");
     wrap.className = "field";
     wrap.style.gap = "12px";
@@ -1809,7 +1810,8 @@ export function openSlotReplaceModal(slotTitle, targetDev, activeDevices, applyF
             ${activeDevices.map((dev) => {
                 const label = dev.device_name || dev.platform || "Устройство";
                 const osText = [dev.platform, dev.os_version].filter(Boolean).join(" ");
-                const meta = [osText, dev.app_version].filter(Boolean).join(" · ");
+                const seenRel = dev.last_seen_at ? `Активно ${formatRelativeTime(dev.last_seen_at, nowMs)}` : "";
+                const meta = [osText, dev.app_version, seenRel].filter(Boolean).join(" · ");
                 return `
                     <button type="button" class="item-row" data-replace-from="${escapeHtml(dev.hwid)}" style="text-align:left; cursor:pointer; align-items:center; flex-direction:row; justify-content:space-between; gap:12px; padding:12px; border-color:rgba(255,255,255,0.25);">
                         <div style="min-width:0; flex:1;">

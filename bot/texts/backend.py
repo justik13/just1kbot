@@ -14,7 +14,8 @@ BTN_WRITE_SUPPORT = "Написать в поддержку"
 NOTIFY_AUTORENEW_INSUFFICIENT_FUNDS = """⚠️ <b>Автопродление не удалось: недостаточно средств</b>
 
 Для продления подписки «{service}» требуется <b>{due_rub} ₽</b>.
-Доступный баланс: <b>{available_rub} ₽</b>.
+Доступный баланс: <b>{available_rub} ₽</b>{debt_part}.
+Не хватает: <b>{shortfall_rub} ₽</b>.
 
 Пополните баланс, чтобы доступ не отключился."""
 

@@ -275,12 +275,13 @@ export function parseDate(value) {
     return Number.isFinite(d.getTime()) ? d : null;
 }
 
-export function formatRelativeTime(iso) {
+export function formatRelativeTime(iso, nowMs = Date.now()) {
     if (!iso) return "—";
     const d = parseDate(iso);
     if (!d) return "—";
-    const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
-    if (diffSec < 0) return formatDate(iso);
+    const refNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+    const diffSec = Math.floor((refNow - d.getTime()) / 1000);
+    if (diffSec < 0) return "только что";
     if (diffSec < 60) return "только что";
     const diffMin = Math.floor(diffSec / 60);
     if (diffMin < 60) return `${diffMin} мин назад`;
@@ -718,6 +719,7 @@ export function openModal(
 export function showConfirmModal({
     title = "Подтверждение",
     message = "",
+    warning = "",
     confirmText = "Подтвердить",
     cancelText = "Отмена",
     isDestructive = false,
@@ -736,7 +738,17 @@ export function showConfirmModal({
     p.style.lineHeight = "1.5";
     p.style.fontSize = "13px";
     p.style.margin = "0";
+    p.style.whiteSpace = "pre-line";
     p.textContent = message;
+
+    let warnEl = null;
+    if (warning) {
+        warnEl = document.createElement("div");
+        warnEl.className = "notice-box notice-warn notice-compact";
+        const warnSpan = document.createElement("span");
+        warnSpan.textContent = warning;
+        warnEl.append(warnSpan);
+    }
 
     const btnGroup = document.createElement("div");
     btnGroup.className = "btn-group";
@@ -759,7 +771,11 @@ export function showConfirmModal({
     okBtn.textContent = confirmText;
 
     btnGroup.append(cancelBtn, okBtn);
-    box.append(p, btnGroup);
+    if (warnEl) {
+        box.append(p, warnEl, btnGroup);
+    } else {
+        box.append(p, btnGroup);
+    }
 
     let busy = false;
     const close = openModal(title, box, {
