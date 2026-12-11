@@ -2,7 +2,6 @@
 # scripts/docker/backup.sh
 
 set -euo pipefail
-umask 077
 
 BACKUP_DIR="/backups"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
@@ -40,7 +39,6 @@ fi
 echo "Шифрование backup (atomic write)..."
 age -r "$BACKUP_AGE_RECIPIENT" -o "${ENCRYPTED_FILE}.tmp" "$BACKUP_FILE"
 mv -f "${ENCRYPTED_FILE}.tmp" "$ENCRYPTED_FILE"
-chmod 600 "$ENCRYPTED_FILE" 2>/dev/null || true
 rm -f "$BACKUP_FILE"
 
 # Optional independent remote storage. BACKUP_REMOTE_URI should be a HTTPS
