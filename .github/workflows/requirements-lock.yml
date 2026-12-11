@@ -28,6 +28,7 @@ jobs:
       - name: Regenerate deterministic hash lock
         run: |
           python -m pip install 'pip==26.3' 'pip-tools==7.7.0'
+          cp requirements.lock /tmp/requirements.lock
           python -m piptools compile \
             --resolver=backtracking \
             --generate-hashes \
@@ -55,4 +56,5 @@ jobs:
         run: |
           python -m venv /tmp/lock-check
           /tmp/lock-check/bin/python -m pip install 'pip==26.3'
-          /tmp/lock-check/bin/python -m pip install --require-hashes -r requirements.lock
+          /tmp/lock-check/bin/python -m pip install --no-deps --require-hashes -r requirements.lock
+          /tmp/lock-check/bin/python -m pip check
