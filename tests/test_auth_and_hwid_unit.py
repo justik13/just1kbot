@@ -14,11 +14,12 @@ from urllib.parse import urlencode
 import pytest
 from aiohttp.test_utils import make_mocked_request
 
-from bot.handlers import vless_web
+from bot.handlers import vless_web, webhook as webhook_handler
 from bot.handlers.webhook import _is_yookassa_ip
 from bot.miniapp.auth import require_admin_user, require_authenticated_user
 from config.enums import WhiteInternetStatus
 from database.repositories.user_devices_repo import calculate_daily_churn_limit
+from integrations.payment_gateways.yookassa import SucceededWebhookVerification
 from services.miniapp_auth_service import (
     InitDataExpiredError,
     authenticate_miniapp_request,
@@ -213,3 +214,67 @@ async def test_subscription_feed_rejects_bad_and_missing_hwid_and_limit_exceeded
             assert resp_limit.headers.get("Device-Limit") == "1"
             assert resp_limit.headers.get("Device-Active-Count") == "1"
             assert resp_limit.headers.get("x-hwid-max-devices-reached") == "true"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome", "expected_status"),
+    [
+        ("retry_timeout", 503),
+        ("retry_temp", 503),
+        ("retry_pending", 503),
+        ("retry_network", 503),
+        ("retry_error", 500),
+        ("reject_status", 400),
+        ("reject_amount", 400),
+    ],
+)
+async def test_yookassa_webhook_api_verification_outcomes(
+    monkeypatch: pytest.MonkeyPatch, outcome: str, expected_status: int
+):
+    monkeypatch.setenv("CI_TEST_MODE", "false")
+
+    class _DummyPreSession:
+        async def scalar(self, *_args, **_kwargs):
+            return None
+
+    class _DummyCtx:
+        async def __aenter__(self):
+            return _DummyPreSession()
+
+        async def __aexit__(self, *_args):
+            return None
+
+    payload = {
+        "type": "notification",
+        "event": "payment.succeeded",
+        "object": {
+            "id": "pay_verify_1",
+            "status": "succeeded",
+            "amount": {"value": "100.00", "currency": "RUB"},
+            "metadata": {"order_id": "11111111-1111-4111-8111-111111111111"},
+        },
+    }
+    req = make_mocked_request("POST", "/webhook/yookassa")
+    req.json = AsyncMock(return_value=payload)  # type: ignore[method-assign]
+
+    fake_gw = SimpleNamespace(
+        verify_succeeded_webhook=AsyncMock(
+            return_value=SucceededWebhookVerification(
+                outcome=outcome,
+                status_str="canceled" if outcome == "reject_status" else "pending",
+                detail="test_detail",
+            )
+        )
+    )
+
+    with (
+        patch.object(webhook_handler, "session_scope", lambda: _DummyCtx()),
+        patch.object(webhook_handler, "_is_yookassa_ip", return_value=True),
+        patch.object(webhook_handler, "_get_real_ip", return_value="185.71.76.5"),
+        patch("integrations.payment_gateways.factory.get_payment_gateway", return_value=fake_gw),
+    ):
+        resp = await webhook_handler.yookassa_webhook_handler(req)
+
+    assert resp.status == expected_status
+    fake_gw.verify_succeeded_webhook.assert_awaited_once()

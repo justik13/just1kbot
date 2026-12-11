@@ -308,7 +308,7 @@ async def test_live_pg_yookassa_webhook_topup_referral_idempotency_and_refund():
                     await s.rollback()
                     raise
 
-        def _make_yk_req(body: dict, ip: str) -> web.Request:
+        def _make_yk_req(body: dict) -> web.Request:
             req = make_mocked_request(
                 "POST",
                 "/webhook/yookassa",
@@ -324,14 +324,14 @@ async def test_live_pg_yookassa_webhook_topup_referral_idempotency_and_refund():
         ):
             # 1. Untrusted IP -> 404
             with patch.object(webhook_handler, "_get_real_ip", return_value="10.20.30.40"):
-                r_bad = await webhook_handler.yookassa_webhook_handler(_make_yk_req(pay_payload, "10.20.30.40"))
+                r_bad = await webhook_handler.yookassa_webhook_handler(_make_yk_req(pay_payload))
                 assert r_bad.status == 404
 
             # 2. Trusted IP payment.succeeded + duplicate delivery
             with patch.object(webhook_handler, "_get_real_ip", return_value="185.71.76.5"):
-                r_ok = await webhook_handler.yookassa_webhook_handler(_make_yk_req(pay_payload, "185.71.76.5"))
+                r_ok = await webhook_handler.yookassa_webhook_handler(_make_yk_req(pay_payload))
                 assert r_ok.status == 200
-                r_dup = await webhook_handler.yookassa_webhook_handler(_make_yk_req(pay_payload, "185.71.76.5"))
+                r_dup = await webhook_handler.yookassa_webhook_handler(_make_yk_req(pay_payload))
                 assert r_dup.status == 200
 
         async with sm() as session:
@@ -359,9 +359,9 @@ async def test_live_pg_yookassa_webhook_topup_referral_idempotency_and_refund():
             patch.object(webhook_handler, "_is_yookassa_ip", return_value=True),
             patch.object(webhook_handler, "_get_real_ip", return_value="185.71.76.5"),
         ):
-            r_ref = await webhook_handler.yookassa_webhook_handler(_make_yk_req(ref_payload, "185.71.76.5"))
+            r_ref = await webhook_handler.yookassa_webhook_handler(_make_yk_req(ref_payload))
             assert r_ref.status == 200
-            r_ref_dup = await webhook_handler.yookassa_webhook_handler(_make_yk_req(ref_payload, "185.71.76.5"))
+            r_ref_dup = await webhook_handler.yookassa_webhook_handler(_make_yk_req(ref_payload))
             assert r_ref_dup.status == 200
 
         async with sm() as session:
