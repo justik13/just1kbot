@@ -900,10 +900,12 @@ async def update_node_settings(
                 eff_reset_day = get_server_hosting_reset_day(extra)
                 curr_cycle = get_hosting_billing_cycle(now_utc(), eff_reset_day)
                 unit_bytes = get_server_hosting_unit_bytes(extra)
+                used_bytes = max(0, int(round(float(host_used_gb) * unit_bytes)))
                 extra["host_traffic_cycle"] = curr_cycle
-                extra["host_monthly_traffic_bytes"] = max(
-                    0, int(round(float(host_used_gb) * unit_bytes))
-                )
+                extra["host_monthly_traffic_bytes"] = used_bytes
+                if used_bytes == 0:
+                    extra["host_monthly_tx_bytes"] = 0
+                    extra["host_monthly_rx_bytes"] = 0
             if any(
                 v is not None
                 for v in (

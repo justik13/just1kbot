@@ -1371,7 +1371,7 @@ function _renderTariffsTab(body, d, reload, root) {
     if (_state.pendingTopupAmount != null) {
         const prefill = _state.pendingTopupAmount;
         _state.pendingTopupAmount = null;
-        if (!payDisabled && !topupBlocked) {
+        if (checkCanTopup()) {
             _openTopupModal(minTopup, reload, modalHelpers.onTabSwitch, Math.max(minTopup, prefill));
         }
     }
