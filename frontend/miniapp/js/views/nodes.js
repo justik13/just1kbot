@@ -1865,9 +1865,20 @@ function _nodeDiagnosticBadges(node) {
         }
     }
     const tl = node.traffic_limit && typeof node.traffic_limit === "object" ? node.traffic_limit : null;
-    if (tl && Number(tl.pct || 0) >= 80) {
-        const cls = tl.exceeded || Number(tl.pct) >= 95 ? "chip-err" : "chip-warn";
-        badges.push(`<span class="chip ${cls}">Трафик ${tl.pct}%</span>`);
+    if (tl && (Number(tl.limit_bytes || 0) > 0 || Number(tl.used_bytes || 0) > 0)) {
+        const unitBytes = Number(tl.unit_bytes) || (1024 ** 3);
+        const unitLabel = tl.unit === "gb" ? "ГБ" : "ГиБ";
+        const usedNum = Number(tl.used_bytes || 0) / unitBytes;
+        const usedStr = (usedNum >= 100 ? usedNum.toFixed(1) : usedNum.toFixed(2)).replace(/\.?0+$/, "");
+        if (Number(tl.limit_bytes || 0) > 0) {
+            const limitNum = Math.round(Number(tl.limit_bytes) / unitBytes);
+            const pctNum = Number(tl.pct || 0);
+            const pctStr = pctNum.toFixed(pctNum < 10 ? 1 : 0).replace(/\.0$/, "");
+            const cls = tl.exceeded || pctNum >= 95 ? "chip-err" : pctNum >= 80 ? "chip-warn" : "chip-muted";
+            badges.push(`<span class="chip ${cls}">Трафик ${usedStr}/${limitNum} ${unitLabel} (${pctStr}%)</span>`);
+        } else {
+            badges.push(`<span class="chip chip-muted">Трафик ${usedStr} ${unitLabel}</span>`);
+        }
     }
     const ssl = node.ssl_cert && typeof node.ssl_cert === "object" ? node.ssl_cert : null;
     if (ssl && ssl.days_left != null && Number.isFinite(Number(ssl.days_left)) && Number(ssl.days_left) < 14) {

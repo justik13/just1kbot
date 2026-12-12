@@ -48,7 +48,13 @@ from services.workers.node_monitor import (
 from services.xray_node_client import XrayNodeClient
 from utils.datetime_helpers import get_hosting_billing_cycle, now_utc
 from utils.security import is_safe_url, validate_public_fqdn
-from utils.traffic_helpers import get_server_hosting_reset_day, get_server_hosting_usage
+from utils.traffic_helpers import (
+    HOSTING_TRAFFIC_MODES,
+    HOSTING_TRAFFIC_UNITS,
+    get_server_hosting_reset_day,
+    get_server_hosting_unit_bytes,
+    get_server_hosting_usage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -276,20 +282,33 @@ def serialize_server_node(server: Server) -> dict[str, Any]:
         "traffic_limit": (
             {
                 "used_bytes": usage.host_bytes,
-                "limit_bytes": usage.limit_gb * (1024 ** 3) if usage.limit_gb and usage.limit_gb > 0 else 0,
+                "limit_bytes": usage.limit_gb * usage.unit_bytes if usage.limit_gb and usage.limit_gb > 0 else 0,
                 "limit_gb": usage.limit_gb or 0,
                 "pct": round(usage.pct, 1),
                 "exceeded": bool(
                     usage.limit_gb and usage.limit_gb > 0
-                    and usage.host_bytes >= usage.limit_gb * (1024 ** 3)
+                    and usage.host_bytes >= usage.limit_gb * usage.unit_bytes
                 ),
                 "reset_day": usage.reset_day,
+                "mode": usage.mode,
+                "unit": usage.unit,
+                "unit_bytes": usage.unit_bytes,
+                "tx_bytes": usage.tx_bytes,
+                "rx_bytes": usage.rx_bytes,
             }
-            if (usage := get_server_hosting_usage(extra)) and (usage.host_bytes > 0 or (usage.limit_gb and usage.limit_gb > 0))
+            if (usage := get_server_hosting_usage(extra))
+            and (
+                usage.host_bytes > 0
+                or (usage.limit_gb and usage.limit_gb > 0)
+                or usage.tx_bytes > 0
+                or usage.rx_bytes > 0
+            )
             else None
         ),
         "hosting_limit_gb": (usage.limit_gb or 0) if usage else 0,
         "hosting_reset_day": usage.reset_day if usage else get_server_hosting_reset_day(extra),
+        "hosting_traffic_mode": usage.mode if usage else "rx_tx",
+        "hosting_traffic_unit": usage.unit if usage else "gib",
         "last_apply": extra.get("last_apply") if isinstance(extra.get("last_apply"), dict) else None,
         "ssl_cert": extra.get("ssl_cert") if isinstance(extra.get("ssl_cert"), dict) else None,
         "bridge_health_state": (
@@ -688,6 +707,8 @@ async def update_node_settings(
     hosting_limit_gb: int | None = None,
     hosting_reset_day: int | None = None,
     host_used_gb: float | None = None,
+    hosting_traffic_mode: str | None = None,
+    hosting_traffic_unit: str | None = None,
 ) -> dict[str, Any]:
     """Update admin-editable node metadata and credentials, probing changed endpoints outside DB tx."""
     clean_url: str | None = None
@@ -785,6 +806,8 @@ async def update_node_settings(
             hosting_limit_gb,
             hosting_reset_day,
             host_used_gb,
+            hosting_traffic_mode,
+            hosting_traffic_unit,
         )
         manual_exclusions_changed = False
         if any(v is not None for v in extra_fields):
@@ -854,6 +877,16 @@ async def update_node_settings(
                         extra[key] = clean_val
                     else:
                         extra.pop(key, None)
+            if hosting_traffic_mode is not None:
+                norm_mode = str(hosting_traffic_mode).strip().lower()
+                if norm_mode not in HOSTING_TRAFFIC_MODES:
+                    raise AdminNodeServiceError("Unsupported hosting_traffic_mode", status_code=400)
+                extra["hosting_traffic_mode"] = norm_mode
+            if hosting_traffic_unit is not None:
+                norm_unit = str(hosting_traffic_unit).strip().lower()
+                if norm_unit not in HOSTING_TRAFFIC_UNITS:
+                    raise AdminNodeServiceError("Unsupported hosting_traffic_unit", status_code=400)
+                extra["hosting_traffic_unit"] = norm_unit
             if hosting_reset_day is not None:
                 extra["hosting_reset_day"] = max(1, min(31, int(hosting_reset_day)))
             if hosting_limit_gb is not None:
@@ -866,11 +899,21 @@ async def update_node_settings(
             if host_used_gb is not None:
                 eff_reset_day = get_server_hosting_reset_day(extra)
                 curr_cycle = get_hosting_billing_cycle(now_utc(), eff_reset_day)
+                unit_bytes = get_server_hosting_unit_bytes(extra)
                 extra["host_traffic_cycle"] = curr_cycle
                 extra["host_monthly_traffic_bytes"] = max(
-                    0, int(round(float(host_used_gb) * (1024 ** 3)))
+                    0, int(round(float(host_used_gb) * unit_bytes))
                 )
-            if any(v is not None for v in (hosting_limit_gb, hosting_reset_day, host_used_gb)):
+            if any(
+                v is not None
+                for v in (
+                    hosting_limit_gb,
+                    hosting_reset_day,
+                    host_used_gb,
+                    hosting_traffic_mode,
+                    hosting_traffic_unit,
+                )
+            ):
                 new_usage = get_server_hosting_usage(extra)
                 if new_usage.limit_gb is not None:
                     extra["hosting_alert_cycle"] = new_usage.current_cycle
