@@ -66,6 +66,10 @@ class DevicePriorityPayload(BaseModel):
     replace_hwid: str | None = Field(default=None, max_length=128)
 
 
+class WebAuthExchangePayload(BaseModel):
+    token: str = Field(..., min_length=16, max_length=256)
+
+
 class AddNodePayload(BaseModel):
     api_url: str = Field(..., min_length=8, max_length=500)
     api_key: str = Field(..., min_length=8, max_length=512)

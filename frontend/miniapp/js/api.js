@@ -1,7 +1,17 @@
 let _onInitDataExpired = null;
+let _onWebSessionExpired = null;
 
 export function setOnInitDataExpired(cb) {
     _onInitDataExpired = typeof cb === "function" ? cb : null;
+}
+
+export function setOnWebSessionExpired(cb) {
+    _onWebSessionExpired = typeof cb === "function" ? cb : null;
+}
+
+export function hasTelegramInitData() {
+    const tg = window.Telegram && window.Telegram.WebApp;
+    return Boolean(tg && tg.initData);
 }
 
 function getInitData() {
@@ -11,9 +21,11 @@ function getInitData() {
 
 async function requestJson(path, options = {}) {
     const { timeoutMs = 15000, ...fetchOptions } = options;
+    const initData = getInitData();
     const headers = {
         "Content-Type": "application/json",
-        "X-Telegram-Init-Data": getInitData(),
+        "X-Requested-With": "fetch",
+        ...(initData ? { "X-Telegram-Init-Data": initData } : {}),
         ...(fetchOptions.headers || {}),
     };
     const controller = new AbortController();
@@ -21,6 +33,7 @@ async function requestJson(path, options = {}) {
     let resp;
     try {
         resp = await fetch(path, {
+            credentials: "same-origin",
             ...fetchOptions,
             headers,
             signal: controller.signal,
@@ -56,6 +69,8 @@ async function requestJson(path, options = {}) {
         err.payload = data;
         if (resp.status === 401 && data.code === "init_data_expired") {
             if (_onInitDataExpired) _onInitDataExpired(err);
+        } else if (resp.status === 401 && data.code === "web_session_expired") {
+            if (_onWebSessionExpired) _onWebSessionExpired(err);
         }
         throw err;
     }
@@ -295,6 +310,24 @@ export const api = {
         }),
     createNyFriendPass: () =>
         requestJson("/api/app/user/ny-event/friend-pass", {
+            method: "POST",
+        }),
+    createWebLink: () =>
+        requestJson("/api/app/user/web-link", {
+            method: "POST",
+        }),
+    exchangeWebLogin: (token) =>
+        requestJson("/api/app/auth/exchange", {
+            method: "POST",
+            body: JSON.stringify({ token }),
+        }),
+    listWebSessions: () => requestJson("/api/app/user/web-sessions"),
+    logoutWebSession: () =>
+        requestJson("/api/app/user/web-sessions/logout", {
+            method: "POST",
+        }),
+    logoutAllWebSessions: () =>
+        requestJson("/api/app/user/web-sessions/logout-all", {
             method: "POST",
         }),
 };

@@ -316,7 +316,7 @@ export async function withButtonLoading(btn, loadingText, fn) {
 let _lastExternalUrl = "";
 let _lastExternalAt = 0;
 
-export function openExternalLink(url) {
+export function openExternalLink(url, { sameTabInBrowser = false } = {}) {
     if (!url) return;
     let target = String(url).trim();
     if (!/^(https?:|tg:)/i.test(target)) return;
@@ -336,8 +336,9 @@ export function openExternalLink(url) {
     }
     if (!/^(https?:\/\/|tg:)/i.test(target)) return;
     const tg = window.Telegram && window.Telegram.WebApp;
+    const hasTgContext = Boolean(tg && tg.initData);
     const isTgLink = /^https?:\/\/t\.me\//i.test(target);
-    if (isTgLink && tg && typeof tg.openTelegramLink === "function") {
+    if (hasTgContext && isTgLink && typeof tg.openTelegramLink === "function") {
         try {
             tg.openTelegramLink(target);
             return;
@@ -345,12 +346,33 @@ export function openExternalLink(url) {
             // Fallback to openLink / window.open
         }
     }
-    if (tg && typeof tg.openLink === "function" && /^https?:\/\//i.test(target)) {
+    if (hasTgContext && typeof tg.openLink === "function" && /^https?:\/\//i.test(target)) {
         try {
             tg.openLink(target);
             return;
         } catch {
             // Fallback
+        }
+    }
+    if (!hasTgContext && sameTabInBrowser && /^https?:\/\//i.test(target)) {
+        window.location.assign(target);
+        return;
+    }
+    window.open(target, "_blank", "noopener,noreferrer");
+}
+
+export function openInExternalBrowser(url) {
+    if (!url) return;
+    const target = String(url).trim();
+    if (!/^https?:\/\//i.test(target)) return;
+    const tg = window.Telegram && window.Telegram.WebApp;
+    const hasTgContext = Boolean(tg && tg.initData);
+    if (hasTgContext && typeof tg.openLink === "function") {
+        try {
+            tg.openLink(target, { try_instant_view: false });
+            return;
+        } catch {
+            // Fallback to window.open
         }
     }
     window.open(target, "_blank", "noopener,noreferrer");
@@ -446,7 +468,7 @@ function _handleGlobalBackButton() {
 
 function _syncTelegramBackButton() {
     const tg = window.Telegram && window.Telegram.WebApp;
-    if (!tg || !tg.BackButton) return;
+    if (!tg || !tg.initData || !tg.BackButton) return;
     try {
         if (!_globalBackListenerBound) {
             tg.BackButton.onClick(_handleGlobalBackButton);

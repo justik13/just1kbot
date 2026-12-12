@@ -1049,12 +1049,28 @@ async def _cleanup_old_records():
         DeviceRegistrationEvent.created_at < threshold_device_events,
     )
 
-    if deleted_logs > 0 or webhooks_deleted > 0 or device_events_deleted > 0:
+    from database.repositories.web_auth_repo import purge_expired_web_auth_records
+
+    async with session_scope() as session:
+        web_tokens_deleted, web_sessions_deleted = await purge_expired_web_auth_records(
+            session, now=current_time
+        )
+
+    if (
+        deleted_logs > 0
+        or webhooks_deleted > 0
+        or device_events_deleted > 0
+        or web_tokens_deleted > 0
+        or web_sessions_deleted > 0
+    ):
         logger.info(
-            "Cleanup: %s old audit logs, %s old webhooks, %s old device events deleted",
+            "Cleanup: %s old audit logs, %s old webhooks, %s old device events, "
+            "%s old web tokens, %s old web sessions deleted",
             deleted_logs,
             webhooks_deleted,
             device_events_deleted,
+            web_tokens_deleted,
+            web_sessions_deleted,
         )
 
 

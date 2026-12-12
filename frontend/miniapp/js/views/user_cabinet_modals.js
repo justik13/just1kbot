@@ -534,7 +534,7 @@ function _handlePaymentResponse(res, successMsg, onReload, onTabSwitch) {
             confirmation_url: res.confirmation_url,
         });
     }
-    openExternalLink(res.confirmation_url);
+    openExternalLink(res.confirmation_url, { sameTabInBrowser: true });
     if (!res.order_id) {
         showToast("Открываем страницу оплаты...");
         return;

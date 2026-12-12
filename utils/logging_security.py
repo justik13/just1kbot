@@ -17,7 +17,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"(?i)([?&](?:token|access_token|api_key|password|secret)=)[^&#\s]+"
+            r"(?i)([?&#](?:token|access_token|api_key|password|secret|login|just1k_session)=)[^&#\s]+"
         ),
         rf"\1{REDACTED}",
     ),

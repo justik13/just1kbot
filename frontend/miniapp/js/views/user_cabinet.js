@@ -1,4 +1,4 @@
-import { api } from "../api.js?v=2.8.0";
+import { api, hasTelegramInitData } from "../api.js?v=2.8.0";
 import {
     copyText,
     escapeHtml,
@@ -34,6 +34,7 @@ import {
     syncWinterTheme,
 } from "../ny_event.js?v=2.8.0";
 import { getPlatformApps, loadGuidesData, renderUserGuidesView } from "./user_guides.js?v=2.8.0";
+import { hydrateWebAccessCard, renderWebAccessCardSkeleton } from "../web_access.js?v=2.8.0";
 
 function _consumeInitialTopupParam() {
     try {
@@ -200,7 +201,10 @@ export function getCabinetTab() {
     return _state.tab;
 }
 
-export function syncTopbarProfilePreview(d = _state.data) {
+export function syncTopbarProfilePreview(d = _state.data, meUser = null) {
+    if (meUser && typeof meUser === "object") {
+        _state.meUser = meUser;
+    }
     const pill = document.getElementById("profilePillBtn");
     const avatarEl = document.getElementById("profileAvatar");
     const balEl = document.getElementById("profileBalanceText");
@@ -269,6 +273,7 @@ export async function loadAndRenderUserCabinet(initialRoot, options = {}) {
     let root = initialRoot || document.getElementById("appRoot");
     const persistentLoadOptions = {
         isActive: typeof options.isActive === "function" ? options.isActive : undefined,
+        onWebLoggedOut: typeof options.onWebLoggedOut === "function" ? options.onWebLoggedOut : _state.loadOptions?.onWebLoggedOut,
     };
     _state.loadOptions = persistentLoadOptions;
     if (options.tab) {
@@ -358,7 +363,7 @@ export async function loadAndRenderUserCabinet(initialRoot, options = {}) {
     } catch (err) {
         const liveRoot = document.getElementById("appRoot");
         if (reqId !== _dashReqId || !isActive() || !liveRoot || !liveRoot.isConnected) return;
-        if (err && err.code === "init_data_expired") return;
+        if (err && (err.code === "init_data_expired" || err.code === "web_session_expired")) return;
         if (hasCached) {
             showToast(err.message || "Не удалось обновить данные кабинета", "error");
             return;
@@ -378,15 +383,21 @@ export async function loadAndRenderUserCabinet(initialRoot, options = {}) {
 
 function _getProfileMeta() {
     const tgUser = (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initDataUnsafe && window.Telegram.WebApp.initDataUnsafe.user) || {};
-    const rawName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(" ") || (tgUser.username ? `@${tgUser.username}` : "");
+    const dbProfile = (_state.data && _state.data.user_profile) || {};
+    const meUser = _state.meUser || {};
+    const firstName = tgUser.first_name || dbProfile.first_name || "";
+    const lastName = tgUser.last_name || "";
+    const username = tgUser.username || dbProfile.username || meUser.username || "";
+    const userId = tgUser.id || dbProfile.telegram_id || meUser.telegram_id || "";
+    const rawName = [firstName, lastName].filter(Boolean).join(" ") || meUser.name || (username ? `@${username}` : "");
     const displayName = rawName || "Профиль";
     const initial = String(displayName.replace(/^@/, "").trim().charAt(0) || "П").toUpperCase();
     const photoUrl = tgUser.photo_url || "";
     return {
         displayName,
         hasName: Boolean(rawName),
-        username: tgUser.username ? `@${tgUser.username}` : "",
-        userId: tgUser.id || "",
+        username: username ? `@${String(username).replace(/^@/, "")}` : "",
+        userId,
         initial,
         photoUrl,
     };
@@ -1988,7 +1999,21 @@ function _renderMoreTab(body, d, reload, root) {
         _render(document.getElementById("appRoot") || root, { preserveScroll: false, remount: true });
         window.scrollTo(0, 0);
     });
-    body.querySelector("#shareRefBtn").addEventListener("click", () => openExternalLink(shareUrl));
+    body.querySelector("#shareRefBtn").addEventListener("click", async () => {
+        if (hasTelegramInitData()) {
+            openExternalLink(shareUrl);
+            return;
+        }
+        if (navigator.share && ref.link) {
+            try {
+                await navigator.share({ title: "Just1k", text: shareText, url: ref.link });
+                return;
+            } catch (err) {
+                if (err && err.name === "AbortError") return;
+            }
+        }
+        copyText(ref.link, "Ссылка скопирована");
+    });
     body.querySelector("#copyRefBtn").addEventListener("click", () => copyText(ref.link, "Ссылка скопирована"));
     body.querySelector("#refLinkBox")?.addEventListener("click", () => copyText(ref.link, "Ссылка скопирована"));
     const supBtn = body.querySelector("#supportContactBtn");
@@ -2216,6 +2241,8 @@ function _renderProfileTab(body, d, reload, onBack, root) {
 
         ${nyProfileCardHtml}
 
+        ${renderWebAccessCardSkeleton()}
+
         <section class="section-block">
             <div class="section-head">
                 <h2 class="section-title">История операций</h2>
@@ -2226,6 +2253,15 @@ function _renderProfileTab(body, d, reload, onBack, root) {
     `;
 
     _bindAvatarImg(body.querySelector("#profileLargeAvatar"), meta.initial);
+    hydrateWebAccessCard(body, {
+        onLoggedOut: (msg) => {
+            _state.data = null;
+            _state.meUser = null;
+            if (typeof _state.loadOptions?.onWebLoggedOut === "function") {
+                _state.loadOptions.onWebLoggedOut(msg);
+            }
+        },
+    });
 
     body.querySelector("#profileBackBtn")?.addEventListener("click", () => {
         if (typeof onBack === "function") onBack();
