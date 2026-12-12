@@ -852,7 +852,7 @@ function _renderConnectTab(body, d, reload, root) {
                         </button>
                     ` : ""}
                 </div>
-                <div class="sub-links-hint">Если не открылось автоматически — скопируйте ссылку и вставьте вручную в приложение${backupSubUrl ? " · резервная, если основная не грузится" : ""}</div>
+                <div class="sub-links-hint">Если не открылось автоматически, скопируйте ссылку и вставьте вручную в приложение${backupSubUrl ? " · резервная, если основная не грузится" : ""}</div>
             ` : ""}
         </div>
     `;
@@ -1371,7 +1371,7 @@ function _renderTariffsTab(body, d, reload, root) {
     if (_state.pendingTopupAmount != null) {
         const prefill = _state.pendingTopupAmount;
         _state.pendingTopupAmount = null;
-        if (!payDisabled && !topupBlocked) {
+        if (checkCanTopup()) {
             _openTopupModal(minTopup, reload, modalHelpers.onTabSwitch, Math.max(minTopup, prefill));
         }
     }

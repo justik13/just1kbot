@@ -112,7 +112,7 @@
     white-space: nowrap;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    transition: color var(--dur-mid) var(--ease-out), transform 140ms var(--ease-out);
+    transition: color var(--dur-mid) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
 .mode-btn:active:not(:disabled) {
@@ -142,7 +142,6 @@
 .brand-title {
     font-size: 16px;
     font-weight: 600;
-    letter-spacing: -0.01em;
 }
 
 .profile-pill {
@@ -164,7 +163,7 @@
     font-family: inherit;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), transform 140ms var(--ease-out);
+    transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
 .profile-pill:active:not(:disabled) {
@@ -596,7 +595,7 @@ label:not(.switch):has(> input[type="checkbox"]) > input[type="checkbox"] {
     background: var(--bg-elevated);
     color: var(--text-primary);
     text-decoration: none;
-    transition: opacity var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), transform 140ms var(--ease-out);
+    transition: opacity var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
 }
@@ -739,7 +738,7 @@ label:not(.switch):has(> input[type="checkbox"]) > input[type="checkbox"] {
     cursor: pointer;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 140ms var(--ease-out);
+    transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
 .pill-btn:active:not(:disabled) {
@@ -766,7 +765,7 @@ label:not(.switch):has(> input[type="checkbox"]) > input[type="checkbox"] {
     cursor: pointer;
     user-select: none;
     -webkit-tap-highlight-color: transparent;
-    transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform 80ms var(--ease-out);
+    transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
     gap: 8px;
     padding: 12px 16px;
 }
@@ -1281,7 +1280,7 @@ dialog.modal-dialog::backdrop {
     white-space: nowrap;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 140ms var(--ease-out);
+    transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
 .tab-btn:active:not(:disabled) {
@@ -1487,7 +1486,7 @@ dialog.modal-dialog::backdrop {
     white-space: nowrap;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 140ms var(--ease-out);
+    transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
 .seg-btn:active:not(:disabled) {
@@ -2478,7 +2477,7 @@ details[open] > summary .disclosure-pill svg {
     border-radius: var(--radius-sm);
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    transition: color var(--dur-fast) var(--ease-out), transform 140ms var(--ease-out);
+    transition: color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
 .nav-item:active:not(:disabled) {
