@@ -152,7 +152,7 @@ function _renderTelemetryCard(node) {
     const diskExtra = diskExtraParts.join(" · ");
 
     const trafficText = tm.limitGb > 0
-        ? `${tm.usedText} / ${tm.limitGb} ${tm.unitLabel} · сброс ${tm.resetDay}-го`
+        ? `${tm.usedText} / ${tm.limitGb} ${tm.unitLabel}`
         : `${tm.usedText} ${tm.unitLabel}`;
 
     const hasOutageInfo =
@@ -204,30 +204,21 @@ function _renderTelemetryCard(node) {
         .filter(Boolean)
         .join("");
 
-    const warn80Gb = tm.limitGb > 0 ? Math.round(tm.limitGb * 0.8) : 0;
-    const autoOffGb = tm.limitGb > 0 ? Math.round(tm.limitGb * 0.9) : 0;
     const modeUnitText = `${tm.modeLabel} · ${tm.unit === "gb" ? "ГБ (1000)" : "ГиБ (1024)"} · сброс ${tm.resetDay}-го`;
 
     return `
         <section class="card">
-            <div class="row" style="gap:8px; flex-wrap:wrap;">
+            <div class="row">
                 <h2 class="card-title">Телеметрия и диагностика</h2>
-                <div class="actions-row" style="padding-top:0; gap:6px;">
-                    <button type="button" id="detailTelemetryTrafficBtn" class="btn btn-sm">Лимит трафика</button>
-                    <button type="button" id="copyDiagBtn" class="btn btn-sm">Скопировать диагностику</button>
-                </div>
+                <button type="button" id="copyDiagBtn" class="btn btn-sm">Скопировать диагностику</button>
             </div>
             ${bars ? `<div class="stack-sm">${bars}</div>` : ""}
             <div class="detail-grid">
-                ${tm.limitGb > 0 ? `
-                <div class="detail-item">
-                    <span class="detail-label">Пороги лимита</span>
-                    <span>80% (${warn80Gb} ${tm.unitLabel}) · откл. 90% (${autoOffGb} ${tm.unitLabel})</span>
-                </div>` : `
+                ${tm.limitGb === 0 ? `
                 <div class="detail-item">
                     <span class="detail-label">Трафик хостинга</span>
-                    <span>${escapeHtml(tm.usedText)} ${tm.unitLabel} <span class="muted">(лимит не задан)</span></span>
-                </div>`}
+                    <span>${escapeHtml(tm.usedText)} ${tm.unitLabel} <span class="muted">(без лимита)</span></span>
+                </div>` : ""}
                 <div class="detail-item">
                     <span class="detail-label">Учёт и сброс</span>
                     <span>${escapeHtml(modeUnitText)}</span>
@@ -418,23 +409,23 @@ function _openTrafficLimitModal(node, onDone) {
         <div class="field">
             <label for="trafficModeSelect">Что учитывать</label>
             <select id="trafficModeSelect" name="hosting_traffic_mode" class="input" autofocus>
-                <option value="tx" ${tm.mode === "tx" ? "selected" : ""}>Только исходящий (TX) — как у большинства хостеров</option>
+                <option value="tx" ${tm.mode === "tx" ? "selected" : ""}>Исходящий (TX), как у хостера</option>
                 <option value="rx_tx" ${tm.mode === "rx_tx" ? "selected" : ""}>Входящий + Исходящий (RX + TX)</option>
-                <option value="rx" ${tm.mode === "rx" ? "selected" : ""}>Только входящий (RX)</option>
+                <option value="rx" ${tm.mode === "rx" ? "selected" : ""}>Входящий (RX)</option>
             </select>
         </div>
         <div class="field">
             <label for="trafficUnitSelect">Единицы измерения</label>
             <select id="trafficUnitSelect" name="hosting_traffic_unit" class="input">
-                <option value="gb" ${tm.unit === "gb" ? "selected" : ""}>ГБ — 1000 МБ (десятичные, как у хостера)</option>
-                <option value="gib" ${tm.unit === "gib" ? "selected" : ""}>ГиБ — 1024 МиБ (бинарные)</option>
+                <option value="gb" ${tm.unit === "gb" ? "selected" : ""}>ГБ (1000 МБ, как у хостера)</option>
+                <option value="gib" ${tm.unit === "gib" ? "selected" : ""}>ГиБ (1024 МиБ, бинарные)</option>
             </select>
         </div>
         <div class="grid-2">
             <div class="field">
                 <label for="editNodeLimitGbInput">Лимит трафика (<span id="trafficLimitUnitLbl">${tm.unitLabel}</span>)</label>
                 <input id="editNodeLimitGbInput" name="hosting_limit_gb" class="input tabular" type="number" min="0" max="1000000" step="1" value="${tm.limitGb}" aria-describedby="editNodeLimitHint" autocomplete="off">
-                <div id="editNodeLimitHint" class="meta-text">0 — без ограничений</div>
+                <div id="editNodeLimitHint" class="meta-text">0 = без ограничений</div>
             </div>
             <div class="field">
                 <label for="editNodeResetDayInput">День сброса (1–31)</label>
@@ -469,8 +460,8 @@ function _openTrafficLimitModal(node, onDone) {
         const lim = Number(limitInput?.value || 0);
         if (thresholdHint) {
             thresholdHint.textContent = Number.isFinite(lim) && lim > 0
-                ? `Предупреждение при 80% (${Math.round(lim * 0.8)} ${uLabel}), автоотключение при 90% (${Math.round(lim * 0.9)} ${uLabel}).`
-                : "Лимит отключён — расход отображается только для статистики.";
+                ? `Предупреждение при 80% (${Math.round(lim * 0.8)} ${uLabel}), отключение при 90% (${Math.round(lim * 0.9)} ${uLabel}).`
+                : "Лимит выключен, расход только для статистики.";
         }
     };
 
@@ -1020,9 +1011,7 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
         });
     }
 
-    const openTrafficModal = () => _openTrafficLimitModal(node, onReload);
-    root.querySelector("#detailTrafficBtn")?.addEventListener("click", openTrafficModal);
-    root.querySelector("#detailTelemetryTrafficBtn")?.addEventListener("click", openTrafficModal);
+    root.querySelector("#detailTrafficBtn")?.addEventListener("click", () => _openTrafficLimitModal(node, onReload));
 
     root.querySelector("#detailToggleBtn").addEventListener("click", (e) => {
         const b = e.currentTarget;
