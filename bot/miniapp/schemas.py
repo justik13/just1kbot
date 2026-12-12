@@ -188,6 +188,8 @@ class UpdateNodePayload(BaseModel):
     hosting_limit_gb: int | None = Field(default=None, ge=0, le=1_000_000)
     hosting_reset_day: int | None = Field(default=None, ge=1, le=31)
     host_used_gb: float | None = Field(default=None, ge=0.0, le=1_000_000.0)
+    hosting_traffic_mode: Literal["rx_tx", "tx", "rx"] | None = None
+    hosting_traffic_unit: Literal["gib", "gb"] | None = None
 
     @field_validator("hosting_limit_gb", "hosting_reset_day", "host_used_gb", mode="before")
     @classmethod

@@ -127,6 +127,8 @@ async def api_admin_nodes_patch_handler(request: web.Request) -> web.Response:
             hosting_limit_gb=payload.hosting_limit_gb,
             hosting_reset_day=payload.hosting_reset_day,
             host_used_gb=payload.host_used_gb,
+            hosting_traffic_mode=payload.hosting_traffic_mode,
+            hosting_traffic_unit=payload.hosting_traffic_unit,
         )
         return web.json_response({"ok": True, "node": node})
     except AdminNodeServiceError as exc:

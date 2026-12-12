@@ -58,10 +58,59 @@ function _metricBarHtml(label, pctRaw, extraText = "") {
     `;
 }
 
+const _TRAFFIC_MODE_LABELS = {
+    tx: "Исходящий (TX)",
+    rx_tx: "Вх + Исх (RX+TX)",
+    rx: "Входящий (RX)",
+};
+
+function _formatTrafficValue(bytes, unitBytes) {
+    const val = Math.max(0, Number(bytes || 0)) / (unitBytes || (1024 ** 3));
+    return (val >= 100 ? val.toFixed(1) : val.toFixed(2)).replace(/\.?0+$/, "");
+}
+
+function _getHostingTrafficMeta(node) {
+    const tl = node.traffic_limit && typeof node.traffic_limit === "object" ? node.traffic_limit : null;
+    const mode = String(tl?.mode || node.hosting_traffic_mode || "rx_tx");
+    const unit = String(tl?.unit || node.hosting_traffic_unit || "gib");
+    const unitBytes = Number(tl?.unit_bytes) || (unit === "gb" ? 1000 ** 3 : 1024 ** 3);
+    const unitLabel = unit === "gb" ? "ГБ" : "ГиБ";
+    const limitGb = Number(
+        node.hosting_limit_gb != null
+            ? node.hosting_limit_gb
+            : tl && tl.limit_bytes
+              ? Math.round(Number(tl.limit_bytes) / unitBytes)
+              : 0
+    ) || 0;
+    const resetDay = Number(node.hosting_reset_day ?? tl?.reset_day ?? 1) || 1;
+    const usedBytes = Number(tl?.used_bytes || 0);
+    const txBytes = Number(tl?.tx_bytes || 0);
+    const rxBytes = Number(tl?.rx_bytes || 0);
+    const pct = tl && tl.pct != null ? Number(tl.pct) : (limitGb > 0 ? (usedBytes / (limitGb * unitBytes)) * 100 : 0);
+    return {
+        tl,
+        mode,
+        modeLabel: _TRAFFIC_MODE_LABELS[mode] || _TRAFFIC_MODE_LABELS.rx_tx,
+        unit,
+        unitBytes,
+        unitLabel,
+        limitGb,
+        resetDay,
+        usedBytes,
+        txBytes,
+        rxBytes,
+        pct,
+        usedText: _formatTrafficValue(usedBytes, unitBytes),
+        txText: _formatTrafficValue(txBytes, unitBytes),
+        rxText: _formatTrafficValue(rxBytes, unitBytes),
+    };
+}
+
 function _renderTelemetryCard(node) {
     const sys = node.system_load && typeof node.system_load === "object" ? node.system_load : null;
     const disk = node.disk_usage && typeof node.disk_usage === "object" ? node.disk_usage : null;
-    const tl = node.traffic_limit && typeof node.traffic_limit === "object" ? node.traffic_limit : null;
+    const tm = _getHostingTrafficMeta(node);
+    const tl = tm.tl;
     const ssl = node.ssl_cert && typeof node.ssl_cert === "object" ? node.ssl_cert : null;
     const lastApply = node.last_apply && typeof node.last_apply === "object" ? node.last_apply : null;
 
@@ -102,11 +151,9 @@ function _renderTelemetryCard(node) {
     }
     const diskExtra = diskExtraParts.join(" · ");
 
-    const trafficUsedGb = tl ? (Number(tl.monthly_bytes || tl.used_bytes || 0) / (1024 ** 3)).toFixed(2) : null;
-    const trafficLimitGb = tl && tl.limit_bytes ? (Number(tl.limit_bytes) / (1024 ** 3)).toFixed(0) : null;
-    const trafficText = tl
-        ? `${trafficUsedGb} ГБ${trafficLimitGb ? ` / ${trafficLimitGb} ГБ` : ""}${tl.reset_day ? ` · сброс ${tl.reset_day}-го` : ""}`
-        : "";
+    const trafficText = tm.limitGb > 0
+        ? `${tm.usedText} / ${tm.limitGb} ${tm.unitLabel}`
+        : `${tm.usedText} ${tm.unitLabel}`;
 
     const hasOutageInfo =
         Boolean(node.disabled_reason) ||
@@ -152,10 +199,12 @@ function _renderTelemetryCard(node) {
         _metricBarHtml("CPU", cpuPct, cpuLaExtra),
         _metricBarHtml("RAM", ramPct),
         _metricBarHtml("Диск", diskPct, diskExtra),
-        tl && tl.limit_bytes ? _metricBarHtml("Трафик хостинга", tl.pct, trafficText) : "",
+        tm.limitGb > 0 ? _metricBarHtml("Трафик хостинга", tm.pct, trafficText) : "",
     ]
         .filter(Boolean)
         .join("");
+
+    const modeUnitText = `${tm.modeLabel} · ${tm.unit === "gb" ? "ГБ (1000)" : "ГиБ (1024)"} · сброс ${tm.resetDay}-го`;
 
     return `
         <section class="card">
@@ -165,10 +214,19 @@ function _renderTelemetryCard(node) {
             </div>
             ${bars ? `<div class="stack-sm">${bars}</div>` : ""}
             <div class="detail-grid">
-                ${tl && !tl.limit_bytes ? `
+                ${tm.limitGb === 0 ? `
                 <div class="detail-item">
-                    <span class="detail-label">Трафик за месяц</span>
-                    <span>${escapeHtml(trafficText)}</span>
+                    <span class="detail-label">Трафик хостинга</span>
+                    <span>${escapeHtml(tm.usedText)} ${tm.unitLabel} <span class="muted">(без лимита)</span></span>
+                </div>` : ""}
+                <div class="detail-item">
+                    <span class="detail-label">Учёт и сброс</span>
+                    <span>${escapeHtml(modeUnitText)}</span>
+                </div>
+                ${tm.txBytes > 0 || tm.rxBytes > 0 ? `
+                <div class="detail-item">
+                    <span class="detail-label">Счётчики с ноды (цикл)</span>
+                    <span class="tabular">Исх (TX): ${escapeHtml(tm.txText)} ${tm.unitLabel} · Вх (RX): ${escapeHtml(tm.rxText)} ${tm.unitLabel}</span>
                 </div>` : ""}
                 ${tl && tl.exceeded ? `
                 <div class="detail-item">
@@ -318,7 +376,8 @@ function _renderTopologyCard(node) {
 function _buildDiagnosticsText(node) {
     const health = healthChipInfo(node);
     const sys = node.system_load && typeof node.system_load === "object" ? node.system_load : null;
-    const tl = node.traffic_limit && typeof node.traffic_limit === "object" ? node.traffic_limit : null;
+    const tm = _getHostingTrafficMeta(node);
+    const tl = tm.tl;
     const cdnDomainsList = node.cdn_domains && typeof node.cdn_domains === "object" ? Object.entries(node.cdn_domains) : [];
     const cdnLine = cdnDomainsList.length
         ? `CDN Domains: ${cdnDomainsList.map(([k, v]) => `${k}=${v}`).join(", ")}`
@@ -332,7 +391,7 @@ function _buildDiagnosticsText(node) {
         cdnLine,
         `Fails: total=${node.consecutive_fails || 0}, ingress=${node.consecutive_ingress_fails || 0} (problem=${Boolean(node.ingress_problem)}), cdn=${node.consecutive_cdn_fails || 0} (problem=${Boolean(node.cdn_problem)})`,
         sys ? `Load: CPU=${sys.cpu_percent ?? "—"}%${sys.cpu_steal_pct != null ? ` (steal=${sys.cpu_steal_pct}%)` : ""}, RAM=${sys.ram_percent ?? "—"}%, Disk=${sys.disk_percent ?? node.disk_usage?.used_percent ?? "—"}%${sys.disk_inodes_pct != null ? ` (inodes=${sys.disk_inodes_pct}%)` : ""}${sys.load_1m != null ? `, LA=${sys.load_1m}` : ""}` : null,
-        tl ? `Traffic: ${tl.pct ?? 0}% (exceeded=${Boolean(tl.exceeded)}, reset_day=${tl.reset_day ?? "—"})` : null,
+        tl || tm.limitGb > 0 ? `Traffic: ${tm.usedText}${tm.limitGb ? `/${tm.limitGb}` : ""} ${tm.unitLabel} (${Number(tm.pct || 0).toFixed(1)}%, mode=${tm.mode}, unit=${tm.unit}, exceeded=${Boolean(tl?.exceeded)}, reset_day=${tm.resetDay})` : null,
         `Epochs: sync=${node.vless_synced_epoch ?? "—"} / core=${node.xray_instance_epoch ?? "—"}`,
         `Last check: ${node.last_successful_check || "—"}`,
         node.module_errors && Object.keys(node.module_errors).length ? `Module errors: ${JSON.stringify(node.module_errors)}` : null,
@@ -340,21 +399,142 @@ function _buildDiagnosticsText(node) {
     return lines.filter(Boolean).join("\n");
 }
 
-function _openEditModal(node, onDone) {
-    const tl = node.traffic_limit && typeof node.traffic_limit === "object" ? node.traffic_limit : null;
-    const initialLimitGb = Number(
-        node.hosting_limit_gb != null
-            ? node.hosting_limit_gb
-            : tl && tl.limit_bytes
-              ? Math.round(Number(tl.limit_bytes) / (1024 ** 3))
-              : 0
-    ) || 0;
-    const initialResetDay = Number(node.hosting_reset_day ?? (tl && tl.reset_day) ?? 1) || 1;
-    const initialUsedBytes = Number((tl && tl.used_bytes) || 0);
-    const initialUsedGbStr = initialUsedBytes > 0
-        ? (initialUsedBytes / (1024 ** 3)).toFixed(2).replace(/\.?0+$/, "")
-        : "0";
+function _openTrafficLimitModal(node, onDone) {
+    const tm = _getHostingTrafficMeta(node);
+    const box = document.createElement("form");
+    box.className = "field";
+    box.style.gap = "12px";
+    box.autocomplete = "off";
+    box.innerHTML = `
+        <div class="field">
+            <label for="trafficModeSelect">Что учитывать</label>
+            <select id="trafficModeSelect" name="hosting_traffic_mode" class="input" autofocus>
+                <option value="tx" ${tm.mode === "tx" ? "selected" : ""}>Исходящий (TX), как у хостера</option>
+                <option value="rx_tx" ${tm.mode === "rx_tx" ? "selected" : ""}>Входящий + Исходящий (RX + TX)</option>
+                <option value="rx" ${tm.mode === "rx" ? "selected" : ""}>Входящий (RX)</option>
+            </select>
+        </div>
+        <div class="field">
+            <label for="trafficUnitSelect">Единицы измерения</label>
+            <select id="trafficUnitSelect" name="hosting_traffic_unit" class="input">
+                <option value="gb" ${tm.unit === "gb" ? "selected" : ""}>ГБ (1000 МБ, как у хостера)</option>
+                <option value="gib" ${tm.unit === "gib" ? "selected" : ""}>ГиБ (1024 МиБ, бинарные)</option>
+            </select>
+        </div>
+        <div class="grid-2">
+            <div class="field">
+                <label for="editNodeLimitGbInput">Лимит трафика (<span id="trafficLimitUnitLbl">${tm.unitLabel}</span>)</label>
+                <input id="editNodeLimitGbInput" name="hosting_limit_gb" class="input tabular" type="number" min="0" max="1000000" step="1" value="${tm.limitGb}" aria-describedby="editNodeLimitHint" autocomplete="off">
+                <div id="editNodeLimitHint" class="meta-text">0 = без ограничений</div>
+            </div>
+            <div class="field">
+                <label for="editNodeResetDayInput">День сброса (1–31)</label>
+                <input id="editNodeResetDayInput" name="hosting_reset_day" class="input tabular" type="number" min="1" max="31" step="1" value="${tm.resetDay}" autocomplete="off">
+            </div>
+        </div>
+        <div class="field">
+            <label for="editNodeUsedGbInput">Уже израсходовано за период (<span id="trafficUsedUnitLbl">${tm.unitLabel}</span>)</label>
+            <input id="editNodeUsedGbInput" name="host_used_gb" class="input tabular" type="number" min="0" max="1000000" step="0.01" value="${escapeHtml(tm.usedBytes > 0 ? tm.usedText : "0")}" aria-describedby="editNodeUsedHint" autocomplete="off">
+            <div id="editNodeUsedHint" class="meta-text">Введите расход из панели хостера или 0 для сброса</div>
+        </div>
+        <div id="trafficThresholdHint" class="meta-text"></div>
+        <button type="submit" class="btn btn-primary">Сохранить</button>
+    `;
+    const close = openModal(`Лимит трафика #${node.id}`, box);
+    const unitSelect = box.querySelector("#trafficUnitSelect");
+    const limitInput = box.querySelector("#editNodeLimitGbInput");
+    const usedInput = box.querySelector("#editNodeUsedGbInput");
+    const limitUnitLbl = box.querySelector("#trafficLimitUnitLbl");
+    const usedUnitLbl = box.querySelector("#trafficUsedUnitLbl");
+    const thresholdHint = box.querySelector("#trafficThresholdHint");
 
+    const syncUnitHints = () => {
+        const curUnit = unitSelect.value === "gb" ? "gb" : "gib";
+        const uLabel = curUnit === "gb" ? "ГБ" : "ГиБ";
+        const uBytes = curUnit === "gb" ? 1000 ** 3 : 1024 ** 3;
+        if (limitUnitLbl) limitUnitLbl.textContent = uLabel;
+        if (usedUnitLbl) usedUnitLbl.textContent = uLabel;
+        if (usedInput && usedInput.dataset.edited !== "1") {
+            usedInput.value = tm.usedBytes > 0 ? _formatTrafficValue(tm.usedBytes, uBytes) : "0";
+        }
+        const lim = Number(limitInput?.value || 0);
+        if (thresholdHint) {
+            thresholdHint.textContent = Number.isFinite(lim) && lim > 0
+                ? `Предупреждение при 80% (${Math.round(lim * 0.8)} ${uLabel}), отключение при 90% (${Math.round(lim * 0.9)} ${uLabel}).`
+                : "Лимит выключен, расход только для статистики.";
+        }
+    };
+
+    usedInput?.addEventListener("input", () => {
+        usedInput.dataset.edited = "1";
+    });
+    unitSelect?.addEventListener("change", syncUnitHints);
+    limitInput?.addEventListener("input", syncUnitHints);
+    syncUnitHints();
+
+    box.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(box);
+        const btn = box.querySelector("button[type='submit']");
+        await withButtonLoading(btn, "Сохранение...", async () => {
+            try {
+                const payload = {};
+                const nextMode = String(fd.get("hosting_traffic_mode") || "").trim();
+                if (nextMode && nextMode !== tm.mode) {
+                    payload.hosting_traffic_mode = nextMode;
+                }
+                const nextUnit = String(fd.get("hosting_traffic_unit") || "").trim();
+                if (nextUnit && nextUnit !== tm.unit) {
+                    payload.hosting_traffic_unit = nextUnit;
+                }
+
+                const rawLimit = String(fd.get("hosting_limit_gb") ?? "").trim();
+                const parsedLimit = rawLimit === "" ? 0 : Number(rawLimit);
+                if (!Number.isInteger(parsedLimit) || parsedLimit < 0 || parsedLimit > 1000000) {
+                    showToast("Лимит трафика должен быть целым числом от 0 до 1000000", "error");
+                    return;
+                }
+                if (parsedLimit !== tm.limitGb) {
+                    payload.hosting_limit_gb = parsedLimit;
+                }
+
+                const rawReset = String(fd.get("hosting_reset_day") ?? "").trim();
+                const parsedReset = Number(rawReset);
+                if (!Number.isInteger(parsedReset) || parsedReset < 1 || parsedReset > 31) {
+                    showToast("День сброса должен быть от 1 до 31", "error");
+                    return;
+                }
+                if (parsedReset !== tm.resetDay) {
+                    payload.hosting_reset_day = parsedReset;
+                }
+
+                const rawUsed = String(fd.get("host_used_gb") ?? "").trim().replace(",", ".");
+                if (usedInput?.dataset.edited === "1" && rawUsed !== "") {
+                    const parsedUsed = Number(rawUsed);
+                    if (!Number.isFinite(parsedUsed) || parsedUsed < 0 || parsedUsed > 1000000) {
+                        showToast("Расход за период должен быть числом от 0 до 1000000", "error");
+                        return;
+                    }
+                    payload.host_used_gb = parsedUsed;
+                }
+
+                if (!Object.keys(payload).length) {
+                    close();
+                    return;
+                }
+
+                await api.patchNode(node.id, payload);
+                showToast("Параметры трафика обновлены");
+                close();
+                await onDone();
+            } catch (err) {
+                showToast(err.message || "Ошибка обновления", "error");
+            }
+        });
+    });
+}
+
+function _openEditModal(node, onDone) {
     const box = document.createElement("form");
     box.className = "field";
     box.style.gap = "12px";
@@ -362,7 +542,7 @@ function _openEditModal(node, onDone) {
     box.innerHTML = `
         <div class="field">
             <label for="editNodeNameInput">Название</label>
-            <input id="editNodeNameInput" name="name" class="input" required maxlength="255" value="${escapeHtml(node.name)}" autocomplete="off">
+            <input id="editNodeNameInput" name="name" class="input" required maxlength="255" value="${escapeHtml(node.name)}" autocomplete="off" autofocus>
         </div>
         ${renderCountryFlagField({ value: node.country_flag || "" })}
         <div class="field">
@@ -373,31 +553,11 @@ function _openEditModal(node, onDone) {
             <label for="editNodeApiKeyInput">Новый API Токен (оставьте пустым, чтобы не менять)</label>
             <input id="editNodeApiKeyInput" name="api_key" class="input" type="password" maxlength="512" placeholder="••••••••" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false">
         </div>
-        <hr class="modal-divider">
-        <div class="grid-2">
-            <div class="field">
-                <label for="editNodeLimitGbInput">Лимит трафика, ГБ</label>
-                <input id="editNodeLimitGbInput" name="hosting_limit_gb" class="input tabular" type="number" min="0" max="1000000" step="1" value="${initialLimitGb}" aria-describedby="editNodeLimitHint" autocomplete="off">
-                <div id="editNodeLimitHint" class="meta-text">0 — без ограничений</div>
-            </div>
-            <div class="field">
-                <label for="editNodeResetDayInput">День сброса (1–31)</label>
-                <input id="editNodeResetDayInput" name="hosting_reset_day" class="input tabular" type="number" min="1" max="31" step="1" value="${initialResetDay}" autocomplete="off">
-            </div>
-        </div>
-        <div class="field">
-            <label for="editNodeUsedGbInput">Уже израсходовано за период, ГБ</label>
-            <input id="editNodeUsedGbInput" name="host_used_gb" class="input tabular" type="number" min="0" max="1000000" step="0.01" value="${escapeHtml(initialUsedGbStr)}" aria-describedby="editNodeUsedHint" autocomplete="off">
-            <div id="editNodeUsedHint" class="meta-text">Текущий расход от хостера или 0 для сброса</div>
-        </div>
+        <div class="meta-text">Лимит и режим учёта трафика настраиваются кнопкой «Лимит трафика» в карточке сервера.</div>
         <button type="submit" class="btn btn-primary">Сохранить</button>
     `;
     const close = openModal(`Редактировать #${node.id}`, box);
     wireCountryFlagFields(box);
-    const usedInput = box.querySelector("#editNodeUsedGbInput");
-    usedInput?.addEventListener("input", () => {
-        usedInput.dataset.edited = "1";
-    });
     box.addEventListener("submit", async (e) => {
         e.preventDefault();
         const fd = new FormData(box);
@@ -418,36 +578,6 @@ function _openEditModal(node, onDone) {
                 const newKey = String(fd.get("api_key") || "").trim();
                 if (newKey) {
                     payload.api_key = newKey;
-                }
-
-                const rawLimit = String(fd.get("hosting_limit_gb") ?? "").trim();
-                const parsedLimit = rawLimit === "" ? 0 : Number(rawLimit);
-                if (!Number.isInteger(parsedLimit) || parsedLimit < 0 || parsedLimit > 1000000) {
-                    showToast("Лимит трафика должен быть целым числом от 0 до 1000000 ГБ", "error");
-                    return;
-                }
-                if (parsedLimit !== initialLimitGb) {
-                    payload.hosting_limit_gb = parsedLimit;
-                }
-
-                const rawReset = String(fd.get("hosting_reset_day") ?? "").trim();
-                const parsedReset = Number(rawReset);
-                if (!Number.isInteger(parsedReset) || parsedReset < 1 || parsedReset > 31) {
-                    showToast("День сброса должен быть от 1 до 31", "error");
-                    return;
-                }
-                if (parsedReset !== initialResetDay) {
-                    payload.hosting_reset_day = parsedReset;
-                }
-
-                const rawUsed = String(fd.get("host_used_gb") ?? "").trim().replace(",", ".");
-                if (usedInput?.dataset.edited === "1" && rawUsed !== "") {
-                    const parsedUsed = Number(rawUsed);
-                    if (!Number.isFinite(parsedUsed) || parsedUsed < 0 || parsedUsed > 1000000) {
-                        showToast("Расход за период должен быть числом от 0 до 1000000 ГБ", "error");
-                        return;
-                    }
-                    payload.host_used_gb = parsedUsed;
                 }
 
                 await api.patchNode(node.id, payload);
@@ -773,6 +903,7 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
                 <button type="button" id="detailToggleBtn" class="btn btn-sm ${node.is_active ? "" : "btn-primary"}">
                     ${node.is_active ? "Выключить" : "Включить"}
                 </button>
+                <button type="button" id="detailTrafficBtn" class="btn btn-sm">Лимит трафика</button>
                 ${node.role === "ru_hub" ? `<button type="button" id="detailLifecycleBtn" class="btn btn-sm" title="${isDecommissioning ? "Вернуть ноду в активное обслуживание" : "Перевести ноду в режим вывода из эксплуатации"}">
                     ${isDecommissioning ? "Вернуть в работу" : "Вывести из работы"}
                 </button>` : ""}
@@ -879,6 +1010,8 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
             copyText(_buildDiagnosticsText(node), "Диагностика скопирована");
         });
     }
+
+    root.querySelector("#detailTrafficBtn")?.addEventListener("click", () => _openTrafficLimitModal(node, onReload));
 
     root.querySelector("#detailToggleBtn").addEventListener("click", (e) => {
         const b = e.currentTarget;
