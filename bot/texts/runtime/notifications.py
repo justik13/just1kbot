@@ -62,7 +62,7 @@ NOTIFY_WI_AUTORENEWED = "✅ <b>Подписка «Белый интернет»
 
 NOTIFY_AUTORENEW_STATUS_OFF = "\n\nАвтопродление: <b>выключено</b>."
 NOTIFY_AUTORENEW_STATUS_ON_OK = (
-    "\n\nАвтопродление: <b>включено</b> — продлится само "
+    "\n\nАвтопродление: <b>включено</b>, продлится само "
     "(<b>{due_rub} ₽</b> с баланса, доступно <b>{available_rub} ₽</b>)."
 )
 NOTIFY_AUTORENEW_STATUS_ON_SHORTFALL = (

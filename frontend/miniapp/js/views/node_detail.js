@@ -865,7 +865,7 @@ function _renderExitSubscriptionCard(node) {
         <section class="card">
             <h2 class="card-title">Витрина в подписке</h2>
             <div class="detail-sub-summary">
-                ${!node.is_active ? `<div style="color:var(--accent-amber); font-weight:600;">Нода отключена — клиентам сейчас не выдаётся</div>` : ""}
+                ${!node.is_active ? `<div style="color:var(--accent-amber); font-weight:600;">Нода отключена, клиентам сейчас не выдаётся</div>` : ""}
                 ${summaryHtml}
             </div>
             <div class="meta-text">Флаг, названия, тарифы и порядок выдачи настраиваются в разделе «Подписка».</div>
