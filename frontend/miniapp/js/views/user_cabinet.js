@@ -2257,6 +2257,7 @@ function _renderProfileTab(body, d, reload, onBack, root) {
         onLoggedOut: (msg) => {
             _state.data = null;
             _state.meUser = null;
+            _state.tab = null;
             if (typeof _state.loadOptions?.onWebLoggedOut === "function") {
                 _state.loadOptions.onWebLoggedOut(msg);
             }

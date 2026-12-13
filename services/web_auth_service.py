@@ -62,7 +62,7 @@ def parse_device_label(user_agent: str | None) -> str:
 
 
 def build_web_app_base_url(domain: str, *, allow_local_http: bool = False) -> str:
-    domain = (domain or "").strip().strip("/").strip("/")
+    domain = (domain or "").strip().strip("/")
     if domain.startswith(("http://", "https://")):
         return domain.rstrip("/")
     is_local = domain.startswith(("localhost", "127.0.0.1"))
@@ -161,7 +161,8 @@ async def authenticate_web_session_cookie(
         return None
 
     web_sess, user = res
-    if (now - web_sess.last_seen_at).total_seconds() >= WEB_SESSION_TOUCH_INTERVAL_SECONDS:
+    touched = (now - web_sess.last_seen_at).total_seconds() >= WEB_SESSION_TOUCH_INTERVAL_SECONDS
+    if touched:
         await web_auth_repo.touch_web_session(
             session,
             session_id=web_sess.id,
@@ -178,6 +179,7 @@ async def authenticate_web_session_cookie(
         auth_date=int(web_sess.created_at.timestamp()),
         auth_method="web_session",
         web_session_id=web_sess.id,
+        web_session_touched=touched,
     )
 
 

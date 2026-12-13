@@ -66,7 +66,15 @@ function _resolveStartParam() {
         if (tgStart) return String(tgStart).trim().toLowerCase();
         const params = new URLSearchParams(window.location.search || "");
         const raw = params.get("tgWebAppStartParam") || params.get("startapp") || "";
-        return String(raw).trim().toLowerCase();
+        const normalized = String(raw).trim().toLowerCase();
+        if (normalized) {
+            params.delete("tgWebAppStartParam");
+            params.delete("startapp");
+            const nextSearch = params.toString();
+            const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash || ""}`;
+            window.history.replaceState(null, "", nextUrl);
+        }
+        return normalized;
     } catch {
         return "";
     }

@@ -17,7 +17,7 @@ function _clearClientStorage() {
             const keysToRemove = [];
             for (let i = 0; i < store.length; i += 1) {
                 const key = store.key(i);
-                if (key && String(key).startsWith("just1k_")) {
+                if (key && (String(key).startsWith("j1k_") || String(key).startsWith("just1k_"))) {
                     keysToRemove.push(key);
                 }
             }

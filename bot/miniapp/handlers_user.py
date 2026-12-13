@@ -23,8 +23,8 @@ from bot.miniapp.auth import (
     check_web_link_rate_limit,
     clear_web_session_cookie,
     extract_web_session_cookie,
-    is_local_http_request,
     require_authenticated_user,
+    set_web_session_cookie,
 )
 from bot.miniapp.schemas import (
     AutoRenewPayload,
@@ -1348,8 +1348,6 @@ async def api_auth_exchange_handler(request: web.Request) -> web.Response:
         )
 
     raw_session, web_sess, _user = exchanged
-    is_local = is_local_http_request(request)
-    cookie_name = web_auth_service.get_session_cookie_name(allow_insecure_http=is_local)
     resp = apply_api_security_headers(
         web.json_response(
             {
@@ -1359,16 +1357,7 @@ async def api_auth_exchange_handler(request: web.Request) -> web.Response:
             }
         )
     )
-    resp.set_cookie(
-        cookie_name,
-        raw_session,
-        max_age=web_auth_service.WEB_SESSION_TTL_DAYS * 86400,
-        path="/",
-        httponly=True,
-        secure=not is_local,
-        samesite="Lax",
-    )
-    return resp
+    return set_web_session_cookie(resp, request, raw_session)
 
 
 async def api_user_web_sessions_list_handler(request: web.Request) -> web.Response:

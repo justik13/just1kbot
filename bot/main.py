@@ -319,6 +319,23 @@ async def _http_rate_limit_middleware(request: web.Request, handler):
     return await handler(request)
 
 
+@web.middleware
+async def _web_session_cookie_refresh_middleware(request: web.Request, handler):
+    """Refresh sliding browser session cookie Max-Age when the DB session was touched."""
+    response = await handler(request)
+    raw_session = request.pop("_refresh_web_session_cookie", None)
+    if (
+        raw_session
+        and isinstance(response, web.Response)
+        and response.status < 400
+        and "Clear-Site-Data" not in response.headers
+    ):
+        from bot.miniapp.auth import set_web_session_cookie
+
+        set_web_session_cookie(response, request, raw_session)
+    return response
+
+
 async def start_webhook_server(port: int, bot: object | None = None):
     app = web.Application(client_max_size=262144)
     app["trusted_proxies"] = get_settings().TRUSTED_PROXIES
@@ -326,6 +343,7 @@ async def start_webhook_server(port: int, bot: object | None = None):
         app["bot"] = bot
     app.middlewares.append(_http_correlation_middleware)
     app.middlewares.append(_http_rate_limit_middleware)
+    app.middlewares.append(_web_session_cookie_refresh_middleware)
     setup_webhook_routes(app)
 
     runner = web.AppRunner(app, access_log_class=HealthcheckAccessLogger)

@@ -36,6 +36,7 @@ class MiniAppUserContext:
     auth_date: int
     auth_method: str = "telegram"
     web_session_id: int | None = None
+    web_session_touched: bool = False
 
 
 def validate_telegram_init_data(

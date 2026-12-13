@@ -16,6 +16,7 @@ from services.miniapp_auth_service import (
 from services.web_auth_service import (
     WEB_SESSION_COOKIE_NAME_DEV,
     WEB_SESSION_COOKIE_NAME_SECURE,
+    WEB_SESSION_TTL_DAYS,
     authenticate_web_session_cookie,
     build_web_app_base_url,
     get_session_cookie_name,
@@ -93,12 +94,31 @@ def extract_web_session_cookie(request: web.Request) -> str | None:
     return None
 
 
+def set_web_session_cookie(
+    response: web.Response,
+    request: web.Request,
+    raw_session: str,
+) -> web.Response:
+    is_local = is_local_http_request(request)
+    response.set_cookie(
+        get_session_cookie_name(allow_insecure_http=is_local),
+        raw_session,
+        max_age=WEB_SESSION_TTL_DAYS * 86400,
+        path="/",
+        httponly=True,
+        secure=not is_local,
+        samesite="Lax",
+    )
+    return response
+
+
 def clear_web_session_cookie(
     response: web.Response,
     request: web.Request,
     *,
     include_clear_site_data: bool = False,
 ) -> web.Response:
+    request.pop("_refresh_web_session_cookie", None)
     is_local = is_local_http_request(request)
     response.set_cookie(
         get_session_cookie_name(allow_insecure_http=is_local),
@@ -137,7 +157,7 @@ def _allowed_browser_origins(request: web.Request) -> set[tuple[str, str]]:
         )
         if base_origin is not None:
             origins.add(base_origin)
-        origins.add(("https", domain.lower()))
+            origins.add(("https", base_origin[1]))
     if allow_local and request.host:
         origins.add((request.scheme.lower(), request.host.lower()))
     return origins
@@ -246,6 +266,9 @@ async def require_authenticated_user(
             )
             clear_web_session_cookie(resp, request, include_clear_site_data=False)
             return None, resp
+
+        if ctx.web_session_touched:
+            request["_refresh_web_session_cookie"] = raw_cookie
 
         return ctx, None
 
