@@ -1874,7 +1874,7 @@ function _nodeDiagnosticBadges(node) {
             const limitNum = Math.round(Number(tl.limit_bytes) / unitBytes);
             const pctNum = Number(tl.pct || 0);
             const pctStr = pctNum.toFixed(pctNum < 10 ? 1 : 0).replace(/\.0$/, "");
-            const cls = tl.exceeded || pctNum >= 95 ? "chip-err" : pctNum >= 80 ? "chip-warn" : "chip-muted";
+            const cls = tl.exceeded || pctNum >= 90 ? "chip-err" : pctNum >= 80 ? "chip-warn" : "chip-muted";
             badges.push(`<span class="chip ${cls}">Трафик ${usedStr}/${limitNum} ${unitLabel} (${pctStr}%)</span>`);
         } else {
             badges.push(`<span class="chip chip-muted">Трафик ${usedStr} ${unitLabel}</span>`);

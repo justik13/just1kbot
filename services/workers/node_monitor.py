@@ -1512,6 +1512,7 @@ async def _evaluate_disk_and_hosting_limits(
         pct = usage.pct
         used_gb = usage.host_gb
         used_gb_fmt = f"{int(round(used_gb))}" if abs(used_gb - round(used_gb)) < 0.05 else f"{used_gb:.1f}"
+        unit_label = "ГБ" if usage.unit == "gb" else "ГиБ"
 
         alert_cycle = extra.get("hosting_alert_cycle")
         alert_level = int(extra.get("hosting_alert_level", 0) or 0)
@@ -1531,6 +1532,7 @@ async def _evaluate_disk_and_hosting_limits(
                     server_name=safe(server.name),
                     used_gb=used_gb_fmt,
                     limit_gb=limit_gb,
+                    unit_label=unit_label,
                 ),
             }
         elif pct >= 80.0 and alert_level < 80:
@@ -1540,6 +1542,7 @@ async def _evaluate_disk_and_hosting_limits(
                     server_name=safe(server.name),
                     used_gb=used_gb_fmt,
                     limit_gb=limit_gb,
+                    unit_label=unit_label,
                 ),
             }
         elif pct < 80.0 and alert_level > 0:
