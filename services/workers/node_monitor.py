@@ -306,6 +306,7 @@ def reset_server_monitor_state(server_id: int, new_state: str = ServerHealthStat
     st.consecutive_cdn_successes = 0
     st.cdn_problem_started_at = None
     st.last_cdn_reminder_at = None
+    st.bridge_runtime.clear()
 
 
 def clear_server_monitor_state(server_id: int) -> None:
@@ -583,6 +584,9 @@ async def clear_eu_bridge_block_state_on_ru_hubs(
             cached_srv = cache_by_id.get(srv.id)
             if cached_srv is not None:
                 cached_srv.extra_data = ru_extra
+            st_ru = _monitor_states.get(srv.id)
+            if st_ru is not None:
+                st_ru.bridge_runtime.pop(target_eu_id, None)
             cleared_count += 1
 
     return cleared_count
@@ -690,6 +694,10 @@ async def _evaluate_ru_hub_bridge_health(
     topology_dirty = False
     bridge_alerts_to_send: list[tuple[str, str, str, float | None]] = []
     bridge_lock_key = 9_000_000_000 + int(server.id)
+    st_ru_post: ServerMonitorState | None = None
+    next_runtime_post: dict[int, dict[str, Any]] = {}
+    bridge_runtime_should_prune = False
+    bridge_runtime_active_ids: set[int] = set()
 
     async with session_scope() as session:
         bind = getattr(session, "bind", None)
@@ -946,11 +954,20 @@ async def _evaluate_ru_hub_bridge_health(
                         ru_extra.pop("bridge_problem", None)
                     await update_server(session, fresh_ru, extra_data=ru_extra)
                     server.extra_data = ru_extra
-                    for stale_eid in [eid for eid in st_ru.bridge_runtime if eid not in active_auto_eu_ids]:
-                        st_ru.bridge_runtime.pop(stale_eid, None)
-                    st_ru.bridge_runtime.update(next_runtime)
+                    st_ru_post = st_ru
+                    next_runtime_post = next_runtime
+                    bridge_runtime_should_prune = True
+                    bridge_runtime_active_ids = set(active_auto_eu_ids)
                 elif not (bh_changed or bridge_problem_changed) and next_runtime:
-                    st_ru.bridge_runtime.update(next_runtime)
+                    st_ru_post = st_ru
+                    next_runtime_post = next_runtime
+
+    if st_ru_post is not None:
+        if bridge_runtime_should_prune:
+            for stale_eid in [eid for eid in st_ru_post.bridge_runtime if eid not in bridge_runtime_active_ids]:
+                st_ru_post.bridge_runtime.pop(stale_eid, None)
+        if next_runtime_post:
+            st_ru_post.bridge_runtime.update(next_runtime_post)
 
     sent_bridge_timestamps: list[tuple[str, str, float]] = []
     for alert_kind, eu_key, b_alert, reminder_ts in bridge_alerts_to_send:
@@ -1685,6 +1702,14 @@ def _advance_server_health_state(
                 })
 
 
+_ROLE_OVERWRITE_ALERT_COOLDOWN_SECONDS = 6 * 3600.0
+_role_overwrite_alert_cache: dict[tuple[int, str], float] = {}
+
+
+def _has_assigned_v2_role(role: str | None) -> bool:
+    return role in ("ru_hub", "eu_hub", "exit_node")
+
+
 async def _persist_server_health_and_epoch(
     ctx: _MonitorCycleContext,
     server: Server,
@@ -1717,11 +1742,41 @@ async def _persist_server_health_and_epoch(
         update_kwargs["last_successful_check"] = now_utc()
         if is_xray_node and xray_data and (xray_data.get("role") or xray_data.get("capabilities")):
             reported_role = extract_reported_v2_role(xray_data)
-            if reported_role and reported_role != current_col_role:
+            role_mismatch_blocked = bool(
+                reported_role
+                and reported_role != current_col_role
+                and _has_assigned_v2_role(current_col_role)
+            )
+            if reported_role and reported_role != current_col_role and not role_mismatch_blocked:
                 update_kwargs["role"] = reported_role
-            derived_caps = derive_v2_capabilities(None, xray_data)
-            if derived_caps and sorted(derived_caps) != sorted(server.capabilities or []):
-                update_kwargs["capabilities"] = derived_caps
+            if not role_mismatch_blocked:
+                derived_caps = derive_v2_capabilities(None, xray_data)
+                if derived_caps and sorted(derived_caps) != sorted(server.capabilities or []):
+                    update_kwargs["capabilities"] = derived_caps
+            if role_mismatch_blocked:
+                logger.warning(
+                    "Node monitor blocked role/capabilities overwrite for server %d (%s): reported %s vs assigned %s",
+                    server.id,
+                    server.name,
+                    reported_role,
+                    current_col_role,
+                )
+                alert_key = (server.id, reported_role)
+                last_alert = _role_overwrite_alert_cache.get(alert_key)
+                if last_alert is None or (now_m - last_alert) >= _ROLE_OVERWRITE_ALERT_COOLDOWN_SECONDS:
+                    _role_overwrite_alert_cache[alert_key] = now_m
+                    alert_text = (
+                        f"Node {safe(server.name)} (ID {server.id}) reported role {safe(reported_role)} "
+                        f"instead of assigned {safe(current_col_role)}; auto-overwrite was blocked."
+                    )
+                    try:
+                        await _send_admin_alert_msg(
+                            ctx.bot,
+                            alert_text,
+                            reply_markup=get_admin_node_keyboard(server.id),
+                        )
+                    except Exception as alert_exc:
+                        logger.error("Failed to deliver role overwrite alert: %s", alert_exc)
 
         if st.health_state == ServerHealthState.ONLINE:
             update_kwargs["problem_started_at"] = None

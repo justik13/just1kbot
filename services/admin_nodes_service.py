@@ -452,22 +452,36 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                     and _has_effective_eu_bridge_cfg_change(prev_extra, next_extra)
                 ):
                     changed_eu_ids.append(server_id)
-            if payload.get("role") or payload.get("capabilities"):
+            if probe_ok and (payload.get("role") or payload.get("capabilities")):
                 reported_role = extract_reported_v2_role(payload)
                 current_role = str(srv.role or "").strip().lower()
-                if reported_role and reported_role != current_role:
-                    update_kwargs["role"] = reported_role
-                    role_changed_ids.append(server_id)
+                role_mismatch_blocked = bool(
+                    reported_role
+                    and reported_role != current_role
+                    and current_role in ("ru_hub", "eu_hub", "exit_node")
+                )
+                if role_mismatch_blocked:
                     logger.warning(
-                        "Live refresh synced DB role for server %d (%s): %s -> %s",
+                        "Live refresh blocked role/capabilities overwrite for server %d (%s): reported %s vs assigned %s",
                         server_id,
                         srv.name,
-                        current_role or "none",
                         reported_role,
+                        current_role,
                     )
-                derived_caps = derive_v2_capabilities(None, payload)
-                if derived_caps and sorted(derived_caps) != sorted(srv.capabilities or []):
-                    update_kwargs["capabilities"] = derived_caps
+                else:
+                    if reported_role and reported_role != current_role:
+                        update_kwargs["role"] = reported_role
+                        role_changed_ids.append(server_id)
+                        logger.warning(
+                            "Live refresh synced DB role for server %d (%s): %s -> %s",
+                            server_id,
+                            srv.name,
+                            current_role or "none",
+                            reported_role,
+                        )
+                    derived_caps = derive_v2_capabilities(None, payload)
+                    if derived_caps and sorted(derived_caps) != sorted(srv.capabilities or []):
+                        update_kwargs["capabilities"] = derived_caps
             if probe_ok:
                 update_kwargs["last_successful_check"] = now_utc()
 

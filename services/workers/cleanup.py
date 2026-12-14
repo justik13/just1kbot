@@ -1242,6 +1242,14 @@ async def _retry_pending_webhooks(*, bot: Any = None) -> None:
                     })
                 elif inbox_status == WebhookInboxStatus.DEAD.value:
                     row.status = WebhookInboxStatus.DEAD.value
+                    if admin_alert_info is not None or refund_alert_info is not None:
+                        notify_contexts.append({
+                            "request_id": request_id,
+                            "order": order,
+                            "notify_order_info": notify_order_info,
+                            "admin_alert_info": admin_alert_info,
+                            "refund_alert_info": refund_alert_info,
+                        })
                 else:
                     is_old_retry = (
                         prev_status == WebhookInboxStatus.RETRY.value
