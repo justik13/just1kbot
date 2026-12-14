@@ -10,7 +10,7 @@ import {
     showToast,
 } from "./ui.js?v=2.8.0";
 
-function _clearClientStorage() {
+export function clearClientStorage() {
     try {
         for (const store of [window.localStorage, window.sessionStorage]) {
             if (!store) continue;
@@ -164,7 +164,7 @@ export function hydrateWebAccessCard(container, { onLoggedOut } = {}) {
                         logoutCurrentBtn.disabled = true;
                         try {
                             await api.logoutWebSession();
-                            _clearClientStorage();
+                            clearClientStorage();
                             if (typeof onLoggedOut === "function") {
                                 onLoggedOut("Вы вышли из веб-кабинета.");
                             }
@@ -185,7 +185,7 @@ export function hydrateWebAccessCard(container, { onLoggedOut } = {}) {
                             isDestructive: true,
                             onConfirm: async () => {
                                 await api.logoutAllWebSessions();
-                                _clearClientStorage();
+                                clearClientStorage();
                                 if (typeof onLoggedOut === "function") {
                                     onLoggedOut("Все браузерные сессии завершены.");
                                 }

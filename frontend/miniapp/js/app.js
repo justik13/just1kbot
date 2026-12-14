@@ -6,6 +6,7 @@ import {
 } from "./api.js?v=2.8.0";
 import { closeNyEventModal, syncWinterTheme } from "./ny_event.js?v=2.8.0";
 import { closeAllModals, escapeHtml, remountAppRoot, setCabinetNavVisible, setPageBackButton, showToast } from "./ui.js?v=2.8.0";
+import { clearClientStorage } from "./web_access.js?v=2.8.0";
 import {
     getCabinetTab,
     loadAndRenderUserCabinet,
@@ -767,6 +768,9 @@ function _consumeHashLoginToken() {
 }
 
 function _renderLoggedOutCard(root, title, message) {
+    _tabSwitchSeq += 1;
+    appState.user = null;
+    appState.authMethod = null;
     _clearBroadcastPollTimerIfLoaded();
     closeAllModals();
     closeNyEventModal();
@@ -858,6 +862,7 @@ async function bootstrap() {
             }
             try {
                 await api.exchangeWebLogin(loginToken);
+                clearClientStorage();
             } catch (exchangeErr) {
                 _renderLoggedOutCard(
                     root,

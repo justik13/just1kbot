@@ -87,7 +87,7 @@ def extract_web_session_cookie(request: web.Request) -> str | None:
     secure_cookie = request.cookies.get(WEB_SESSION_COOKIE_NAME_SECURE)
     if secure_cookie:
         return secure_cookie.strip()
-    if is_local_http_request(request) or _allow_local_http():
+    if is_local_http_request(request):
         dev_cookie = request.cookies.get(WEB_SESSION_COOKIE_NAME_DEV)
         if dev_cookie:
             return dev_cookie.strip()

@@ -321,13 +321,38 @@ async def _http_rate_limit_middleware(request: web.Request, handler):
 
 @web.middleware
 async def _web_session_cookie_refresh_middleware(request: web.Request, handler):
-    """Refresh sliding browser session cookie Max-Age when the DB session was touched."""
-    response = await handler(request)
+    """Attach Mini App API security headers, map web-session PermissionError to 401, and refresh sliding cookie."""
+    is_miniapp_api = request.path.startswith("/api/app/")
+    try:
+        response = await handler(request)
+    except PermissionError:
+        if not is_miniapp_api:
+            raise
+        from bot.miniapp.auth import apply_api_security_headers, clear_web_session_cookie
+
+        resp = apply_api_security_headers(
+            web.json_response(
+                {
+                    "ok": False,
+                    "error": "Сессия в браузере истекла. Получите новую ссылку для входа в Telegram-боте.",
+                    "code": "web_session_expired",
+                },
+                status=401,
+            )
+        )
+        clear_web_session_cookie(resp, request, include_clear_site_data=False)
+        return resp
+
+    if is_miniapp_api and isinstance(response, web.StreamResponse):
+        from bot.miniapp.auth import apply_api_security_headers
+
+        apply_api_security_headers(response)
+
     raw_session = request.pop("_refresh_web_session_cookie", None)
     if (
         raw_session
         and isinstance(response, web.Response)
-        and response.status < 400
+        and response.status != 401
         and "Clear-Site-Data" not in response.headers
     ):
         from bot.miniapp.auth import set_web_session_cookie

@@ -624,6 +624,8 @@ async def _execute_checkout(
                     status=503,
                 )
             return web.json_response({"ok": True, **res})
+    except PermissionError:
+        raise
     except order_service.ServiceUnavailableError as exc:
         logger.warning("%s unavailable for %s: %s", action_label, ctx.telegram_id, exc)
         return web.json_response({"ok": False, "error": str(exc)}, status=503)
@@ -672,6 +674,8 @@ async def api_user_standard_downgrade_handler(request: web.Request) -> web.Respo
                 session, user.id, payload.target_device_limit
             )
             return web.json_response({"ok": True, **res})
+    except PermissionError:
+        raise
     except order_service.ServiceUnavailableError as exc:
         logger.warning("Standard downgrade unavailable for %s: %s", ctx.telegram_id, exc)
         return web.json_response({"ok": False, "error": str(exc)}, status=503)
@@ -691,6 +695,8 @@ async def api_user_standard_downgrade_cancel_handler(request: web.Request) -> we
             user = await _ensure_user(session, ctx)
             res = await OrderService.cancel_standard_downgrade(session, user.id)
             return web.json_response({"ok": True, **res})
+    except PermissionError:
+        raise
     except Exception as exc:
         logger.warning("Standard downgrade cancel error for %s: %s", ctx.telegram_id, exc)
         return _safe_user_error_response(exc)

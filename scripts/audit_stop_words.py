@@ -342,6 +342,7 @@ def run_audit() -> list[str]:
         "services/order_service.py",
         "services/admin_tools_service.py",
         "services/subscription.py",
+        "services/web_auth_service.py",
         "services/white_internet_service.py",
         "services/fulfillment_service.py",
         "services/workers/traffic.py",
