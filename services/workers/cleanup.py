@@ -1576,16 +1576,7 @@ async def _reconcile_stale_pending_orders(*, bot: Any = None) -> None:
                         target_order, fallback_payment_id=external_id
                     )
                     _pending_order_backoff_cache.pop(order_id, None)
-                elif apply_res.manual_review_alert is not None and target_order.status == "pending":
-                    alert_payload = (
-                        apply_res.manual_review_alert["order_id"],
-                        apply_res.manual_review_alert["user_id"],
-                        apply_res.manual_review_alert["amount_rub"],
-                        str(apply_res.manual_review_alert["mismatch"]),
-                        external_id,
-                    )
-                    _pending_order_backoff_cache[order_id] = time.monotonic()
-                elif target_order.status == "paid":
+                else:
                     if apply_res.manual_review_alert is not None:
                         alert_payload = (
                             apply_res.manual_review_alert["order_id"],
@@ -1594,29 +1585,25 @@ async def _reconcile_stale_pending_orders(*, bot: Any = None) -> None:
                             str(apply_res.manual_review_alert["mismatch"]),
                             external_id,
                         )
-                    _pending_order_backoff_cache.pop(order_id, None)
-                    logger.info(
-                        "Reconciliation settled stale pending order %s (amount=%s rub)",
-                        target_order.id,
-                        target_order.amount_rub,
-                    )
-                elif status_res.is_paid:
-                    if apply_res.manual_review_alert is not None:
-                        alert_payload = (
-                            apply_res.manual_review_alert["order_id"],
-                            apply_res.manual_review_alert["user_id"],
-                            apply_res.manual_review_alert["amount_rub"],
-                            str(apply_res.manual_review_alert["mismatch"]),
-                            external_id,
+                    if target_order.status == "paid":
+                        _pending_order_backoff_cache.pop(order_id, None)
+                        logger.info(
+                            "Reconciliation settled stale pending order %s (amount=%s rub)",
+                            target_order.id,
+                            target_order.amount_rub,
                         )
-                    _pending_order_backoff_cache[order_id] = time.monotonic()
-                elif status_res.is_canceled:
-                    _pending_order_backoff_cache.pop(order_id, None)
-                    logger.info(
-                        "Reconciliation canceled stale pending order %s (reason=%s)",
-                        target_order.id,
-                        status_res.cancellation_reason,
-                    )
+                    elif (
+                        (apply_res.manual_review_alert is not None and target_order.status == "pending")
+                        or status_res.is_paid
+                    ):
+                        _pending_order_backoff_cache[order_id] = time.monotonic()
+                    elif status_res.is_canceled:
+                        _pending_order_backoff_cache.pop(order_id, None)
+                        logger.info(
+                            "Reconciliation canceled stale pending order %s (reason=%s)",
+                            target_order.id,
+                            status_res.cancellation_reason,
+                        )
 
             if refund_alert_info is not None:
                 await _send_reconciliation_refund_alert(refund_alert_info, bot=bot)

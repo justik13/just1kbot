@@ -1,7 +1,10 @@
 # Исследовательский отчет: Тестирование связки TurboFlare Anycast CDN (AS57363) и тестовой VPS в Санкт-Петербурге
 
+> [!NOTE]
+> **Актуальный статус интеграции в продакшен (Multi-CDN):** Поддержка TurboFlare CDN уже внедрена в боевую кодовую базу поверх Yandex Cloud CDN — см. `CANONICAL_XHTTP_TURBOFLARE_PROFILE` в `config/constants.py` (`uplinkHTTPMethod: "POST"`, `uplinkDataPlacement: "body"`, `scMaxEachPostBytes: 65536`, `scMaxConcurrentPosts: 2`, `scMinPostsIntervalMs: 10`, `xPaddingPlacement: "header"`), `extra_data["cdn_domains"]["cdn_turboflare"]` и скрипт `cdn_turboflare.sh` в `just1knode`. Ниже сохранён исторический отчёт исследовательского стенда.
+
 > [!IMPORTANT]
-> **СТАТУС ДОКУМЕНТА: ЛАБОРАТОРНЫЙ ОТЧЕТ ИССЛЕДОВАТЕЛЬСКОГО СТЕНДА (НЕ ЭТАЛОН ПРОДАКШЕНА)**
+> **СТАТУС ИСХОДНОГО ОТЧЁТА: ЛАБОРАТОРНЫЙ ОТЧЕТ ИССЛЕДОВАТЕЛЬСКОГО СТЕНДА**
 > Настоящий документ фиксирует результаты практических замеров, стресс-тестов и отладки, проведенных **исключительно на тестовой VPS в Санкт-Петербурге (`<TEST_VPS_IP>`)** в связке с Anycast CDN TurboFlare (ООО «СДН-видео», AS57363).
 > * **Это НЕ рабочий эталон продакшена** и **НЕ утвержденная конфигурация боевых серверов**.
 > * Действующий продакшен `just1k` стабильно работает на проверенной кодовой базе в связке с **Yandex Cloud CDN**, где действуют принципиально иные сетевые и аппаратные ограничения (блокировка тел запросов, жесткие лимиты на заголовки Envoy и другие правила фильтрации).
@@ -112,10 +115,10 @@
 * Если на сервере в `xhttpSettings` задан жесткий диапазон (например, `xPaddingBytes: "100-300"`), сервер валидирует длину заголовка абонента. Клиенты INCY генерируют шум до 1000 байт. В 80–90% случаев длина заголовка превышает 300 байт, сервер логирует `invalid padding length` и возвращает `HTTP 400 Bad Request`.
 * **Решение:** На стороне сервера в инбаунде Xray параметр `xPaddingBytes` **не задавать вовсе**, чтобы сервер принимал маскировочный шум любой длины.
 
-### Нюанс 5. Оптимальный параллелизм потоков (`scMaxConcurrentPosts: 4`)
-* При `scMaxConcurrentPosts: 1` (дефолт прода): последовательная передача (stop-and-wait) ограничивает аплоад до <5 Мбит/с при RTT ~80 мс.
-* При `scMaxConcurrentPosts >= 6`: Edge-узлы TurboFlare начинают троттлить сессию (задержки до 10 сек).
-* При **`scMaxConcurrentPosts: 4`** с интервалом **`scMinPostsIntervalMs: 5`**: достигается пиковая пропускная способность **до 119 Мбит/с** (загрузка 10 МБ за 0.14 с).
+### Нюанс 5. Параллелизм потоков (`scMaxConcurrentPosts`)
+* При `scMaxConcurrentPosts: 1` (профиль Yandex Cloud CDN / консервативный режим): последовательная передача (stop-and-wait) ограничивает аплоад при высоком RTT.
+* В режиме `GET + header` на стенде: при `scMaxConcurrentPosts >= 6` Edge-узлы TurboFlare начинали троттлить сессию, а `scMaxConcurrentPosts: 4` с `scMinPostsIntervalMs: 5` давал пиковую скорость на чистом канале (до 119 Мбит/с).
+* В **боевом профиле продакшена (`POST + body`, `CANONICAL_XHTTP_TURBOFLARE_PROFILE`)** используется консервативный баланс **`scMaxConcurrentPosts: 2`**, **`scMaxEachPostBytes: 65536`** и **`scMinPostsIntervalMs: 10`**, исключающий троттлинг мобильных операторов при сохранении высокой скорости.
 
 ---
 
@@ -554,8 +557,8 @@ server {
 | **`HTTP 403 Forbidden` (`X-Reason-Code: 7`)** | В профиле указан `xPaddingPlacement: "queryInHeader"`. WAF отбивает наличие `https://...` в заголовке `X-Cache`. | Перевести профиль на `"xPaddingPlacement": "header"`. |
 | **`HTTP 400 Bad Request` при передаче трафика** | Суммарный размер заголовков превысил 32 768 байт на Edge. | Ограничить `scMaxEachPostBytes: 16384` (16 КБ). |
 | **Пинг проходит раз в 10 попыток** | В серверном инбаунде задан узкий диапазон `xPaddingBytes` (например, `100-300`). Сервер отбрасывает запросы с паддингом >300 байт. | Удалить строку `xPaddingBytes` из серверного конфига Xray. |
-| **Низкая скорость (<5 Мбит/с)** | Отсутствует upstream keepalive пул в Nginx или на клиенте задан `scMaxConcurrentPosts: 1`. | Настроить в Nginx `keepalive 256;`, на клиенте выставить `scMaxConcurrentPosts: 4`. |
-| **Зависание сессии при высокой нагрузке** | Клиентский параллелизм превышает лимит Edge (`scMaxConcurrentPosts >= 6`). | Установить строго `scMaxConcurrentPosts: 4`. |
+| **Низкая скорость (<5 Мбит/с)** | Отсутствует upstream keepalive пул в Nginx или на клиенте задан `scMaxConcurrentPosts: 1` в `GET`-режиме. | Настроить в Nginx `keepalive 256;`, использовать боевой `POST + body` профиль (`scMaxConcurrentPosts: 2`, `scMaxEachPostBytes: 65536`, `scMinPostsIntervalMs: 10`). |
+| **Зависание сессии при высокой нагрузке** | Клиентский параллелизм превышает порог троттлинга Edge/оператора (`scMaxConcurrentPosts >= 6` в `GET`-режиме или `>= 16` в `POST`-режиме). | Использовать боевой профиль `CANONICAL_XHTTP_TURBOFLARE_PROFILE` (`scMaxConcurrentPosts: 2`). |
 | **Бот не может подключиться к `api_url` ноды** | В боте для `api_url` указан CDN-домен, но TurboFlare не проксирует порт 8444. | В `api_url` указать прямой IP Origin-ноды (`https://<ORIGIN_IP>:8444`) или прямой DNS (`origin.<DOMAIN>:8444`). |
 | **Ошибка выпуска Let's Encrypt на Origin** | Edge TurboFlare выполняет 301 редирект HTTP $\to$ HTTPS, ломая ACME HTTP-01 challenge Certbot. | Выпускать сертификат на прямой поддомен ноды, либо использовать самоподписанный сертификат на Origin (TurboFlare доверяет самоподписанным сертификатам Origin). |
 
