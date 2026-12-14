@@ -3,7 +3,7 @@
  * horizontal prize-roll reveal, and festive celebration effects.
  */
 
-import { api } from "./api.js?v=2.8.0";
+import { api, hasTelegramInitData } from "./api.js?v=2.8.0";
 import { copyText, escapeHtml, openExternalLink, setOverlayBackButton, showToast } from "./ui.js?v=2.8.0";
 
 const GIFT_ASSET_URL = "/app/assets/img/ny_gift_3d.jpg?v=2.8.0";
@@ -1475,10 +1475,22 @@ function _renderNyModal(animateOpen = false) {
     };
     layer.querySelector("#nyCopyGiftBtn")?.addEventListener("click", copyLink);
     layer.querySelector("#nyGiftUrlBox")?.addEventListener("click", copyLink);
-    layer.querySelector("#nyShareGiftBtn")?.addEventListener("click", () => {
+    layer.querySelector("#nyShareGiftBtn")?.addEventListener("click", async () => {
         if (!ev.gift_link) return;
         const text = `Дарю новогодний пропуск в Just1k: ${passDays} дней тарифа «Стандарт» бесплатно`;
-        const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(ev.gift_link)}&text=${encodeURIComponent(text)}`;
-        openExternalLink(shareUrl);
+        if (hasTelegramInitData()) {
+            const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(ev.gift_link)}&text=${encodeURIComponent(text)}`;
+            openExternalLink(shareUrl);
+            return;
+        }
+        if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+            try {
+                await navigator.share({ title: "Just1k", text, url: ev.gift_link });
+                return;
+            } catch (err) {
+                if (err && err.name === "AbortError") return;
+            }
+        }
+        copyText(ev.gift_link, "Подарочная ссылка скопирована");
     });
 }

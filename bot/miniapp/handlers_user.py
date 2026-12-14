@@ -16,7 +16,16 @@ from cachetools import TTLCache
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import and_, func, or_, select
 
-from bot.miniapp.auth import require_authenticated_user
+from bot.miniapp.auth import (
+    apply_api_security_headers,
+    check_browser_request_security,
+    check_web_auth_exchange_rate_limit,
+    check_web_link_rate_limit,
+    clear_web_session_cookie,
+    extract_web_session_cookie,
+    require_authenticated_user,
+    set_web_session_cookie,
+)
 from bot.miniapp.schemas import (
     AutoRenewPayload,
     DevicePriorityPayload,
@@ -24,6 +33,7 @@ from bot.miniapp.schemas import (
     StandardDowngradePayload,
     StandardQuotePayload,
     TopupPayload,
+    WebAuthExchangePayload,
     WiCheckoutPayload,
     WiDowngradePayload,
 )
@@ -73,7 +83,7 @@ from database.repositories.users_repo import (
 from database.repositories.vless_subscription_repo import get_or_create_subscription
 from database.repositories.white_internet_repo import get_subscription_by_user_id
 from integrations.payment_gateways.factory import get_payment_gateway
-from services import ny_event_service, order_service
+from services import ny_event_service, order_service, web_auth_service
 from services.order_service import OrderService
 from services.referral_bonus import get_referral_tier
 from services.subscription import SubscriptionService
@@ -115,6 +125,16 @@ async def _parse_json_model(
 
 
 async def _ensure_user(session, ctx) -> User:
+    if getattr(ctx, "auth_method", "telegram") == "web_session":
+        user = await session.scalar(
+            select(User).where(
+                User.telegram_id == ctx.telegram_id,
+                User.is_deleted.is_(False),
+            )
+        )
+        if user is None:
+            raise PermissionError(f"Active user not found for web session telegram_id={ctx.telegram_id}")
+        return user
     user = await SubscriptionService.process_onboarding(
         session,
         telegram_id=ctx.telegram_id,
@@ -299,7 +319,7 @@ def _serialize_ledger_entry(entry) -> dict[str, Any]:
 
 async def api_user_dashboard_handler(request: web.Request) -> web.Response:
     """Return complete user cabinet state: balance, subscriptions, devices, referrals, history."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -451,6 +471,8 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
             "server_now": now.isoformat(),
             "user_profile": {
                 "telegram_id": int(user.telegram_id),
+                "first_name": user.first_name or "",
+                "username": user.username or "",
                 "created_at": user.created_at.isoformat() if user.created_at else None,
                 "total_traffic_bytes": max(0, int(user.total_traffic_bytes or 0))
                 + max(0, int(user.total_wi_traffic_bytes or 0)),
@@ -533,7 +555,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
 
 async def api_user_standard_quote_handler(request: web.Request) -> web.Response:
     """Calculate Standard tariff price or change quote for target devices and duration."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -577,12 +599,20 @@ async def _execute_checkout(
     try:
         async with session_scope() as session:
             user = await _ensure_user(session, ctx)
+            extra_kwargs = dict(checkout_kwargs)
+            if getattr(ctx, "auth_method", "telegram") == "web_session" and "return_url" not in extra_kwargs:
+                settings = get_settings()
+                base_url = web_auth_service.build_web_app_base_url(
+                    settings.DOMAIN,
+                    allow_local_http=settings.ALLOW_LOCAL_HTTP,
+                )
+                extra_kwargs["return_url"] = f"{base_url}/app?startapp=paid"
             try:
                 res = await OrderService.checkout_order(
                     session,
                     user_id=user.id,
                     bot_username=_resolve_bot_username(request),
-                    **checkout_kwargs,
+                    **extra_kwargs,
                 )
             except order_service.PaymentCreationAmbiguousError as exc:
                 logger.warning("%s ambiguous gateway state for %s: %s", action_label, ctx.telegram_id, exc)
@@ -594,6 +624,8 @@ async def _execute_checkout(
                     status=503,
                 )
             return web.json_response({"ok": True, **res})
+    except PermissionError:
+        raise
     except order_service.ServiceUnavailableError as exc:
         logger.warning("%s unavailable for %s: %s", action_label, ctx.telegram_id, exc)
         return web.json_response({"ok": False, "error": str(exc)}, status=503)
@@ -604,7 +636,7 @@ async def _execute_checkout(
 
 async def api_user_standard_checkout_handler(request: web.Request) -> web.Response:
     """Purchase or extend Standard subscription with bonus-first balance + card/SBP fallback."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -627,7 +659,7 @@ async def api_user_standard_checkout_handler(request: web.Request) -> web.Respon
 
 async def api_user_standard_downgrade_handler(request: web.Request) -> web.Response:
     """Schedule deferred Standard device-limit downgrade at period end."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -642,6 +674,8 @@ async def api_user_standard_downgrade_handler(request: web.Request) -> web.Respo
                 session, user.id, payload.target_device_limit
             )
             return web.json_response({"ok": True, **res})
+    except PermissionError:
+        raise
     except order_service.ServiceUnavailableError as exc:
         logger.warning("Standard downgrade unavailable for %s: %s", ctx.telegram_id, exc)
         return web.json_response({"ok": False, "error": str(exc)}, status=503)
@@ -652,7 +686,7 @@ async def api_user_standard_downgrade_handler(request: web.Request) -> web.Respo
 
 async def api_user_standard_downgrade_cancel_handler(request: web.Request) -> web.Response:
     """Cancel scheduled deferred Standard device-limit downgrade."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -661,6 +695,8 @@ async def api_user_standard_downgrade_cancel_handler(request: web.Request) -> we
             user = await _ensure_user(session, ctx)
             res = await OrderService.cancel_standard_downgrade(session, user.id)
             return web.json_response({"ok": True, **res})
+    except PermissionError:
+        raise
     except Exception as exc:
         logger.warning("Standard downgrade cancel error for %s: %s", ctx.telegram_id, exc)
         return _safe_user_error_response(exc)
@@ -668,7 +704,7 @@ async def api_user_standard_downgrade_cancel_handler(request: web.Request) -> we
 
 async def api_user_wi_checkout_handler(request: web.Request) -> web.Response:
     """Buy, renew, add device slot, or top up traffic for the high-resilience option."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -697,7 +733,7 @@ async def api_user_wi_checkout_handler(request: web.Request) -> web.Response:
 
 async def api_user_wi_downgrade_handler(request: web.Request) -> web.Response:
     """Schedule deferred device-limit downgrade for the high-resilience option."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -717,7 +753,7 @@ async def api_user_wi_downgrade_handler(request: web.Request) -> web.Response:
 
 async def api_user_wi_downgrade_cancel_handler(request: web.Request) -> web.Response:
     """Cancel scheduled deferred downgrade before expiration date."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -731,7 +767,7 @@ async def api_user_wi_downgrade_cancel_handler(request: web.Request) -> web.Resp
 
 async def api_user_topup_handler(request: web.Request) -> web.Response:
     """Create a balance top-up payment (minimum 20 RUB)."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -766,7 +802,7 @@ def _serialize_order_check_response(order: Order) -> dict[str, Any]:
 
 async def api_user_order_check_handler(request: web.Request) -> web.Response:
     """Check pending external payment status and settle immediately if paid."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -936,7 +972,7 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
 
 async def api_user_auto_renew_handler(request: web.Request) -> web.Response:
     """Toggle balance auto-renewal flag for Standard or WI."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -961,7 +997,7 @@ async def api_user_auto_renew_handler(request: web.Request) -> web.Response:
 
 async def api_user_device_delete_handler(request: web.Request) -> web.Response:
     """Remove a bound HWID device and rotate internal client UUIDs without changing public token."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -1030,7 +1066,7 @@ async def api_user_device_delete_handler(request: web.Request) -> web.Response:
 
 async def api_user_devices_reset_handler(request: web.Request) -> web.Response:
     """Remove all bound HWID devices for user and deprovision all internal client UUIDs."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -1093,7 +1129,7 @@ async def api_user_devices_reset_handler(request: web.Request) -> web.Response:
 
 async def api_user_device_priority_handler(request: web.Request) -> web.Response:
     """Update manual high-resilience slot priority for a bound HWID device."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -1154,7 +1190,7 @@ async def api_user_device_priority_handler(request: web.Request) -> web.Response
 
 async def api_user_device_std_priority_handler(request: web.Request) -> web.Response:
     """Update manual Standard slot priority for a bound HWID device."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -1209,7 +1245,7 @@ async def api_user_device_std_priority_handler(request: web.Request) -> web.Resp
 
 async def api_user_ny_event_view_handler(request: web.Request) -> web.Response:
     """Record that the user opened the seasonal year-in-review story."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -1222,7 +1258,7 @@ async def api_user_ny_event_view_handler(request: web.Request) -> web.Response:
 
 async def api_user_ny_event_open_box_handler(request: web.Request) -> web.Response:
     """Atomically draw and credit the user's one-time seasonal bonus gift box."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
@@ -1238,25 +1274,169 @@ async def api_user_ny_event_open_box_handler(request: web.Request) -> web.Respon
 
 async def api_me_handler(request: web.Request) -> web.Response:
     """Return authenticated Telegram Mini App user role."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 
     display_name = " ".join(part for part in (ctx.first_name, ctx.last_name) if part).strip()
-    return web.json_response({
-        "ok": True,
-        "user": {
-            "telegram_id": ctx.telegram_id,
-            "name": display_name or (f"@{ctx.username}" if ctx.username else str(ctx.telegram_id)),
-            "username": ctx.username,
-            "is_admin": ctx.is_admin,
-        },
-    })
+    is_admin_effective = bool(ctx.is_admin and ctx.auth_method == "telegram")
+    return apply_api_security_headers(
+        web.json_response({
+            "ok": True,
+            "auth_method": ctx.auth_method,
+            "user": {
+                "telegram_id": ctx.telegram_id,
+                "name": display_name or (f"@{ctx.username}" if ctx.username else str(ctx.telegram_id)),
+                "username": ctx.username,
+                "is_admin": is_admin_effective,
+                "auth_method": ctx.auth_method,
+            },
+        })
+    )
+
+
+async def api_user_web_link_handler(request: web.Request) -> web.Response:
+    """Issue a one-time 10-minute browser login URL (Telegram Mini App only)."""
+    ctx, err_resp = await require_authenticated_user(request, allow_web_session=False)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    link_rate_err = check_web_link_rate_limit(request)
+    if link_rate_err is not None:
+        return link_rate_err
+
+    settings = get_settings()
+    async with session_scope() as session:
+        user = await _ensure_user(session, ctx)
+        res = await web_auth_service.issue_web_login_link(
+            session,
+            user_id=user.id,
+            domain=settings.DOMAIN,
+            allow_local_http=settings.ALLOW_LOCAL_HTTP,
+        )
+
+    return apply_api_security_headers(web.json_response({"ok": True, **res}))
+
+
+async def api_auth_exchange_handler(request: web.Request) -> web.Response:
+    """Exchange a one-time browser login token for a 60-day HttpOnly session cookie."""
+    rate_err = check_web_auth_exchange_rate_limit(request)
+    if rate_err is not None:
+        return rate_err
+
+    sec_err = check_browser_request_security(request, require_csrf=True)
+    if sec_err is not None:
+        return sec_err
+
+    payload, parse_err = await _parse_json_model(request, WebAuthExchangePayload)
+    if parse_err is not None or payload is None:
+        return apply_api_security_headers(parse_err)  # type: ignore[arg-type]
+
+    previous_cookie = extract_web_session_cookie(request)
+    async with session_scope() as session:
+        exchanged = await web_auth_service.exchange_web_login_token(
+            session,
+            raw_token=payload.token,
+            user_agent=request.headers.get("User-Agent"),
+            previous_cookie_token=previous_cookie,
+        )
+
+    if exchanged is None:
+        return apply_api_security_headers(
+            web.json_response(
+                {
+                    "ok": False,
+                    "error": "Ссылка для входа недействительна или уже использована.",
+                    "code": "web_token_invalid",
+                },
+                status=401,
+            )
+        )
+
+    raw_session, web_sess, _user = exchanged
+    resp = apply_api_security_headers(
+        web.json_response(
+            {
+                "ok": True,
+                "expires_at": web_sess.expires_at.isoformat(),
+                "device_label": web_sess.device_label,
+            }
+        )
+    )
+    return set_web_session_cookie(resp, request, raw_session)
+
+
+async def api_user_web_sessions_list_handler(request: web.Request) -> web.Response:
+    """List active browser sessions for the authenticated user."""
+    ctx, err_resp = await require_authenticated_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    async with session_scope() as session:
+        user = await _ensure_user(session, ctx)
+        sessions = await web_auth_service.list_user_web_sessions(
+            session,
+            user_id=user.id,
+            current_session_id=ctx.web_session_id,
+        )
+
+    return apply_api_security_headers(
+        web.json_response(
+            {
+                "ok": True,
+                "auth_method": ctx.auth_method,
+                "sessions": sessions,
+            }
+        )
+    )
+
+
+async def api_user_web_sessions_logout_handler(request: web.Request) -> web.Response:
+    """Revoke the current browser session and clear client cookie/storage."""
+    ctx, err_resp = await require_authenticated_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    revoked = False
+    if ctx.auth_method == "web_session" and ctx.web_session_id is not None:
+        async with session_scope() as session:
+            user = await _ensure_user(session, ctx)
+            revoked = await web_auth_service.revoke_current_web_session(
+                session,
+                session_id=ctx.web_session_id,
+                user_id=user.id,
+            )
+
+    resp = apply_api_security_headers(web.json_response({"ok": True, "revoked": revoked}))
+    if ctx.auth_method == "web_session":
+        clear_web_session_cookie(resp, request, include_clear_site_data=True)
+    return resp
+
+
+async def api_user_web_sessions_logout_all_handler(request: web.Request) -> web.Response:
+    """Revoke all active browser sessions for the user."""
+    ctx, err_resp = await require_authenticated_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    async with session_scope() as session:
+        user = await _ensure_user(session, ctx)
+        revoked_count = await web_auth_service.revoke_all_web_sessions(
+            session,
+            user_id=user.id,
+        )
+
+    resp = apply_api_security_headers(
+        web.json_response({"ok": True, "revoked_count": revoked_count})
+    )
+    if ctx.auth_method == "web_session":
+        clear_web_session_cookie(resp, request, include_clear_site_data=True)
+    return resp
 
 
 async def api_user_ny_event_friend_pass_handler(request: web.Request) -> web.Response:
     """Create or return the user's single 7-day Standard guest pass link for a friend."""
-    ctx, err_resp = require_authenticated_user(request)
+    ctx, err_resp = await require_authenticated_user(request)
     if err_resp is not None or ctx is None:
         return err_resp  # type: ignore[return-value]
 

@@ -1,6 +1,12 @@
-import { api, setOnInitDataExpired } from "./api.js?v=2.8.0";
+import {
+    api,
+    hasTelegramInitData,
+    setOnInitDataExpired,
+    setOnWebSessionExpired,
+} from "./api.js?v=2.8.0";
 import { closeNyEventModal, syncWinterTheme } from "./ny_event.js?v=2.8.0";
 import { closeAllModals, escapeHtml, remountAppRoot, setCabinetNavVisible, setPageBackButton, showToast } from "./ui.js?v=2.8.0";
+import { clearClientStorage } from "./web_access.js?v=2.8.0";
 import {
     getCabinetTab,
     loadAndRenderUserCabinet,
@@ -61,7 +67,15 @@ function _resolveStartParam() {
         if (tgStart) return String(tgStart).trim().toLowerCase();
         const params = new URLSearchParams(window.location.search || "");
         const raw = params.get("tgWebAppStartParam") || params.get("startapp") || "";
-        return String(raw).trim().toLowerCase();
+        const normalized = String(raw).trim().toLowerCase();
+        if (normalized) {
+            params.delete("tgWebAppStartParam");
+            params.delete("startapp");
+            const nextSearch = params.toString();
+            const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash || ""}`;
+            window.history.replaceState(null, "", nextUrl);
+        }
+        return normalized;
     } catch {
         return "";
     }
@@ -736,6 +750,53 @@ async function _reloadNodesAndRender({ skipRender = false, removeNodeId = null, 
     return true;
 }
 
+function _consumeHashLoginToken() {
+    try {
+        const rawHash = window.location.hash || "";
+        if (!rawHash || rawHash.length < 2) return null;
+        const params = new URLSearchParams(rawHash.slice(1));
+        const token = (params.get("login") || "").trim();
+        if (!token) return null;
+        params.delete("login");
+        const restHash = params.toString();
+        const nextUrl = `${window.location.pathname}${window.location.search || ""}${restHash ? `#${restHash}` : ""}`;
+        window.history.replaceState(null, "", nextUrl);
+        return token;
+    } catch {
+        return null;
+    }
+}
+
+function _renderLoggedOutCard(root, title, message) {
+    _tabSwitchSeq += 1;
+    appState.user = null;
+    appState.authMethod = null;
+    _clearBroadcastPollTimerIfLoaded();
+    closeAllModals();
+    closeNyEventModal();
+    syncWinterTheme({ enabled: false, isAdmin: true });
+    setCabinetNavVisible(false);
+    const pill = document.getElementById("profilePillBtn");
+    if (pill) pill.hidden = true;
+    const modeSwitch = document.getElementById("modeSwitch");
+    if (modeSwitch) modeSwitch.hidden = true;
+    if (root) {
+        _renderErrorCard(root, title, message, false);
+    }
+}
+
+setOnWebSessionExpired(() => {
+    if (!appState.webSessionExpiredShown) {
+        appState.webSessionExpiredShown = true;
+        showToast("Сессия в браузере завершена. Получите новую ссылку в Telegram-боте.", "error");
+    }
+    _renderLoggedOutCard(
+        document.getElementById("appRoot"),
+        "Сессия в браузере завершена",
+        "Откройте Telegram-бота, перейдите в профиль и нажмите «Открыть в браузере», чтобы получить новую ссылку для входа."
+    );
+});
+
 setOnInitDataExpired(() => {
     _clearBroadcastPollTimerIfLoaded();
     closeAllModals();
@@ -794,20 +855,38 @@ async function bootstrap() {
     }
 
     try {
+        const loginToken = _consumeHashLoginToken();
+        if (loginToken) {
+            if (root) {
+                root.innerHTML = `<section class="card card-center"><div class="muted">Выполняем вход...</div></section>`;
+            }
+            try {
+                await api.exchangeWebLogin(loginToken);
+                clearClientStorage();
+            } catch (exchangeErr) {
+                _renderLoggedOutCard(
+                    root,
+                    "Ссылка недействительна",
+                    (exchangeErr && exchangeErr.message)
+                        || "Эта ссылка уже использована или устарела (действует 10 минут). Откройте Telegram-бота и создайте новую ссылку для браузера."
+                );
+                return;
+            }
+        }
+
         const isAdminDeepLink = Boolean(
             appState.pendingDeepLink && appState.pendingDeepLink.mode === "admin"
         );
-        const hasInitData = Boolean(
-            window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData
-        );
+        const hasInitData = hasTelegramInitData();
         if (!isAdminDeepLink && hasInitData) {
             void prefetchCabinetBalance();
         }
         const me = await api.getMe();
         appState.user = me.user;
-        syncTopbarProfilePreview(null);
+        appState.authMethod = me.auth_method || (me.user && me.user.auth_method) || "telegram";
+        syncTopbarProfilePreview(null, me.user);
 
-        if (!me.user.is_admin) {
+        if (!me.user.is_admin || appState.authMethod !== "telegram") {
             if (modeSwitch) modeSwitch.hidden = true;
             _syncModeSwitch();
             const checkPendingPayment = Boolean(appState.pendingPaidCheck);
@@ -815,6 +894,13 @@ async function bootstrap() {
             await loadAndRenderUserCabinet(root, {
                 isActive: () => appState.mode === "cabinet",
                 checkPendingPayment,
+                onWebLoggedOut: (msg) => {
+                    _renderLoggedOutCard(
+                        document.getElementById("appRoot"),
+                        "Вы вышли из веб-кабинета",
+                        msg || "Чтобы войти снова, откройте профиль в Telegram-боте и нажмите «Открыть в браузере»."
+                    );
+                },
             });
             return;
         }
@@ -831,15 +917,18 @@ async function bootstrap() {
         appState.mode = "cabinet";
         await _renderAdminView();
     } catch (err) {
-        if (err && err.code === "init_data_expired") {
+        if (err && (err.code === "init_data_expired" || err.code === "web_session_expired")) {
             return;
         }
         const isUnauthorized = Boolean(err && err.status === 401);
+        const inTg = hasTelegramInitData();
         _renderErrorCard(
             root,
-            "Вход через Telegram",
+            inTg ? "Вход через Telegram" : "Вход в веб-кабинет",
             isUnauthorized
-                ? "Откройте панель через кнопку внутри Telegram-бота."
+                ? (inTg
+                    ? "Откройте панель через кнопку внутри Telegram-бота."
+                    : "Чтобы войти из браузера, откройте кабинет в Telegram-боте, перейдите в профиль и нажмите «Открыть в браузере».")
                 : "Сервис временно недоступен.",
             !isUnauthorized
         );

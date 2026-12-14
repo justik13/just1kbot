@@ -90,13 +90,13 @@ async def test_miniapp_auth_and_admin_guards(monkeypatch: pytest.MonkeyPatch):
     assert ctx is not None and ctx.is_admin is True and ctx.telegram_id == 42
 
     req_missing = make_mocked_request("GET", "/api/user/profile")
-    ok_ctx, err = require_authenticated_user(req_missing)
+    ok_ctx, err = await require_authenticated_user(req_missing)
     assert ok_ctx is None and err is not None and err.status == 401
 
     req_expired = make_mocked_request(
         "GET", "/api/user/profile", headers={"X-Telegram-Init-Data": expired_init}
     )
-    ok_ctx, err = require_authenticated_user(req_expired)
+    ok_ctx, err = await require_authenticated_user(req_expired)
     assert ok_ctx is None and err is not None and err.status == 401
     assert json.loads(err.text)["code"] == "init_data_expired"
 

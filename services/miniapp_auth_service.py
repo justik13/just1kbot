@@ -26,7 +26,7 @@ class InitDataExpiredError(Exception):
 
 @dataclass(frozen=True)
 class MiniAppUserContext:
-    """Verified Telegram WebApp user context."""
+    """Verified Mini App or browser session user context."""
 
     telegram_id: int
     first_name: str
@@ -34,6 +34,9 @@ class MiniAppUserContext:
     username: str
     is_admin: bool
     auth_date: int
+    auth_method: str = "telegram"
+    web_session_id: int | None = None
+    web_session_touched: bool = False
 
 
 def validate_telegram_init_data(

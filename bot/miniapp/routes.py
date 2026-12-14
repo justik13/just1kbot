@@ -50,6 +50,7 @@ from bot.miniapp.admin_users_handlers import (
 from bot.miniapp.auth import check_miniapp_asset_rate_limit, check_miniapp_rate_limit
 from services.guides_content import GUIDES_DATA_PATH
 from bot.miniapp.handlers_user import (
+    api_auth_exchange_handler,
     api_me_handler,
     api_user_auto_renew_handler,
     api_user_dashboard_handler,
@@ -66,6 +67,10 @@ from bot.miniapp.handlers_user import (
     api_user_standard_downgrade_handler,
     api_user_standard_quote_handler,
     api_user_topup_handler,
+    api_user_web_link_handler,
+    api_user_web_sessions_list_handler,
+    api_user_web_sessions_logout_all_handler,
+    api_user_web_sessions_logout_handler,
     api_user_wi_checkout_handler,
     api_user_wi_downgrade_cancel_handler,
     api_user_wi_downgrade_handler,
@@ -224,6 +229,7 @@ def setup_miniapp_routes(app: web.Application) -> None:
     app.router.add_get("/app/assets/{asset_path:.+}", miniapp_asset_handler)
 
     app.router.add_get("/api/app/me", api_me_handler)
+    app.router.add_post("/api/app/auth/exchange", api_auth_exchange_handler)
 
     # Admin overview
     app.router.add_get("/api/app/admin/overview", api_admin_overview_handler)
@@ -291,5 +297,9 @@ def setup_miniapp_routes(app: web.Application) -> None:
     app.router.add_post("/api/app/user/ny-event/view", api_user_ny_event_view_handler)
     app.router.add_post("/api/app/user/ny-event/open-box", api_user_ny_event_open_box_handler)
     app.router.add_post("/api/app/user/ny-event/friend-pass", api_user_ny_event_friend_pass_handler)
+    app.router.add_post("/api/app/user/web-link", api_user_web_link_handler)
+    app.router.add_get("/api/app/user/web-sessions", api_user_web_sessions_list_handler)
+    app.router.add_post("/api/app/user/web-sessions/logout", api_user_web_sessions_logout_handler)
+    app.router.add_post("/api/app/user/web-sessions/logout-all", api_user_web_sessions_logout_all_handler)
 
     logger.info("Registered modular Mini App routes: /app, /app/assets/*, /api/app/*")
