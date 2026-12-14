@@ -69,12 +69,13 @@ from utils.datetime_helpers import now_utc
 logger = logging.getLogger(__name__)
 
 _NY_EVENT_LAUNCH_LOCK_KEY = 20261209
+NY_EVENT_LAUNCH_CURSOR_KEY = "ny2026_launch_last_user_id"
+_NY_EVENT_LAUNCH_IN_PROCESS_LOCK = asyncio.Lock()
 
 _GIFT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,24}$")
 _CLUB_STATS_CACHE: TTLCache[str, tuple[float, float, float, int]] = TTLCache(
     maxsize=4, ttl=300
 )
-_QUALIFIED_TOTAL_CACHE: TTLCache[str, int] = TTLCache(maxsize=4, ttl=60)
 
 
 def _format_msk_date(dt: datetime) -> str:
@@ -500,6 +501,8 @@ async def get_user_ny_event_state(
     qualified = bool(
         debt_rub <= 0 and real_paid_total >= Decimal(str(REFERRAL_ACTIVE_MIN_TOPUP_RUB))
     )
+    if debt_rub > 0 or (bool(getattr(user, "topup_blocked", False)) and not qualified):
+        return {"enabled": False, "theme_enabled": theme_enabled}
     has_year_recap = user_has_year_recap(user, qualified=qualified)
 
     claim = await session.scalar(
@@ -566,6 +569,10 @@ async def open_ny_gift_box(session: AsyncSession, user: User) -> dict[str, Any]:
 
     locked_user = await lock_account_user(session, user.id)
     bal = await get_account_balance(session, user_id=locked_user.id, locked_user=locked_user)
+    if bal.debt > 0:
+        raise ValueError(
+            "На счёте есть задолженность. Погасите долг, чтобы участвовать в новогодней акции."
+        )
     if not await _is_user_qualified(session, locked_user, debt_rub=bal.debt):
         raise ValueError(
             f"Новогодняя коробка открывается после оплаты от {int(REFERRAL_ACTIVE_MIN_TOPUP_RUB)} ₽"
@@ -631,6 +638,10 @@ async def create_friend_gift_pass(
 
     locked_user = await lock_account_user(session, user.id)
     bal = await get_account_balance(session, user_id=locked_user.id, locked_user=locked_user)
+    if bal.debt > 0:
+        raise ValueError(
+            "На счёте есть задолженность. Погасите долг, чтобы участвовать в новогодней акции."
+        )
     if not await _is_user_qualified(session, locked_user, debt_rub=bal.debt):
         raise ValueError(
             f"Гостевой пропуск открывается после оплаты от {int(REFERRAL_ACTIVE_MIN_TOPUP_RUB)} ₽"
@@ -662,6 +673,21 @@ async def _log_ny_gift_click(
 ) -> None:
     from services.audit_service import AuditService
 
+    token_prefix = token[:6]
+    existing_click = await session.scalar(
+        select(AuditLog.id)
+        .where(
+            AuditLog.action == AdminAuditAction.NY_GIFT_CLICK,
+            AuditLog.target_type == "ny_event_gift",
+            AuditLog.target_id == recipient_user_id,
+            AuditLog.details["token_prefix"].astext == token_prefix,
+            AuditLog.details["status"].astext == status,
+        )
+        .limit(1)
+    )
+    if existing_click is not None:
+        return
+
     await AuditService.log_action(
         session,
         admin_id=0,
@@ -671,7 +697,7 @@ async def _log_ny_gift_click(
         details={
             "event_key": NY_EVENT_KEY,
             "status": status,
-            "token_prefix": token[:6],
+            "token_prefix": token_prefix,
             "sender_user_id": sender_user_id,
         },
     )
@@ -699,9 +725,6 @@ async def claim_friend_gift_pass(
         .with_for_update()
     )
     if claim is None:
-        await _log_ny_gift_click(
-            session, recipient_user_id=recipient.id, token=token, status="not_found"
-        )
         return FriendGiftClaimResult(status="not_found")
     if claim.user_id == recipient.id:
         await _log_ny_gift_click(
@@ -804,6 +827,17 @@ async def claim_friend_gift_pass(
 
     sender = await session.get(User, claim.user_id)
     if sender is None or sender.is_deleted or sender.financial_hold:
+        await _log_ny_gift_click(
+            session,
+            recipient_user_id=recipient.id,
+            token=token,
+            status="event_disabled",
+            sender_user_id=claim.user_id,
+        )
+        return FriendGiftClaimResult(status="event_disabled")
+
+    sender_bal = await get_account_balance(session, user_id=sender.id)
+    if not await _is_user_qualified(session, sender, debt_rub=sender_bal.debt):
         await _log_ny_gift_click(
             session,
             recipient_user_id=recipient.id,
@@ -921,14 +955,9 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
         theme_status_label = "Ждёт 9 дек"
 
     qual_ids_stmt = _qualified_user_ids_select()
-    cached_qual = _QUALIFIED_TOTAL_CACHE.get(NY_EVENT_KEY)
-    if cached_qual is not None:
-        qualified_total = cached_qual
-    else:
-        qualified_total = int(
-            await session.scalar(select(func.count()).select_from(qual_ids_stmt.subquery())) or 0
-        )
-        _QUALIFIED_TOTAL_CACHE[NY_EVENT_KEY] = qualified_total
+    qualified_total = int(
+        await session.scalar(select(func.count()).select_from(qual_ids_stmt.subquery())) or 0
+    )
 
     is_qual_claim = NyEventClaim.user_id.in_(qual_ids_stmt)
     row = (
@@ -946,7 +975,12 @@ async def get_admin_ny_event_stats(session: AsyncSession) -> dict[str, Any]:
                 func.coalesce(func.sum(NyEventClaim.box_prize_rub), 0),
                 func.count(NyEventClaim.id).filter(NyEventClaim.gift_token.is_not(None)),
                 func.count(NyEventClaim.id).filter(NyEventClaim.gift_claimed_at.is_not(None)),
-            ).where(NyEventClaim.event_key == NY_EVENT_KEY)
+            )
+            .join(User, User.id == NyEventClaim.user_id)
+            .where(
+                NyEventClaim.event_key == NY_EVENT_KEY,
+                User.is_deleted.is_(False),
+            )
         )
     ).one()
 
@@ -1188,6 +1222,7 @@ async def _fetch_new_event_users_analytics(
             ).where(
                 User.is_deleted.is_(False),
                 User.created_at >= NY_EVENT_START_AT,
+                User.created_at < NY_EVENT_END_AT,
             )
         )
     ).one()
@@ -1252,6 +1287,7 @@ async def get_admin_ny_event_details(session: AsyncSession) -> dict[str, Any]:
             .where(
                 User.is_deleted.is_(False),
                 User.created_at >= NY_EVENT_START_AT,
+                User.created_at < NY_EVENT_END_AT,
             )
             .order_by(User.created_at.desc(), User.id.desc())
             .limit(200)
@@ -1475,7 +1511,7 @@ async def maybe_send_ny_event_launch_notifications(
     *,
     shutdown_event: asyncio.Event | None = None,
 ) -> int:
-    """Send a one-time launch notification starting Dec 9 10:00 MSK while the event is active."""
+    """Send a one-time resumable launch notification starting Dec 9 10:00 MSK while the event is active."""
     if (
         bot is None
         or current_time < NY_EVENT_LAUNCH_PUSH_AT
@@ -1484,164 +1520,243 @@ async def maybe_send_ny_event_launch_notifications(
         return 0
     if shutdown_event is not None and shutdown_event.is_set():
         return 0
+    if _NY_EVENT_LAUNCH_IN_PROCESS_LOCK.locked():
+        return 0
 
     from bot.keyboards.notifications import get_action_notification_keyboard
     from database.connection import session_scope
-    from utils.rate_limiter import transactional_send_limiter
+    from utils.rate_limiter import broadcast_send_limiter
     from utils.telegram import is_terminal_telegram_error, safe_send_message
 
-    targets: list[tuple[int, int, str]] = []
-    async with session_scope() as session:
-        raw_allowed = await session.scalar(
-            select(SystemSetting.value).where(
-                SystemSetting.key == NY_EVENT_SETTING_KEY
-            )
-        )
-        if not _is_setting_allowed(raw_allowed):
-            return 0
-
-        locked = await session.scalar(
-            select(func.pg_try_advisory_xact_lock(_NY_EVENT_LAUNCH_LOCK_KEY))
-        )
-        if not locked:
-            return 0
-
-        already = await session.scalar(
-            select(SystemSetting.value).where(
-                SystemSetting.key == NY_EVENT_LAUNCH_NOTIFIED_KEY
-            )
-        )
-        if already and str(already).strip():
-            return 0
-
-        user_rows = (
-            await session.execute(
-                select(User.id, User.telegram_id, User.created_at)
-                .where(
-                    User.is_deleted.is_(False),
-                    User.is_bot_blocked.is_(False),
-                    User.financial_hold.is_(False),
-                )
-                .order_by(User.id.asc())
-            )
-        ).all()
-        if not user_rows:
-            return 0
-
-        await set_system_setting(
-            session,
-            key=NY_EVENT_LAUNCH_NOTIFIED_KEY,
-            value=current_time.isoformat(),
-            updated_by=0,
-        )
-        await set_system_setting(
-            session,
-            key=NY_EVENT_LAUNCH_COUNT_KEY,
-            value="0",
-            updated_by=0,
-        )
-
-        min_paid = Decimal(str(REFERRAL_ACTIVE_MIN_TOPUP_RUB))
-        paid_ids_res = await session.execute(
-            select(Order.user_id)
-            .where(*_real_money_order_filter())
-            .group_by(Order.user_id)
-            .having(func.coalesce(func.sum(Order.amount_rub), 0) >= min_paid)
-        )
-        paid_user_ids = {int(r[0]) for r in paid_ids_res.all()}
-        balances = await get_account_balances_batch(
-            session, [int(r[0]) for r in user_rows]
-        )
-
-        for uid, tg_id, created_at in user_rows:
-            uid_int = int(uid)
-            bal = balances.get(uid_int)
-            has_debt = bool(bal and bal.debt > 0)
-            is_qual = (uid_int in paid_user_ids) and not has_debt
-            if is_qual and created_at is not None and created_at < NY_EVENT_START_AT:
-                cohort = "recap"
-            elif is_qual:
-                cohort = "box"
-            else:
-                cohort = "unpaid"
-            targets.append((uid_int, int(tg_id), cohort))
-
-    sent_count = 0
-    transient_fail_count = 0
-    blocked_user_ids: list[int] = []
-
-    async def _persist_launch_results() -> None:
+    async with _NY_EVENT_LAUNCH_IN_PROCESS_LOCK:
+        targets: list[tuple[int, int, str]] = []
+        last_cursor_id = 0
+        prev_sent_count = 0
         async with session_scope() as session:
-            if blocked_user_ids:
-                await session.execute(
-                    update(User)
-                    .where(User.id.in_(blocked_user_ids))
-                    .values(is_bot_blocked=True)
+            raw_allowed = await session.scalar(
+                select(SystemSetting.value).where(
+                    SystemSetting.key == NY_EVENT_SETTING_KEY
                 )
-            if sent_count == 0 and transient_fail_count > 0:
-                # Total delivery failure caused by transient/network errors (e.g. VPS outage):
-                # clear the launch marker so the next notification cycle retries once Telegram is reachable.
+            )
+            if not _is_setting_allowed(raw_allowed):
+                return 0
+
+            locked = await session.scalar(
+                select(func.pg_try_advisory_xact_lock(_NY_EVENT_LAUNCH_LOCK_KEY))
+            )
+            if not locked:
+                return 0
+
+            settings_rows = (
                 await session.execute(
-                    delete(SystemSetting).where(
+                    select(SystemSetting.key, SystemSetting.value).where(
                         SystemSetting.key.in_(
-                            [NY_EVENT_LAUNCH_NOTIFIED_KEY, NY_EVENT_LAUNCH_COUNT_KEY]
+                            [
+                                NY_EVENT_LAUNCH_NOTIFIED_KEY,
+                                NY_EVENT_LAUNCH_CURSOR_KEY,
+                                NY_EVENT_LAUNCH_COUNT_KEY,
+                            ]
                         )
                     )
                 )
-                logger.warning(
-                    "NY2026 launch push had 0 delivered and %s transient failures; cleared launch marker for retry",
-                    transient_fail_count,
+            ).all()
+            settings_map = {str(k): v for k, v in settings_rows}
+            already = settings_map.get(NY_EVENT_LAUNCH_NOTIFIED_KEY)
+            if already and str(already).strip():
+                return 0
+            try:
+                last_cursor_id = max(0, int(str(settings_map.get(NY_EVENT_LAUNCH_CURSOR_KEY) or "0").strip()))
+            except ValueError:
+                last_cursor_id = 0
+            try:
+                prev_sent_count = max(0, int(str(settings_map.get(NY_EVENT_LAUNCH_COUNT_KEY) or "0").strip()))
+            except ValueError:
+                prev_sent_count = 0
+
+            user_rows = (
+                await session.execute(
+                    select(User.id, User.telegram_id, User.created_at)
+                    .where(
+                        User.is_deleted.is_(False),
+                        User.is_bot_blocked.is_(False),
+                        User.financial_hold.is_(False),
+                        User.topup_blocked.is_(False),
+                        User.id > last_cursor_id,
+                    )
+                    .order_by(User.id.asc())
                 )
-                return
-            await set_system_setting(
-                session,
-                key=NY_EVENT_LAUNCH_COUNT_KEY,
-                value=str(sent_count),
-                updated_by=0,
+            ).all()
+            if not user_rows:
+                if last_cursor_id > 0:
+                    await set_system_setting(
+                        session,
+                        key=NY_EVENT_LAUNCH_NOTIFIED_KEY,
+                        value=current_time.isoformat(),
+                        updated_by=0,
+                    )
+                    await session.execute(
+                        delete(SystemSetting).where(
+                            SystemSetting.key == NY_EVENT_LAUNCH_CURSOR_KEY
+                        )
+                    )
+                return 0
+
+            min_paid = Decimal(str(REFERRAL_ACTIVE_MIN_TOPUP_RUB))
+            paid_ids_res = await session.execute(
+                select(Order.user_id)
+                .where(*_real_money_order_filter())
+                .group_by(Order.user_id)
+                .having(func.coalesce(func.sum(Order.amount_rub), 0) >= min_paid)
+            )
+            paid_user_ids = {int(r[0]) for r in paid_ids_res.all()}
+            balances = await get_account_balances_batch(
+                session, [int(r[0]) for r in user_rows]
             )
 
-    try:
-        for uid_int, tg_id, cohort in targets:
-            if shutdown_event is not None and shutdown_event.is_set():
-                logger.info(
-                    "NY2026 launch notification interrupted by shutdown after %s/%s",
-                    sent_count,
-                    len(targets),
-                )
-                break
-            msg_text, btn_text, tab_name = _build_launch_push_payload(cohort)
-            try:
-                await transactional_send_limiter.acquire()
-                sent_id = await safe_send_message(
-                    bot,
-                    tg_id,
-                    msg_text,
-                    reply_markup=get_action_notification_keyboard(btn_text, tab=tab_name),
-                    parse_mode="HTML",
-                    raise_forbidden=True,
-                )
-                if sent_id is not None:
-                    sent_count += 1
+            for uid, tg_id, created_at in user_rows:
+                uid_int = int(uid)
+                bal = balances.get(uid_int)
+                has_debt = bool(bal and bal.debt > 0)
+                if has_debt:
+                    continue
+                is_qual = uid_int in paid_user_ids
+                if is_qual and created_at is not None and created_at < NY_EVENT_START_AT:
+                    cohort = "recap"
+                elif is_qual:
+                    cohort = "box"
                 else:
-                    transient_fail_count += 1
-            except Exception as exc:
-                if is_terminal_telegram_error(exc):
-                    blocked_user_ids.append(uid_int)
-                else:
-                    transient_fail_count += 1
-                    logger.warning(
-                        "Failed to send NY2026 launch push to %s: %s", tg_id, exc
-                    )
-    finally:
-        try:
-            await _persist_launch_results()
-        except Exception as persist_exc:
-            logger.warning("Failed to persist NY2026 launch results: %s", persist_exc)
+                    cohort = "unpaid"
+                targets.append((uid_int, int(tg_id), cohort))
 
-    logger.info(
-        "NY2026 launch notification complete: sent=%s blocked=%s total=%s",
-        sent_count,
-        len(blocked_user_ids),
-        len(targets),
-    )
-    return sent_count
+            if not targets:
+                await set_system_setting(
+                    session,
+                    key=NY_EVENT_LAUNCH_NOTIFIED_KEY,
+                    value=current_time.isoformat(),
+                    updated_by=0,
+                )
+                await session.execute(
+                    delete(SystemSetting).where(
+                        SystemSetting.key == NY_EVENT_LAUNCH_CURSOR_KEY
+                    )
+                )
+                return 0
+
+        run_sent_count = 0
+        transient_fail_count = 0
+        total_blocked_count = 0
+        pending_blocked_ids: list[int] = []
+        last_processed_user_id = last_cursor_id
+        completed_all = True
+        processed_since_checkpoint = 0
+
+        async def _persist_launch_progress(*, finalized: bool) -> None:
+            nonlocal pending_blocked_ids
+            batch_blocked = list(pending_blocked_ids)
+            pending_blocked_ids = []
+            total_sent = prev_sent_count + run_sent_count
+            total_transient_only = run_sent_count == 0 and transient_fail_count > 0
+            async with session_scope() as session:
+                if batch_blocked:
+                    await session.execute(
+                        update(User)
+                        .where(User.id.in_(batch_blocked))
+                        .values(is_bot_blocked=True)
+                    )
+                if total_transient_only:
+                    if finalized:
+                        logger.warning(
+                            "NY2026 launch push had 0 delivered and %s transient failures; preserving cursor %s for retry",
+                            transient_fail_count,
+                            last_cursor_id,
+                        )
+                    return
+                await set_system_setting(
+                    session,
+                    key=NY_EVENT_LAUNCH_COUNT_KEY,
+                    value=str(total_sent),
+                    updated_by=0,
+                )
+                if finalized and completed_all:
+                    await set_system_setting(
+                        session,
+                        key=NY_EVENT_LAUNCH_NOTIFIED_KEY,
+                        value=current_time.isoformat(),
+                        updated_by=0,
+                    )
+                    await session.execute(
+                        delete(SystemSetting).where(
+                            SystemSetting.key == NY_EVENT_LAUNCH_CURSOR_KEY
+                        )
+                    )
+                elif last_processed_user_id > last_cursor_id:
+                    await set_system_setting(
+                        session,
+                        key=NY_EVENT_LAUNCH_CURSOR_KEY,
+                        value=str(last_processed_user_id),
+                        updated_by=0,
+                    )
+
+        try:
+            for uid_int, tg_id, cohort in targets:
+                if shutdown_event is not None and shutdown_event.is_set():
+                    completed_all = False
+                    logger.info(
+                        "NY2026 launch notification interrupted by shutdown after %s/%s (cursor=%s)",
+                        run_sent_count,
+                        len(targets),
+                        last_processed_user_id,
+                    )
+                    break
+                msg_text, btn_text, tab_name = _build_launch_push_payload(cohort)
+                try:
+                    await broadcast_send_limiter.acquire()
+                    sent_id = await safe_send_message(
+                        bot,
+                        tg_id,
+                        msg_text,
+                        reply_markup=get_action_notification_keyboard(btn_text, tab=tab_name),
+                        parse_mode="HTML",
+                        raise_forbidden=True,
+                    )
+                    if sent_id is not None:
+                        run_sent_count += 1
+                    else:
+                        transient_fail_count += 1
+                except Exception as exc:
+                    if is_terminal_telegram_error(exc):
+                        pending_blocked_ids.append(uid_int)
+                        total_blocked_count += 1
+                    else:
+                        transient_fail_count += 1
+                        logger.warning(
+                            "Failed to send NY2026 launch push to %s: %s", tg_id, exc
+                        )
+                last_processed_user_id = uid_int
+                processed_since_checkpoint += 1
+                if processed_since_checkpoint >= 25:
+                    processed_since_checkpoint = 0
+                    try:
+                        await _persist_launch_progress(finalized=False)
+                    except Exception as ckpt_exc:
+                        logger.warning(
+                            "Failed to checkpoint NY2026 launch progress: %s", ckpt_exc
+                        )
+        except Exception:
+            completed_all = False
+            raise
+        finally:
+            try:
+                await _persist_launch_progress(finalized=True)
+            except Exception as persist_exc:
+                logger.warning("Failed to persist NY2026 launch results: %s", persist_exc)
+
+        logger.info(
+            "NY2026 launch notification run done: sent=%s total_sent=%s blocked=%s remaining_batch=%s completed=%s",
+            run_sent_count,
+            prev_sent_count + run_sent_count,
+            total_blocked_count,
+            len(targets),
+            completed_all,
+        )
+        return run_sent_count

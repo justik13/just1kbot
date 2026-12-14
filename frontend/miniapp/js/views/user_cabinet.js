@@ -3,7 +3,9 @@ import {
     copyText,
     escapeHtml,
     formatBytesGb,
+    formatGenitiveMonthYear,
     formatRelativeTime,
+    formatTrafficGb,
     isPermanentIso,
     openExternalLink,
     remountAppRoot,
@@ -27,8 +29,6 @@ import {
 } from "./user_cabinet_modals.js?v=2.8.0";
 import {
     bindNyEventBanner,
-    formatGenitiveMonthYear,
-    formatTrafficGb,
     openNyEventModal,
     renderNyEventBannerHtml,
     syncWinterTheme,
@@ -45,7 +45,7 @@ function _consumeInitialTopupParam() {
         const nextSearch = params.toString();
         const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash || ""}`;
         window.history.replaceState(null, "", nextUrl);
-        if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100000) return null;
+        if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 50000) return null;
         return parsed;
     } catch {
         return null;

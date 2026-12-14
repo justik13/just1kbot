@@ -61,6 +61,7 @@ NOTIFY_WI_EXPIRED = "🔴 <b>Подписка «Белый интернет» и
 NOTIFY_WI_AUTORENEWED = "✅ <b>Подписка «Белый интернет» автоматически продлена</b>\n\nС вашего баланса списано <b>{amount} ₽</b> за 30 дней ({devices} устр.).\nПодписка действует до: <b>{date}</b>."
 
 NOTIFY_AUTORENEW_STATUS_OFF = "\n\nАвтопродление: <b>выключено</b>."
+NOTIFY_AUTORENEW_STATUS_PAUSED = "\n\nАвтопродление: <b>приостановлено</b>."
 NOTIFY_AUTORENEW_STATUS_ON_OK = (
     "\n\nАвтопродление: <b>включено</b>, продлится само "
     "(<b>{due_rub} ₽</b> с баланса, доступно <b>{available_rub} ₽</b>)."

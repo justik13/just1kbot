@@ -279,7 +279,7 @@ export function formatRelativeTime(iso, nowMs = Date.now()) {
     if (!iso) return "—";
     const d = parseDate(iso);
     if (!d) return "—";
-    const refNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+    const refNow = (nowMs != null && Number.isFinite(Number(nowMs))) ? Number(nowMs) : Date.now();
     const diffSec = Math.floor((refNow - d.getTime()) / 1000);
     if (diffSec <= -120) return formatDate(iso);
     if (diffSec < 60) return "только что";
@@ -372,6 +372,38 @@ export function formatBytesGb(bytes) {
     return (val / (1024 * 1024 * 1024)).toFixed(1);
 }
 
+const _MONTHS_GEN = [
+    "",
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+];
+
+export function formatGenitiveMonthYear(isoString) {
+    if (!isoString) return "";
+    const dt = parseDate(isoString);
+    if (!dt) return "";
+    const m = _MONTHS_GEN[dt.getMonth() + 1] || "";
+    return m ? `${m} ${dt.getFullYear()}` : "";
+}
+
+export function formatTrafficGb(bytes) {
+    const val = Math.max(0, Number(bytes) || 0);
+    if (val === 0) return "0 ГБ";
+    const gb = val / (1024 ** 3);
+    if (gb < 0.1) return `${Math.max(1, Math.round(val / (1024 ** 2)))} МБ`;
+    return `${gb.toFixed(1)} ГБ`;
+}
+
 export function formatTrafficBytes(bytes) {
     const val = Math.max(0, Number(bytes || 0));
     if (!Number.isFinite(val) || val <= 0) return "0 МБ";
@@ -379,7 +411,11 @@ export function formatTrafficBytes(bytes) {
     if (val < gbThreshold) {
         const mb = val / (1024 * 1024);
         if (mb < 1) return "< 1 МБ";
-        return `${mb < 10 ? mb.toFixed(1).replace(/\.0$/, "") : Math.round(mb)} МБ`;
+        const roundedMb = Math.round(mb);
+        if (roundedMb >= 1024) {
+            return "1 ГБ";
+        }
+        return `${mb < 10 ? mb.toFixed(1).replace(/\.0$/, "") : roundedMb} МБ`;
     }
     const gb = val / gbThreshold;
     return `${gb.toFixed(gb >= 100 ? 0 : 1).replace(/\.0$/, "")} ГБ`;

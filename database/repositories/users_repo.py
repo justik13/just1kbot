@@ -443,6 +443,7 @@ async def is_eligible_for_referral_first_discount(
                 and_(
                     Order.status == OrderStatus.PAID,
                     Order.amount_rub > 0,
+                    func.coalesce(Order.metadata_["operation"].astext, "") != "upgrade",
                 ),
                 and_(
                     Order.status.in_(

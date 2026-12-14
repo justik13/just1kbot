@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 import html
 import logging
 import time
@@ -359,6 +359,13 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
         std_pending_from = getattr(vless_sub, "pending_from", None) if vless_sub else None
         eff_std_renew_limit = max(2, min(10, int(std_pending_limit or std_limit or 2)))
         std_autorenew_price = calculate_standard_price(eff_std_renew_limit, 30)
+        if welcome_discount_eligible:
+            welcome_disc = int(
+                (Decimal(std_autorenew_price) * REFERRAL_WELCOME_DISCOUNT_PERCENT).quantize(
+                    Decimal("1"), rounding=ROUND_DOWN
+                )
+            )
+            std_autorenew_price = max(1, std_autorenew_price - welcome_disc)
 
         pending_limit = wi_sub.pending_device_limit if wi_sub else None
         pending_from = wi_sub.pending_from if wi_sub else None
@@ -429,7 +436,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                     ),
                 ),
             )
-            .order_by(Order.created_at.desc())
+            .order_by(func.coalesce(Order.paid_at, Order.created_at).desc())
             .limit(1)
         )
         latest_pending_order: dict[str, Any] | None = None
@@ -443,7 +450,6 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                 "target_service_type": p_auto.get("service_type") or recent_order.service_type,
                 "amount_rub": int(recent_order.amount_rub or 0),
                 "auto_purchase_status": p_meta.get("auto_purchase_status"),
-                "auto_purchase_error": p_meta.get("auto_purchase_error"),
             }
 
         return web.json_response({

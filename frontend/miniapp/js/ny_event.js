@@ -4,26 +4,20 @@
  */
 
 import { api } from "./api.js?v=2.8.0";
-import { copyText, escapeHtml, openExternalLink, setOverlayBackButton, showToast } from "./ui.js?v=2.8.0";
+import {
+    copyText,
+    escapeHtml,
+    formatGenitiveMonthYear,
+    formatTrafficGb,
+    openExternalLink,
+    setOverlayBackButton,
+    showToast,
+} from "./ui.js?v=2.8.0";
+
+export { formatGenitiveMonthYear, formatTrafficGb };
 
 const GIFT_ASSET_URL = "/app/assets/img/ny_gift_3d.jpg?v=2.8.0";
 const SNOW_STORAGE_KEY = "j1k_ny2026_snow_enabled";
-
-const _MONTHS_GEN = [
-    "",
-    "января",
-    "февраля",
-    "марта",
-    "апреля",
-    "мая",
-    "июня",
-    "июля",
-    "августа",
-    "сентября",
-    "октября",
-    "ноября",
-    "декабря",
-];
 
 const _ICONS = {
     chevronLeft: `<svg class="icon-svg" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`,
@@ -64,22 +58,6 @@ export function pluralRu(n, forms) {
     if (mod10 === 1 && mod100 !== 11) return forms[0];
     if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return forms[1];
     return forms[2];
-}
-
-export function formatGenitiveMonthYear(isoString) {
-    if (!isoString) return "";
-    const dt = new Date(isoString);
-    if (Number.isNaN(dt.getTime())) return "";
-    const m = _MONTHS_GEN[dt.getMonth() + 1] || "";
-    return m ? `${m} ${dt.getFullYear()}` : "";
-}
-
-export function formatTrafficGb(bytes) {
-    const val = Math.max(0, Number(bytes) || 0);
-    if (val === 0) return "0 ГБ";
-    const gb = val / (1024 ** 3);
-    if (gb < 0.1) return `${Math.max(1, Math.round(val / (1024 ** 2)))} МБ`;
-    return `${gb.toFixed(1)} ГБ`;
 }
 
 function _prefersReducedMotion() {
@@ -956,11 +934,18 @@ export function openNyEventModal({ nyEvent, devices = [], onUpdated = null, onGo
     }
 
     if (!_modal.viewedSent) {
-        _modal.viewedSent = true;
-        void api.markNyEventViewed().catch(() => {});
+        void api.markNyEventViewed()
+            .then(() => {
+                _modal.viewedSent = true;
+            })
+            .catch(() => {});
     }
 
     _renderNyModal(true);
+}
+
+export function resetNyEventSessionState() {
+    _modal.viewedSent = false;
 }
 
 function _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices) {
@@ -1372,6 +1357,7 @@ function _renderNyModal(animateOpen = false) {
     });
     layer.querySelectorAll("[data-slide]").forEach((b) => {
         b.addEventListener("click", () => {
+            if (_modal.openBoxInFlight) return;
             const next = Number(b.dataset.slide);
             if (next === _modal.slide) return;
             if (_modal.isRolling) _finalizePendingPrize({ notify: true });

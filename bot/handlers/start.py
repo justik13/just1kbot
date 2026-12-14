@@ -16,7 +16,7 @@ from cachetools import TTLCache
 
 from bot import texts
 from bot.keyboards.notifications import (
-    _build_miniapp_url,
+    build_miniapp_url,
     get_action_notification_keyboard,
     get_referral_onboarding_keyboard,
 )
@@ -208,6 +208,16 @@ async def _build_start_profile_context(session, db_user) -> dict:
         )
     elif is_std_grace_only:
         action_hint = "Срок «Стандарта» истёк — идёт льготный период. Нажмите <b>«Открыть кабинет»</b>, чтобы продлить подписку."
+    elif debt_rub > 0 and std_active and wi_exhausted:
+        action_hint = (
+            "«Стандарт» активен, но трафик «Белого интернета» исчерпан и на счёте есть задолженность. "
+            "Нажмите <b>«Открыть кабинет»</b>, чтобы погасить долг и докупить пакет ГБ."
+        )
+    elif debt_rub > 0 and has_active_sub:
+        action_hint = (
+            "На счёте есть задолженность. Нажмите <b>«Открыть кабинет»</b>, "
+            "чтобы открыть профиль, погасить долг и управлять подключением."
+        )
     elif std_active and wi_exhausted:
         action_hint = (
             "«Стандарт» активен, но трафик «Белого интернета» исчерпан. "
@@ -387,8 +397,8 @@ async def cmd_start(message: Message) -> None:
         task.add_done_callback(_background_tasks.discard)
 
     start_app_tab = profile_ctx.get("start_app_tab")
-    app_url = _build_miniapp_url({"tab": start_app_tab} if start_app_tab else None)
-    admin_url = _build_miniapp_url({"mode": "admin"}) if is_admin(tg_user.id) else None
+    app_url = build_miniapp_url({"tab": start_app_tab} if start_app_tab else None)
+    admin_url = build_miniapp_url({"mode": "admin"}) if is_admin(tg_user.id) else None
     support_url = get_support_url()
     bot_username = (await resolve_bot_username(message.bot) or DEFAULT_FALLBACK_BOT_USERNAME).lstrip("@")
     ref_link = f"https://t.me/{bot_username}?start=ref_{db_user.telegram_id}"
@@ -454,6 +464,8 @@ async def cmd_start(message: Message) -> None:
             )
         elif gift_result.status == "event_disabled":
             msg_text = "<i>Срок действия этого новогоднего пропуска истёк.</i>\n\n" + msg_text
+        elif gift_result.status == "not_found":
+            msg_text = "<i>Подарочная ссылка не найдена или устарела.</i>\n\n" + msg_text
 
     sent = await safe_send_message(
         message.bot,
@@ -479,8 +491,8 @@ async def _get_mtproto_proxy_url() -> str | None:
 
 
 async def _build_fallback_keyboard(user_id: int | None):
-    app_url = _build_miniapp_url()
-    admin_url = _build_miniapp_url({"mode": "admin"}) if (user_id and is_admin(user_id)) else None
+    app_url = build_miniapp_url()
+    admin_url = build_miniapp_url({"mode": "admin"}) if (user_id and is_admin(user_id)) else None
     mtproto_url = await _get_mtproto_proxy_url()
     support_url = get_support_url()
     return build_start_inline_keyboard(
