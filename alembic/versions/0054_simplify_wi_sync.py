@@ -51,7 +51,7 @@ def upgrade() -> None:
         op.execute(
             "UPDATE white_internet_subscriptions "
             "SET last_synced_version = CASE "
-            "WHEN provisioning_status = 'ACTIVE' THEN GREATEST(COALESCE(actual_version, 0), 0) "
+            "WHEN provisioning_status IN ('ACTIVE', 'SYNCED_INACTIVE') THEN GREATEST(COALESCE(actual_version, 0), 0) "
             "ELSE 0 END"
         )
     elif "actual_version" in existing_cols:
@@ -140,9 +140,10 @@ def downgrade() -> None:
             "UPDATE white_internet_subscriptions "
             "SET actual_version = GREATEST(COALESCE(last_synced_version, 0), 0), "
             "provisioning_status = CASE "
-            "WHEN status IN ('ACTIVE', 'EXHAUSTED') AND last_synced_version >= desired_version THEN 'ACTIVE' "
-            "WHEN status IN ('ACTIVE', 'EXHAUSTED') THEN 'PENDING_UPDATE' "
-            "ELSE 'SYNCED_INACTIVE' END"
+            "WHEN status = 'ACTIVE' AND last_synced_version >= desired_version THEN 'ACTIVE' "
+            "WHEN status = 'ACTIVE' THEN 'PENDING_UPDATE' "
+            "WHEN last_synced_version >= desired_version THEN 'SYNCED_INACTIVE' "
+            "ELSE 'PENDING_DELETE' END"
         )
 
     op.execute(

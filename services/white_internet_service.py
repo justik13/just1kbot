@@ -176,6 +176,10 @@ class WhiteInternetService:
         return await servers_repo.get_wi_capable_ru_hubs(session)
 
     @staticmethod
+    async def get_configured_hub_nodes(session: AsyncSession) -> list[Server]:
+        return await servers_repo.get_configured_wi_ru_hubs(session)
+
+    @staticmethod
     async def dispatch_revoke_uuids(
         session: AsyncSession,
         wi_sub: WhiteInternetSubscription,
@@ -222,16 +226,21 @@ class WhiteInternetService:
             await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
 
         now = now_utc()
-        is_live = wi_sub.status == WhiteInternetStatus.ACTIVE and (
-            wi_sub.expires_at is None or wi_sub.expires_at > now
-        )
-        if bump_version and is_live:
+        if bump_version:
             wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
         await session.flush()
 
         await cls.dispatch_revoke_uuids(session, wi_sub, clean_uuids, context=context)
 
-        if sync_remaining and is_live:
+        user = await session.get(User, wi_sub.user_id) if getattr(wi_sub, "user_id", None) else None
+        if user is not None:
+            eff_active = is_wi_subscription_effectively_active(wi_sub, user, now=now)
+        else:
+            eff_active = wi_sub.status == WhiteInternetStatus.ACTIVE and (
+                wi_sub.expires_at is None or wi_sub.expires_at > now
+            )
+
+        if sync_remaining and eff_active:
             await cls.queue_inline_sync(
                 session,
                 wi_sub,
@@ -405,7 +414,7 @@ class WhiteInternetService:
             return
         if not force and (sub.last_synced_version or 0) >= (sub.desired_version or 1):
             return
-        hubs = hub_nodes if hub_nodes is not None else await cls.get_hub_nodes(session)
+        hubs = hub_nodes if hub_nodes is not None else await cls.get_configured_hub_nodes(session)
         target_hubs = [
             (
                 h.id,
@@ -456,7 +465,6 @@ class WhiteInternetService:
                 if bump_ver is not None and bump_ver >= (locked_sub.desired_version or 1):
                     locked_sub.desired_version = bump_ver + 1
                     locked_sub.last_sync_error = err_summary or "already_newer_mismatch"
-                    locked_sub.last_synced_at = now_utc()
                 elif (
                     all_ok
                     and (locked_sub.desired_version or 1) == target_version
@@ -467,7 +475,6 @@ class WhiteInternetService:
                     locked_sub.last_synced_at = now_utc()
                 elif err_summary:
                     locked_sub.last_sync_error = err_summary
-                    locked_sub.last_synced_at = now_utc()
                 await write_sess.flush()
 
         queue_post_commit_task(session, _post_commit_sync)
@@ -945,15 +952,23 @@ class WhiteInternetService:
                             )
                         if not matched:
                             hub_ok = False
-                            hub_err = err_msg or "already_newer_mismatch"
-                            raw_ver = (getattr(resp, "raw_data", None) or {}).get("version") or (
-                                (client_inv or {}).get("version") if isinstance(client_inv, dict) else None
+                            hub_err = err_msg or (
+                                "already_newer_mismatch"
+                                if inv_ok
+                                else "already_newer_inventory_unavailable"
                             )
-                            cand = max(
-                                target_version,
-                                int(raw_ver) if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) else 0,
+                            resp_ver = (getattr(resp, "raw_data", None) or {}).get("version")
+                            inv_ver = (
+                                (client_inv or {}).get("version")
+                                if (inv_ok and isinstance(client_inv, dict))
+                                else None
                             )
-                            hub_bump = cand if hub_bump is None else max(hub_bump, cand)
+                            has_resp_ver = isinstance(resp_ver, int) and not isinstance(resp_ver, bool)
+                            has_inv_ver = isinstance(inv_ver, int) and not isinstance(inv_ver, bool)
+                            if inv_ok or has_resp_ver:
+                                raw_ver = resp_ver if has_resp_ver else (inv_ver if has_inv_ver else 0)
+                                cand = max(target_version, int(raw_ver))
+                                hub_bump = cand if hub_bump is None else max(hub_bump, cand)
                     elif sync_res == SyncResult.FENCED:
                         hub_ok = False
                         hub_err = err_msg or "sync_fenced"
@@ -977,7 +992,7 @@ class WhiteInternetService:
                         if node_epoch and verified_epoch and verified_epoch != node_epoch:
                             hub_ok = False
                             hub_err = "verified_epoch_mismatch"
-                        elif is_active and hasattr(resp, "all_inbounds_verified"):
+                        elif hasattr(resp, "all_inbounds_verified"):
                             v_inbounds = {
                                 str(t) for t in (getattr(resp, "verified_inbounds", None) or [])
                             }
@@ -1004,7 +1019,7 @@ class WhiteInternetService:
                 for disp_uuid in displaced_dev_uuids:
                     if disp_uuid and disp_uuid not in all_uuids:
                         try:
-                            await xray_client.sync_client(
+                            disp_resp = await xray_client.sync_client(
                                 api_url,
                                 api_key,
                                 client_uuid=disp_uuid,
@@ -1013,8 +1028,69 @@ class WhiteInternetService:
                                 expected_node_epoch=node_epoch,
                                 service="white_internet",
                             )
+                            disp_res = disp_resp.result if hasattr(disp_resp, "result") else disp_resp[0]
+                            disp_err = disp_resp.error if hasattr(disp_resp, "error") else disp_resp[1]
+                            if disp_res == SyncResult.ALREADY_NEWER:
+                                inv_ok, inv_data, _ = await xray_client.get_inventory(
+                                    api_url, api_key, client_ids=[disp_uuid], service="white_internet"
+                                )
+                                inv_map = (inv_data or {}).get("inventory") if inv_ok else None
+                                disp_inv = (
+                                    inv_map.get(disp_uuid) or inv_map.get(disp_uuid.lower())
+                                    if isinstance(inv_map, dict)
+                                    else None
+                                )
+                                disp_disabled = inv_ok and (
+                                    disp_inv is None
+                                    or (
+                                        isinstance(disp_inv, dict)
+                                        and disp_inv.get("observed_state") == "disabled"
+                                    )
+                                )
+                                if not disp_disabled:
+                                    hub_ok = False
+                                    hub_err = disp_err or "displaced_already_newer_mismatch"
+                                    resp_ver = (getattr(disp_resp, "raw_data", None) or {}).get("version")
+                                    inv_ver = (
+                                        (disp_inv or {}).get("version")
+                                        if (inv_ok and isinstance(disp_inv, dict))
+                                        else None
+                                    )
+                                    has_resp_ver = isinstance(resp_ver, int) and not isinstance(resp_ver, bool)
+                                    has_inv_ver = isinstance(inv_ver, int) and not isinstance(inv_ver, bool)
+                                    if inv_ok or has_resp_ver:
+                                        raw_ver = resp_ver if has_resp_ver else (inv_ver if has_inv_ver else 0)
+                                        cand = max(target_version, int(raw_ver))
+                                        hub_bump = cand if hub_bump is None else max(hub_bump, cand)
+                            elif disp_res == SyncResult.FENCED:
+                                hub_ok = False
+                                hub_err = disp_err or "displaced_sync_fenced"
+                                try:
+                                    is_h, fresh_ep, h_data = await xray_client.check_health(api_url, api_key)
+                                    if is_h and fresh_ep and fresh_ep != node_epoch:
+                                        from database.connection import session_scope
+
+                                        async with session_scope() as ep_sess:
+                                            srv_obj = await ep_sess.get(Server, srv_id, with_for_update=True)
+                                            if srv_obj is not None:
+                                                srv_obj.xray_instance_epoch = fresh_ep
+                                                if h_data:
+                                                    srv_obj.xray_instance_boot_id = h_data.get("boot_id")
+                                                    srv_obj.xray_instance_starttime = h_data.get("starttime")
+                                                await ep_sess.flush()
+                                except Exception as ep_exc:
+                                    logger.debug(
+                                        "WI epoch refresh after displaced FENCED failed for hub %s: %s",
+                                        srv_id,
+                                        ep_exc,
+                                    )
+                            elif disp_res != SyncResult.APPLIED:
+                                hub_ok = False
+                                hub_err = disp_err or f"displaced_sync_{disp_res}"
                         except Exception as exc:
-                            logger.debug("WI deprovision failed for displaced %s: %s", disp_uuid, exc)
+                            logger.warning("WI deprovision failed for displaced %s on hub %s: %s", disp_uuid, srv_id, exc)
+                            hub_ok = False
+                            hub_err = str(exc)
 
             return srv_id, hub_ok, hub_err, hub_bump
 
@@ -1043,7 +1119,12 @@ class WhiteInternetService:
         return all_ok, err_summary, bump_min_ver
 
     @classmethod
-    async def sync_subscription_to_nodes(cls, sub_id: int) -> bool:
+    async def sync_subscription_to_nodes(
+        cls,
+        sub_id: int,
+        *,
+        bypass_idempotency: bool = False,
+    ) -> bool:
         """Converge one White Internet subscription across all target WI ru_hub nodes."""
         from database.connection import session_scope
 
@@ -1058,7 +1139,7 @@ class WhiteInternetService:
                 return False
             target_version, desired_active, all_uuids, displaced_dev_uuids = sync_inputs
             hubs = (
-                await cls.get_hub_nodes(read_sess)
+                await cls.get_configured_hub_nodes(read_sess)
                 if desired_active
                 else await servers_repo.get_wi_revocation_ru_hubs(read_sess)
             )
@@ -1077,34 +1158,69 @@ class WhiteInternetService:
         if not target_hubs:
             return False
 
+        idem_key = (
+            None
+            if bypass_idempotency
+            else f"reconcile:{sub_id}:{target_version}:{int(desired_active)}"
+        )
         all_ok, err_summary, bump_ver = await cls._sync_hubs_http(
             target_hubs,
             all_uuids,
             displaced_dev_uuids,
             target_version,
             is_active=desired_active,
-            idempotency_key=f"reconcile:{sub_id}:{target_version}:{int(desired_active)}",
+            idempotency_key=idem_key,
         )
 
+        retry_version: int | None = None
         async with session_scope() as write_sess:
             locked_sub = await white_internet_repo.get_subscription_with_lock(write_sess, sub_id)
             if locked_sub is None:
                 return False
             if bump_ver is not None and bump_ver >= (locked_sub.desired_version or 1):
-                locked_sub.desired_version = bump_ver + 1
+                retry_version = bump_ver + 1
+                locked_sub.desired_version = retry_version
                 locked_sub.last_sync_error = err_summary or "already_newer_mismatch"
-                locked_sub.last_synced_at = now_utc()
                 await write_sess.flush()
-                return False
-            if all_ok and (locked_sub.desired_version or 1) == target_version:
+            elif all_ok and (locked_sub.desired_version or 1) == target_version:
                 locked_sub.last_synced_version = target_version
                 locked_sub.last_sync_error = None
                 locked_sub.last_synced_at = now_utc()
                 await write_sess.flush()
                 return True
-            locked_sub.last_sync_error = err_summary or "sync_incomplete"
-            locked_sub.last_synced_at = now_utc()
-            await write_sess.flush()
+            else:
+                locked_sub.last_sync_error = err_summary or "sync_incomplete"
+                await write_sess.flush()
+                return False
+
+        if retry_version is None:
+            return False
+
+        retry_ok, retry_err, retry_bump = await cls._sync_hubs_http(
+            target_hubs,
+            all_uuids,
+            displaced_dev_uuids,
+            retry_version,
+            is_active=desired_active,
+            idempotency_key=None,
+        )
+        async with session_scope() as retry_sess:
+            locked_sub = await white_internet_repo.get_subscription_with_lock(retry_sess, sub_id)
+            if locked_sub is None:
+                return False
+            if retry_bump is not None and retry_bump >= (locked_sub.desired_version or 1):
+                locked_sub.desired_version = retry_bump + 1
+                locked_sub.last_sync_error = retry_err or "already_newer_mismatch"
+                await retry_sess.flush()
+                return False
+            if retry_ok and (locked_sub.desired_version or 1) == retry_version:
+                locked_sub.last_synced_version = retry_version
+                locked_sub.last_sync_error = None
+                locked_sub.last_synced_at = now_utc()
+                await retry_sess.flush()
+                return True
+            locked_sub.last_sync_error = retry_err or "sync_incomplete"
+            await retry_sess.flush()
             return False
 
     @classmethod
@@ -1200,19 +1316,30 @@ class WhiteInternetService:
                         "is_active": True,
                         "version": s_ver,
                         "service": "white_internet",
+                        **({"expected_node_epoch": node_epoch} if node_epoch else {}),
                     }
                     for target_uuid, s_ver, _s_id in sub_tasks
                 ]
+                batch_supported = True
+                batch_succeeded: set[str] = set()
+                batch_failed: dict[str, Any] = {}
+                node_wide_failure = False
                 async with get_xray_node_client(timeout=60.0) as node_client:
-                    batch_supported, batch_succeeded, batch_failed = await node_client.batch_sync_clients(
-                        api_url, api_key, batch_payload
-                    )
+                    for chunk_start in range(0, len(batch_payload), 500):
+                        chunk = batch_payload[chunk_start : chunk_start + 500]
+                        c_supported, c_succeeded, c_failed = await node_client.batch_sync_clients(
+                            api_url, api_key, chunk
+                        )
+                        if not c_supported:
+                            batch_supported = False
+                            break
+                        if not c_succeeded and is_node_wide_batch_failure(c_failed):
+                            node_wide_failure = True
+                            batch_failed.update(c_failed)
+                            break
+                        batch_succeeded.update(c_succeeded)
+                        batch_failed.update(c_failed)
 
-                node_wide_failure = (
-                    batch_supported
-                    and not batch_succeeded
-                    and is_node_wide_batch_failure(batch_failed)
-                )
                 if batch_supported and not node_wide_failure:
                     for target_uuid, _s_ver, s_id in sub_tasks:
                         norm_uuid = target_uuid.lower()
@@ -1265,7 +1392,16 @@ class WhiteInternetService:
 
                     async def _heal_sub(f_sub_id: int) -> tuple[int, bool]:
                         async with heal_sem:
-                            return f_sub_id, await cls.sync_subscription_to_nodes(f_sub_id)
+                            try:
+                                return f_sub_id, await cls.sync_subscription_to_nodes(f_sub_id)
+                            except Exception as heal_exc:
+                                logger.warning(
+                                    "WI bootstrap heal failed for sub_id=%s on server %s: %s",
+                                    f_sub_id,
+                                    srv_id,
+                                    heal_exc,
+                                )
+                                return f_sub_id, False
 
                     heal_results = await asyncio.gather(*(_heal_sub(sid) for sid in sorted(fenced_sub_ids)))
                     for f_sub_id, healed_ok in heal_results:
@@ -1282,12 +1418,24 @@ class WhiteInternetService:
                 async with session_scope() as session:
                     server = await session.get(Server, srv_id, with_for_update=True)
                     if server and (node_epoch or server.xray_instance_epoch):
-                        target_ep = server.xray_instance_epoch or node_epoch
-                        extra = dict(server.extra_data or {})
-                        extra["wi_synced_epoch"] = target_ep
-                        server.extra_data = extra
-                        flag_modified(server, "extra_data")
-                        await session.flush()
+                        if (
+                            node_epoch
+                            and server.xray_instance_epoch
+                            and server.xray_instance_epoch != node_epoch
+                        ):
+                            logger.warning(
+                                "WI bootstrap epoch drifted mid-sync for server %s (synced=%s current=%s); skipping wi_synced_epoch stamp",
+                                srv_id,
+                                node_epoch,
+                                server.xray_instance_epoch,
+                            )
+                        else:
+                            target_ep = node_epoch or server.xray_instance_epoch
+                            extra = dict(server.extra_data or {})
+                            extra["wi_synced_epoch"] = target_ep
+                            server.extra_data = extra
+                            flag_modified(server, "extra_data")
+                            await session.flush()
             else:
                 logger.warning(
                     "WI bootstrap partial for server %s: synced %d/%d (failures=%s)",

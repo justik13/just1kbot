@@ -215,7 +215,7 @@ async def test_wi_sync_subscription_to_nodes_applied_verifies_inbounds_and_epoch
         patch("database.repositories.white_internet_repo.get_subscription_by_id", AsyncMock(return_value=sub)),
         patch("database.repositories.white_internet_repo.get_subscription_with_lock", AsyncMock(return_value=locked_fail)),
         patch.object(WhiteInternetService, "_collect_inline_sync_inputs", AsyncMock(return_value=(3, True, [sub.uuid], []))),
-        patch.object(WhiteInternetService, "get_hub_nodes", AsyncMock(return_value=[hub])),
+        patch.object(WhiteInternetService, "get_configured_hub_nodes", AsyncMock(return_value=[hub])),
         patch("services.white_internet_service.XrayNodeClient", return_value=_build_client(partial_resp)),
     ):
         ok_fail = await WhiteInternetService.sync_subscription_to_nodes(sub.id)
@@ -238,7 +238,7 @@ async def test_wi_sync_subscription_to_nodes_applied_verifies_inbounds_and_epoch
         patch("database.repositories.white_internet_repo.get_subscription_by_id", AsyncMock(return_value=sub)),
         patch("database.repositories.white_internet_repo.get_subscription_with_lock", AsyncMock(return_value=locked_ok)),
         patch.object(WhiteInternetService, "_collect_inline_sync_inputs", AsyncMock(return_value=(3, True, [sub.uuid], []))),
-        patch.object(WhiteInternetService, "get_hub_nodes", AsyncMock(return_value=[hub])),
+        patch.object(WhiteInternetService, "get_configured_hub_nodes", AsyncMock(return_value=[hub])),
         patch("services.white_internet_service.XrayNodeClient", return_value=_build_client(ok_resp)),
     ):
         ok_pass = await WhiteInternetService.sync_subscription_to_nodes(sub.id)

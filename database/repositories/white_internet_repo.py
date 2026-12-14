@@ -132,6 +132,16 @@ async def expire_subscription_atomic(
     sub = await get_subscription_with_lock(session, subscription_id)
     if sub is None:
         raise WhiteInternetSubscriptionNotFoundError(f"Subscription {subscription_id} not found")
+    now = now_utc()
+    exp = sub.expires_at
+    if exp is not None and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp is None or exp > now:
+        return sub
+    if sub.auto_renew_enabled and sub.pending_device_limit is not None and now < (exp + timedelta(hours=2)):
+        user = await session.get(User, sub.user_id)
+        if user is not None and not user.is_deleted and not user.financial_hold:
+            return sub
     if sub.status not in (WhiteInternetStatus.EXPIRED, WhiteInternetStatus.DISABLED):
         sub.status = WhiteInternetStatus.EXPIRED
         sub.status_reason = reason

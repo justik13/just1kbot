@@ -1051,15 +1051,9 @@ async def serve_unified_subscription_feed(
                 from database.repositories import servers_repo
 
                 wi_hubs = await servers_repo.get_wi_capable_ru_hubs(session)
-                ready_hubs = [
-                    hub
-                    for hub in wi_hubs
-                    if constants.WHITE_INTERNET_CAPABILITY in (hub.capabilities or [])
-                ]
-                if ready_hubs:
-                    ready_hubs.sort(key=servers_repo.server_priority_sort_key)
+                if wi_hubs:
                     seen_bi_fragments: set[str] = set()
-                    for wi_server in ready_hubs:
+                    for wi_server in wi_hubs:
                         bi_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
                             wi_sub,
                             wi_server,
@@ -1075,22 +1069,22 @@ async def serve_unified_subscription_feed(
 
                 last_wi_synced_ver = getattr(wi_sub, "last_synced_version", None)
                 cur_wi_ver = getattr(wi_sub, "desired_version", 1) or 1
+                if is_new_device:
+                    wi_sub.desired_version = cur_wi_ver + 1
+                    cur_wi_ver = wi_sub.desired_version
+                    await session.flush()
                 wi_needs_sync = (
                     is_new_device
                     or wi_sub.last_synced_at is None
                     or (now - wi_sub.last_synced_at).total_seconds() > 1800
-                    or bool(getattr(wi_sub, "pending_revoked_uuids", None))
                     or (last_wi_synced_ver is not None and last_wi_synced_ver < cur_wi_ver)
                 )
-                if device_client_uuid and is_bi_assigned and wi_hubs and wi_needs_sync:
-                    if is_new_device:
-                        wi_sub.desired_version = cur_wi_ver + 1
-                        await session.flush()
+                if device_client_uuid and is_bi_assigned and wi_needs_sync:
                     await WhiteInternetService.queue_inline_sync(
                         session,
                         wi_sub,
                         reason="feed_new_device" if is_new_device else "feed_resync",
-                        hub_nodes=wi_hubs,
+                        hub_nodes=None,
                         force=True,
                     )
             elif not (is_bi_explicitly_disabled and std_active and is_std_assigned):

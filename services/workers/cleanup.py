@@ -408,6 +408,7 @@ async def _reconcile_service_inventory_drift(
     inbound_ok_fn,
     managed_inbounds_ok_fn,
     repair_missing_fn=None,
+    service_member_fn=None,
 ) -> int:
     """Shared inventory drift reconciliation for a service ('vless' or 'white_internet')."""
     from services.xray_node_client import XrayNodeClient
@@ -478,6 +479,7 @@ async def _reconcile_service_inventory_drift(
             node_active_uuids: set[str] = set()
             node_healthy_uuids: set[str] = set()
             inv_versions_by_uuid: dict[str, int] = {}
+            member_fn = service_member_fn or inbound_ok_fn
             for raw_cid, info in inventory.items():
                 if not isinstance(info, dict):
                     continue
@@ -491,10 +493,14 @@ async def _reconcile_service_inventory_drift(
                 if obs not in ("active", "partial"):
                     continue
                 inb_map = info.get("inbounds")
-                if not inbound_ok_fn(inb_map, extra_meta, info):
+                if not member_fn(inb_map, extra_meta, info):
                     continue
                 node_active_uuids.add(cid)
-                if obs == "active" and info.get("all_inbounds_matched", True) is not False:
+                if (
+                    obs == "active"
+                    and info.get("all_inbounds_matched", True) is not False
+                    and inbound_ok_fn(inb_map, extra_meta, info)
+                ):
                     node_healthy_uuids.add(cid)
 
             sweep_ok = True
@@ -664,8 +670,10 @@ async def _cleanup_expired_and_held_wi_subscriptions() -> None:
         for uid in hold_user_ids:
             try:
                 async with session_scope() as session:
-                    user = await session.get(User, uid)
-                    reason = "user_deleted" if (user and user.is_deleted) else "financial_hold"
+                    user = await session.get(User, uid, with_for_update=True)
+                    if not user or not (user.is_deleted or user.financial_hold):
+                        continue
+                    reason = "user_deleted" if user.is_deleted else "financial_hold"
                     await WhiteInternetService.deactivate_user_subscriptions(
                         session, uid, reason=reason
                     )
@@ -677,7 +685,8 @@ async def _cleanup_expired_and_held_wi_subscriptions() -> None:
 
 async def _sweep_wi_pending_revocations_and_convergence() -> None:
     """Retry pending WI UUID revocations, converge out-of-sync subs, and resync WI servers after epoch drift."""
-    from database.models import WhiteInternetSubscription
+    from config.enums import WhiteInternetStatus
+    from database.models import Server, WhiteInternetSubscription
     from database.repositories import servers_repo, user_devices_repo, white_internet_repo
     from services.white_internet_service import (
         WhiteInternetService,
@@ -755,7 +764,7 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
                                 await white_internet_repo.pop_pending_revoked_uuid(pop_sess, sub_id, rev_uuid)
                             continue
                         hub_ok_all = True
-                        for _sid, api_url, api_key, target_epoch in targets:
+                        for sid, api_url, api_key, target_epoch in targets:
                             try:
                                 resp = await client.sync_client(
                                     api_url,
@@ -777,14 +786,57 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
                                         if isinstance(inv_map, dict)
                                         else None
                                     )
-                                    if not (
-                                        inv_ok
-                                        and (
-                                            entry is None
-                                            or (isinstance(entry, dict) and entry.get("observed_state") == "disabled")
+                                    is_disabled = inv_ok and (
+                                        entry is None
+                                        or (isinstance(entry, dict) and entry.get("observed_state") == "disabled")
+                                    )
+                                    if not is_disabled:
+                                        raw_v = (
+                                            (entry.get("version") if isinstance(entry, dict) else None)
+                                            or (getattr(resp, "raw_data", None) or {}).get("version")
                                         )
-                                    ):
-                                        hub_ok_all = False
+                                        retry_ver = (
+                                            max(
+                                                sub_ver,
+                                                int(raw_v) if isinstance(raw_v, int) and not isinstance(raw_v, bool) else 0,
+                                            )
+                                            + 1
+                                        )
+                                        retry_resp = await client.sync_client(
+                                            api_url,
+                                            api_key,
+                                            client_uuid=rev_uuid,
+                                            is_active=False,
+                                            version=retry_ver,
+                                            expected_node_epoch=target_epoch,
+                                            service="white_internet",
+                                        )
+                                        retry_res = (
+                                            retry_resp.result
+                                            if hasattr(retry_resp, "result")
+                                            else retry_resp[0]
+                                        )
+                                        if retry_res != SyncResult.APPLIED:
+                                            hub_ok_all = False
+                                elif sync_res == SyncResult.FENCED:
+                                    hub_ok_all = False
+                                    try:
+                                        is_h, fresh_ep, h_data = await client.check_health(api_url, api_key)
+                                        if is_h and fresh_ep and fresh_ep != target_epoch:
+                                            async with session_scope() as ep_sess:
+                                                srv_obj = await ep_sess.get(Server, sid, with_for_update=True)
+                                                if srv_obj is not None:
+                                                    srv_obj.xray_instance_epoch = fresh_ep
+                                                    if h_data:
+                                                        srv_obj.xray_instance_boot_id = h_data.get("boot_id")
+                                                        srv_obj.xray_instance_starttime = h_data.get("starttime")
+                                                    await ep_sess.flush()
+                                    except Exception as ep_exc:
+                                        logger.debug(
+                                            "WI pending revocation epoch refresh failed for hub %s: %s",
+                                            sid,
+                                            ep_exc,
+                                        )
                                 elif sync_res != SyncResult.APPLIED:
                                     hub_ok_all = False
                             except Exception:
@@ -801,23 +853,39 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
                                 locked.updated_at = now_utc()
                                 await touch_sess.flush()
 
-        # 2. Converge out-of-sync WI subscriptions
+        # 2. Converge out-of-sync WI subscriptions (active first so inactive rows cannot starve active convergence)
         async with session_scope() as session:
-            out_of_sync_ids = list(
+            out_of_sync_cond = or_(
+                WhiteInternetSubscription.last_synced_version.is_(None),
+                WhiteInternetSubscription.last_synced_version < WhiteInternetSubscription.desired_version,
+            )
+            active_out_ids = list(
                 (
                     await session.scalars(
                         select(WhiteInternetSubscription.id)
                         .where(
-                            or_(
-                                WhiteInternetSubscription.last_synced_version.is_(None),
-                                WhiteInternetSubscription.last_synced_version < WhiteInternetSubscription.desired_version,
-                            )
+                            WhiteInternetSubscription.status == WhiteInternetStatus.ACTIVE,
+                            out_of_sync_cond,
                         )
                         .order_by(WhiteInternetSubscription.updated_at.asc())
                         .limit(20)
                     )
                 ).all()
             )
+            inactive_out_ids = list(
+                (
+                    await session.scalars(
+                        select(WhiteInternetSubscription.id)
+                        .where(
+                            WhiteInternetSubscription.status != WhiteInternetStatus.ACTIVE,
+                            out_of_sync_cond,
+                        )
+                        .order_by(WhiteInternetSubscription.updated_at.asc())
+                        .limit(10)
+                    )
+                ).all()
+            )
+            out_of_sync_ids = list(dict.fromkeys([*active_out_ids, *inactive_out_ids]))
 
         for sub_id in out_of_sync_ids:
             sync_ok = False
@@ -925,6 +993,12 @@ async def _reconcile_wi_inventory_drift() -> int:
             and not any(_is_vless_inbound_tag(str(t)) for t in managed_inbounds)
         )
 
+    def _wi_has_any_inbound(inb_map: Any, _xhttp_locs: list, _info: dict) -> bool:
+        if not isinstance(inb_map, dict) or not inb_map:
+            return True
+        present_tags = {tag for tag, present in inb_map.items() if present}
+        return any(_is_wi_inbound_tag(str(tag)) for tag in present_tags)
+
     def _wi_inbounds_ok(inb_map: Any, xhttp_locs: list, _info: dict) -> bool:
         if not isinstance(inb_map, dict) or not inb_map:
             return True
@@ -939,7 +1013,9 @@ async def _reconcile_wi_inventory_drift() -> int:
         sub_ids = sorted({uuid_map[u] for u in missing_uuids if u in uuid_map})
         repaired = 0
         for sid_sub in sub_ids:
-            if await WhiteInternetService.sync_subscription_to_nodes(sid_sub):
+            if await WhiteInternetService.sync_subscription_to_nodes(
+                sid_sub, bypass_idempotency=True
+            ):
                 repaired += 1
         return repaired
 
@@ -953,6 +1029,7 @@ async def _reconcile_wi_inventory_drift() -> int:
         inbound_ok_fn=_wi_inbounds_ok,
         managed_inbounds_ok_fn=_wi_managed_ok,
         repair_missing_fn=_repair_missing_wi,
+        service_member_fn=_wi_has_any_inbound,
     )
 
 

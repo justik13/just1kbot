@@ -523,6 +523,25 @@ async def get_wi_capable_ru_hubs(session: AsyncSession) -> list[Server]:
     return eligible
 
 
+async def get_configured_wi_ru_hubs(session: AsyncSession) -> list[Server]:
+    """Return all active configured WI-capable ru_hub servers regardless of transient health_state."""
+    candidates = (
+        await session.scalars(
+            select(Server)
+            .where(
+                Server.is_active.is_(True),
+                Server.lifecycle_status == ServerLifecycleStatus.ACTIVE,
+                Server.api_url.is_not(None),
+                Server.api_key.is_not(None),
+            )
+            .order_by(Server.id.asc())
+        )
+    ).all()
+    eligible = [srv for srv in candidates if _is_wi_hub_eligible(srv)]
+    eligible.sort(key=server_priority_sort_key)
+    return eligible
+
+
 async def get_wi_revocation_ru_hubs(session: AsyncSession) -> list[Server]:
     """Return all WI-capable ru_hub servers (ACTIVE or DECOMMISSIONING), including disabled/degraded hubs, for UUID revocation."""
     candidates = (
