@@ -10,7 +10,7 @@ from bot import texts
 from config.settings import get_settings
 
 
-def _build_miniapp_url(
+def build_miniapp_url(
     query_params: dict[str, str | int] | None = None,
     miniapp_url: str | None = None,
 ) -> str:
@@ -25,6 +25,9 @@ def _build_miniapp_url(
     return f"{miniapp_url}{sep}{urlencode(query_params)}"
 
 
+_build_miniapp_url = build_miniapp_url
+
+
 def get_action_notification_keyboard(
     text: str,
     tab: str = "connect",
@@ -37,7 +40,7 @@ def get_action_notification_keyboard(
         params["tab"] = tab
     if extra_params:
         params.update(extra_params)
-    target_url = _build_miniapp_url(params or None, miniapp_url=miniapp_url)
+    target_url = build_miniapp_url(params or None, miniapp_url=miniapp_url)
 
     builder = InlineKeyboardBuilder()
     builder.button(

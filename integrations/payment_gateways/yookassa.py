@@ -698,6 +698,10 @@ class YooKassaGateway(BasePaymentGateway):
         except (aiohttp.ClientError, OSError) as exc:
             return SucceededWebhookVerification(outcome="retry_network", detail=str(exc))
         except Exception as exc:
+            logger.exception(
+                "Unexpected error verifying payment.succeeded webhook for payment %s",
+                payment_external_id,
+            )
             return SucceededWebhookVerification(outcome="retry_error", detail=str(exc))
 
         if status_res.is_temporary_error:

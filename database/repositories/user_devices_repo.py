@@ -503,6 +503,7 @@ __all__ = [
     "list_user_devices",
     "partition_bi_device_uuids_by_users",
     "partition_std_device_uuids_by_users",
+    "record_device_traffic_delta",
     "register_user_device",
     "set_device_bi_priority",
     "set_device_std_priority",

@@ -256,7 +256,6 @@ function _openPaymentWaitModal({
     successMsg = "Оплата подтверждена",
     onReload,
     onTabSwitch,
-    initialStatusCheck = false,
 }) {
     const wrap = document.createElement("div");
     wrap.className = "field";
@@ -410,9 +409,6 @@ function _openPaymentWaitModal({
     });
     if (reopenBtn && confirmationUrl) {
         reopenBtn.addEventListener("click", () => openExternalLink(confirmationUrl));
-    }
-    if (initialStatusCheck) {
-        void checkNow(false);
     }
 }
 
@@ -1511,7 +1507,7 @@ export function openWiManageModal(d, onReload, helpers, initialPackGb = null) {
     const wiTotalGb = formatBytesGb(wiLimitBytes);
     const canAddSlot = Boolean(wiCurLimit < wiMaxDevices && wi.add_slot_price_rub != null);
     const addSlotPrice = Number(wi.add_slot_price_rub || 0);
-    const addSlotGb = Number(wi.add_slot_gb || 50);
+    const addSlotGb = Number(wi.add_slot_gb || wiBaseGb);
     const payDisabled = Boolean(d.financial_hold || d.payments_maintenance);
     const topupBlocked = Boolean(d.topup_blocked);
     const topupDisabled = Boolean(payDisabled || topupBlocked);

@@ -2226,7 +2226,7 @@ async def process_yookassa_payload_in_session(
                 "note": "Заказ не найден в БД при получении refund.succeeded",
             }
             inbox_status = WebhookInboxStatus.DEAD.value
-        elif event in ("payment.succeeded", "payment.canceled"):
+        elif event in ("payment.succeeded", "payment.canceled", "payment.waiting_for_capture"):
             inbox_status = WebhookInboxStatus.PENDING.value
         elif is_existing_event:
             inbox_status = WebhookInboxStatus.DEAD.value

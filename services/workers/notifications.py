@@ -29,6 +29,7 @@ from bot.texts.runtime.notifications import (
     NOTIFY_AUTORENEW_STATUS_ON_GENERIC,
     NOTIFY_AUTORENEW_STATUS_ON_OK,
     NOTIFY_AUTORENEW_STATUS_ON_SHORTFALL,
+    NOTIFY_AUTORENEW_STATUS_PAUSED,
     NOTIFY_EXPIRED,
     NOTIFY_STANDARD_AUTORENEWED,
     NOTIFY_WI_AUTORENEWED,
@@ -289,12 +290,18 @@ def _compute_autorenew_shortfall(
     due_rub: int | Decimal,
     available: int | Decimal,
     debt: int | Decimal,
+    *,
+    bonus_position: int | Decimal = 0,
 ) -> tuple[int, int, str]:
     """Return (shortfall_rub, suggested_topup_rub, debt_part) for insufficient-balance alerts."""
     due_dec = Decimal(str(due_rub or 0))
     avail_dec = max(Decimal("0"), Decimal(str(available or 0)))
     debt_dec = max(Decimal("0"), Decimal(str(debt or 0)))
-    missing_dec = max(Decimal("0"), debt_dec + due_dec - avail_dec)
+    if debt_dec > 0:
+        bonus_pos = max(Decimal("0"), Decimal(str(bonus_position or 0)))
+        missing_dec = max(debt_dec, debt_dec + due_dec - bonus_pos)
+    else:
+        missing_dec = max(Decimal("0"), due_dec - avail_dec)
     shortfall_rub = max(1, int(math.ceil(missing_dec))) if missing_dec > 0 else 0
     topup_amount = max(int(MIN_TOPUP_RUB), shortfall_rub) if shortfall_rub > 0 else int(MIN_TOPUP_RUB)
     debt_rub = int(math.ceil(debt_dec)) if debt_dec > 0 else 0
@@ -316,10 +323,15 @@ async def _build_pre_expiry_autorenew_addon(
         return NOTIFY_AUTORENEW_STATUS_OFF, get_pre_expiry_keyboard()
 
     if user.financial_hold:
-        return NOTIFY_AUTORENEW_STATUS_ON_GENERIC, get_pre_expiry_keyboard()
+        return NOTIFY_AUTORENEW_STATUS_PAUSED, get_pre_expiry_keyboard()
+
+    if service == "standard" and vless_sub is not None and not getattr(vless_sub, "is_active", True):
+        return NOTIFY_AUTORENEW_STATUS_PAUSED, get_pre_expiry_keyboard()
 
     try:
+        from config.enums import WhiteInternetStatus
         from config.tariffs import calculate_wi_tier_price
+        from database.models import WhiteInternetSubscription
         from database.repositories.account_ledger_repo import get_account_balance
         from services.order_service import OrderService
         from services.subscription import SubscriptionService
@@ -348,16 +360,38 @@ async def _build_pre_expiry_autorenew_addon(
         if due_rub is None:
             return NOTIFY_AUTORENEW_STATUS_ON_GENERIC, get_pre_expiry_keyboard()
 
+        effective_required_rub = due_rub
+        if service == "standard":
+            now_dt = now_utc()
+            competing_wi = await session.scalar(
+                select(WhiteInternetSubscription)
+                .where(
+                    WhiteInternetSubscription.user_id == user.id,
+                    WhiteInternetSubscription.status == WhiteInternetStatus.ACTIVE,
+                    WhiteInternetSubscription.auto_renew_enabled.is_(True),
+                    WhiteInternetSubscription.expires_at.is_not(None),
+                    WhiteInternetSubscription.expires_at > now_dt - timedelta(hours=24),
+                    WhiteInternetSubscription.expires_at <= now_dt + timedelta(days=4),
+                )
+                .limit(1)
+            )
+            if competing_wi is not None:
+                wi_lim = int(competing_wi.pending_device_limit or competing_wi.device_limit or 1)
+                effective_required_rub += int(calculate_wi_tier_price(wi_lim))
+
         bal = await get_account_balance(session, user_id=user.id)
         avail_rub = max(0, int(bal.available))
-        if bal.debt > 0 or bal.available < due_rub:
+        if bal.debt > 0 or bal.available < effective_required_rub:
             shortfall_rub, topup_amount, debt_part = _compute_autorenew_shortfall(
-                due_rub, bal.available, bal.debt
+                effective_required_rub,
+                bal.available,
+                bal.debt,
+                bonus_position=getattr(bal, "bonus_position", 0),
             )
             return (
                 NOTIFY_AUTORENEW_STATUS_ON_SHORTFALL.format(
                     shortfall_rub=shortfall_rub,
-                    due_rub=due_rub,
+                    due_rub=effective_required_rub,
                     available_rub=avail_rub,
                     debt_part=debt_part,
                 ),
@@ -474,7 +508,10 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                         if _autorenew_fail_notified.get(cache_key) != cycle_key and not user.is_bot_blocked:
                             _autorenew_fail_notified[cache_key] = cycle_key
                             shortfall_rub, topup_amount, debt_part = _compute_autorenew_shortfall(
-                                due_rub, bal.available, bal.debt
+                                due_rub,
+                                bal.available,
+                                bal.debt,
+                                bonus_position=getattr(bal, "bonus_position", 0),
                             )
                             push_tg_id = user.telegram_id
                             push_text = NOTIFY_AUTORENEW_INSUFFICIENT_FUNDS.format(
@@ -631,7 +668,10 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                         if _autorenew_fail_notified.get(cache_key) != cycle_key and not user.is_bot_blocked:
                             _autorenew_fail_notified[cache_key] = cycle_key
                             shortfall_rub, topup_amount, debt_part = _compute_autorenew_shortfall(
-                                due_rub, bal.available, bal.debt
+                                due_rub,
+                                bal.available,
+                                bal.debt,
+                                bonus_position=getattr(bal, "bonus_position", 0),
                             )
                             push_tg_id = user.telegram_id
                             push_text = NOTIFY_AUTORENEW_INSUFFICIENT_FUNDS.format(

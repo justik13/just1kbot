@@ -419,9 +419,11 @@ def build_v2_topology_links(
             if not rh_ip:
                 continue
             rh_extra = rh.extra_data if isinstance(rh.extra_data, dict) else None
-            if eu.id not in _effective_manual_blocked(
-                rh_extra, candidate_eu_ids=valid_configured_eu_ids
-            ):
+            effective_eu_block = (
+                _effective_manual_blocked(rh_extra, candidate_eu_ids=valid_configured_eu_ids)
+                & _effective_manual_blocked(rh_extra)
+            )
+            if eu.id not in effective_eu_block:
                 eu_allowed_ru_ips.append(rh_ip)
         payloads[eu.id] = {
             "allowed_ru_ips": list(dict.fromkeys(eu_allowed_ru_ips)),

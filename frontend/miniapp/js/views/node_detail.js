@@ -42,11 +42,11 @@ function _renderModuleErrors(node) {
     return `<section class="danger-card"><h2 class="danger-card-title">Ошибки модулей (${entries.length})</h2><div class="meta-list text-err">${lines}</div></section>`;
 }
 
-function _metricBarHtml(label, pctRaw, extraText = "") {
+function _metricBarHtml(label, pctRaw, extraText = "", errThreshold = 95) {
     if (pctRaw == null || !Number.isFinite(Number(pctRaw))) return "";
     const pct = Math.max(0, Math.min(100, Number(pctRaw)));
     const scale = (pct / 100).toFixed(4);
-    const cls = pct >= 95 ? "err" : pct >= 80 ? "warn" : "";
+    const cls = pct >= errThreshold ? "err" : pct >= 80 ? "warn" : "";
     return `
         <div style="display:flex; flex-direction:column; gap:4px;">
             <div class="row" style="font-size:12px;">
@@ -199,7 +199,7 @@ function _renderTelemetryCard(node) {
         _metricBarHtml("CPU", cpuPct, cpuLaExtra),
         _metricBarHtml("RAM", ramPct),
         _metricBarHtml("Диск", diskPct, diskExtra),
-        tm.limitGb > 0 ? _metricBarHtml("Трафик хостинга", tm.pct, trafficText) : "",
+        tm.limitGb > 0 ? _metricBarHtml("Трафик хостинга", tm.pct, trafficText, 90) : "",
     ]
         .filter(Boolean)
         .join("");

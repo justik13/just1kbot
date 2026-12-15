@@ -52,6 +52,7 @@ from utils.traffic_helpers import (
     HOSTING_TRAFFIC_MODES,
     HOSTING_TRAFFIC_UNITS,
     get_server_hosting_reset_day,
+    get_server_hosting_traffic_mode,
     get_server_hosting_unit_bytes,
     get_server_hosting_usage,
 )
@@ -452,22 +453,36 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                     and _has_effective_eu_bridge_cfg_change(prev_extra, next_extra)
                 ):
                     changed_eu_ids.append(server_id)
-            if payload.get("role") or payload.get("capabilities"):
+            if probe_ok and (payload.get("role") or payload.get("capabilities")):
                 reported_role = extract_reported_v2_role(payload)
                 current_role = str(srv.role or "").strip().lower()
-                if reported_role and reported_role != current_role:
-                    update_kwargs["role"] = reported_role
-                    role_changed_ids.append(server_id)
+                role_mismatch_blocked = bool(
+                    reported_role
+                    and reported_role != current_role
+                    and current_role in ("ru_hub", "eu_hub", "exit_node")
+                )
+                if role_mismatch_blocked:
                     logger.warning(
-                        "Live refresh synced DB role for server %d (%s): %s -> %s",
+                        "Live refresh blocked role/capabilities overwrite for server %d (%s): reported %s vs assigned %s",
                         server_id,
                         srv.name,
-                        current_role or "none",
                         reported_role,
+                        current_role,
                     )
-                derived_caps = derive_v2_capabilities(None, payload)
-                if derived_caps and sorted(derived_caps) != sorted(srv.capabilities or []):
-                    update_kwargs["capabilities"] = derived_caps
+                else:
+                    if reported_role and reported_role != current_role:
+                        update_kwargs["role"] = reported_role
+                        role_changed_ids.append(server_id)
+                        logger.warning(
+                            "Live refresh synced DB role for server %d (%s): %s -> %s",
+                            server_id,
+                            srv.name,
+                            current_role or "none",
+                            reported_role,
+                        )
+                    derived_caps = derive_v2_capabilities(None, payload)
+                    if derived_caps and sorted(derived_caps) != sorted(srv.capabilities or []):
+                        update_kwargs["capabilities"] = derived_caps
             if probe_ok:
                 update_kwargs["last_successful_check"] = now_utc()
 
@@ -877,6 +892,11 @@ async def update_node_settings(
                         extra[key] = clean_val
                     else:
                         extra.pop(key, None)
+            prev_mode = get_server_hosting_traffic_mode(extra)
+            prev_cycle = extra.get("host_traffic_cycle")
+            prev_alert_cycle = extra.get("hosting_alert_cycle")
+            prev_reset_day = get_server_hosting_reset_day(extra)
+
             if hosting_traffic_mode is not None:
                 norm_mode = str(hosting_traffic_mode).strip().lower()
                 if norm_mode not in HOSTING_TRAFFIC_MODES:
@@ -889,6 +909,12 @@ async def update_node_settings(
                 extra["hosting_traffic_unit"] = norm_unit
             if hosting_reset_day is not None:
                 extra["hosting_reset_day"] = max(1, min(31, int(hosting_reset_day)))
+                if host_used_gb is None:
+                    now_dt = now_utc()
+                    new_cycle = get_hosting_billing_cycle(now_dt, extra["hosting_reset_day"])
+                    old_active_cycle = get_hosting_billing_cycle(now_dt, prev_reset_day)
+                    if prev_cycle and prev_cycle == old_active_cycle and prev_cycle != new_cycle:
+                        extra["host_traffic_cycle"] = new_cycle
             if hosting_limit_gb is not None:
                 if int(hosting_limit_gb) <= 0:
                     extra.pop("hosting_limit_gb", None)
@@ -896,6 +922,23 @@ async def update_node_settings(
                     extra.pop("hosting_alert_cycle", None)
                 else:
                     extra["hosting_limit_gb"] = int(hosting_limit_gb)
+            if (
+                hosting_traffic_mode is not None
+                and extra.get("hosting_traffic_mode") != prev_mode
+                and host_used_gb is None
+            ):
+                eff_reset_day = get_server_hosting_reset_day(extra)
+                curr_cycle = get_hosting_billing_cycle(now_utc(), eff_reset_day)
+                if extra.get("host_traffic_cycle") == curr_cycle and (
+                    extra.get("host_monthly_tx_bytes") is not None
+                    or extra.get("host_monthly_rx_bytes") is not None
+                ):
+                    tx_b = max(0, int(extra.get("host_monthly_tx_bytes", 0) or 0))
+                    rx_b = max(0, int(extra.get("host_monthly_rx_bytes", 0) or 0))
+                    norm_m = extra["hosting_traffic_mode"]
+                    extra["host_monthly_traffic_bytes"] = (
+                        tx_b if norm_m == "tx" else (rx_b if norm_m == "rx" else tx_b + rx_b)
+                    )
             if host_used_gb is not None:
                 eff_reset_day = get_server_hosting_reset_day(extra)
                 curr_cycle = get_hosting_billing_cycle(now_utc(), eff_reset_day)
@@ -903,9 +946,12 @@ async def update_node_settings(
                 used_bytes = max(0, int(round(float(host_used_gb) * unit_bytes)))
                 extra["host_traffic_cycle"] = curr_cycle
                 extra["host_monthly_traffic_bytes"] = used_bytes
-                if used_bytes == 0:
+                if used_bytes == 0 or prev_cycle != curr_cycle:
                     extra["host_monthly_tx_bytes"] = 0
                     extra["host_monthly_rx_bytes"] = 0
+                extra.pop("host_last_tx_bytes", None)
+                extra.pop("host_last_rx_bytes", None)
+                extra.pop("host_last_raw_bytes", None)
             if any(
                 v is not None
                 for v in (
@@ -918,7 +964,15 @@ async def update_node_settings(
             ):
                 new_usage = get_server_hosting_usage(extra)
                 if new_usage.limit_gb is not None:
-                    extra["hosting_alert_cycle"] = new_usage.current_cycle
+                    if (
+                        not server.is_active
+                        and server.disabled_reason == "HOSTING_TRAFFIC_LIMIT"
+                        and prev_alert_cycle
+                        and prev_alert_cycle != new_usage.current_cycle
+                    ):
+                        extra["hosting_alert_cycle"] = prev_alert_cycle
+                    else:
+                        extra["hosting_alert_cycle"] = new_usage.current_cycle
                     prev_alert = int(extra.get("hosting_alert_level", 0) or 0)
                     if new_usage.pct < 80.0:
                         extra["hosting_alert_level"] = 0

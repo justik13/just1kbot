@@ -55,7 +55,7 @@ jobs:
       - name: Audit Python syntax, imports and common human errors
         run: >-
           ruff check
-          bot config database services utils alembic scripts
+          bot config database services utils alembic scripts integrations
           --output-format full
       - name: Verify fixed platform
         run: |
@@ -96,6 +96,6 @@ jobs:
           fi
       - run: alembic upgrade head
       - name: Compile all tracked Python trees
-        run: python -m compileall -q bot config database services utils alembic scripts
+        run: python -m compileall -q bot config database services utils alembic scripts integrations
       - run: git diff --check
 

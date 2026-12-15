@@ -1117,11 +1117,21 @@ cmd_update_post() {
     fi
 
     # Single-file bind mount (./Caddyfile:/etc/caddy/Caddyfile:ro) keeps pointing
-    # to the old inode after `git pull` replaces Caddyfile. Force-recreating caddy
-    # ensures the running container mounts the updated Caddyfile.
+    # to the old inode after `git pull` replaces Caddyfile. Detect both git diff
+    # and host-vs-container inode mismatch, validate before recreating, and guard
+    # recreate so Step 6 diagnostics still run on error.
     local need_caddy_recreate="false"
     if [[ -n "$rollback_commit" ]] && git diff --name-only "$rollback_commit"..HEAD -- Caddyfile 2>/dev/null | grep -q .; then
         need_caddy_recreate="true"
+    fi
+    if [[ "$need_caddy_recreate" != "true" ]] && [[ -f Caddyfile ]]; then
+        local host_caddy_inode=""
+        local ctr_caddy_inode=""
+        host_caddy_inode="$(stat -c '%i' Caddyfile 2>/dev/null || true)"
+        ctr_caddy_inode="$(docker exec just1kbot_caddy stat -c '%i' /etc/caddy/Caddyfile 2>/dev/null || true)"
+        if [[ -n "$host_caddy_inode" ]] && [[ -n "$ctr_caddy_inode" ]] && [[ "$host_caddy_inode" != "$ctr_caddy_inode" ]]; then
+            need_caddy_recreate="true"
+        fi
     fi
 
     info "Шаг 5/6. Запуск обновлённых сервисов..."
@@ -1134,8 +1144,12 @@ cmd_update_post() {
     else
         dc_up --remove-orphans
         if [[ "$need_caddy_recreate" == "true" ]]; then
-            info "Обновлён Caddyfile — пересоздаю контейнер caddy для подхвата нового inode..."
-            dc_up --no-deps --force-recreate caddy
+            if docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+                info "Обновлён Caddyfile — пересоздаю контейнер caddy для подхвата нового inode..."
+                dc_up --no-deps --force-recreate caddy || warn "Не удалось пересоздать контейнер caddy; продолжаю диагностику..."
+            else
+                warn "Валидация нового Caddyfile не прошла — пропускаю пересоздание caddy, чтобы сохранить текущий сервис."
+            fi
         fi
     fi
 
