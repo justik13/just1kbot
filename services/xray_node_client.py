@@ -38,7 +38,11 @@ def is_node_wide_batch_failure(failed: dict[str, Any] | None) -> bool:
 
 def _sanitize_url(url: str) -> str:
     """Mask UUIDs and sensitive endpoints in URL for safe logging."""
-    return re.sub(r"/v1/clients/[a-fA-F0-9-]+", "/v1/clients/[MASKED]", url)
+    return re.sub(
+        r"/v1/clients/(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32})(?=/|$|\?)",
+        "/v1/clients/[MASKED]",
+        url,
+    )
 
 
 class SyncResult(str, enum.Enum):
