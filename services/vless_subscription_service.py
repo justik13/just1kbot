@@ -10,7 +10,7 @@ import logging
 import os
 import re
 from collections.abc import Iterable, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 import urllib.parse
 import uuid
 
@@ -59,6 +59,13 @@ async def cancel_vless_background_tasks() -> None:
 _FQDN_REGEX = re.compile(
     r"^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$"
 )
+
+
+class NodeSyncTarget(NamedTuple):
+    server_id: int
+    api_url: str
+    api_key: str
+    expected_epoch: str | None = None
 
 
 class VlessSubscriptionService:
@@ -825,10 +832,10 @@ class VlessSubscriptionService:
         return [srv for srv in servers if is_vless_sync_target_server(srv)]
 
     @staticmethod
-    def _extract_node_targets(servers: list[Server]) -> list[tuple[int, str, str, str | None]]:
+    def _extract_node_targets(servers: list[Server]) -> list[NodeSyncTarget]:
         from database.repositories.servers_repo import get_server_xray_api_url
 
-        targets: list[tuple[int, str, str, str | None]] = []
+        targets: list[NodeSyncTarget] = []
         for srv in servers:
             api_url = get_server_xray_api_url(srv)
             api_key = srv.api_key
@@ -846,12 +853,14 @@ class VlessSubscriptionService:
                     srv.name,
                 )
                 continue
-            targets.append((srv.id, api_url, api_key, getattr(srv, "xray_instance_epoch", None)))
+            targets.append(
+                NodeSyncTarget(srv.id, api_url, api_key, getattr(srv, "xray_instance_epoch", None))
+            )
         return targets
 
     @staticmethod
     async def _execute_sync_to_nodes_with_status(
-        targets: Sequence[tuple[int, str, str] | tuple[int, str, str, str | None]],
+        targets: Sequence[NodeSyncTarget | tuple[int, str, str] | tuple[int, str, str, str | None]],
         client_uuid: str,
         desired_active: bool,
         version: int | None = None,
@@ -862,7 +871,7 @@ class VlessSubscriptionService:
         if not targets:
             return {}, None
 
-        from services.white_internet_service import refresh_hub_epoch_if_fenced
+        from services.xray_node_client import refresh_hub_epoch_if_fenced
 
         async def _sync_one(
             srv_id: int, api_url: str, api_key: str, expected_node_epoch: str | None
@@ -939,7 +948,7 @@ class VlessSubscriptionService:
 
     @staticmethod
     async def _execute_deprovision_on_nodes(
-        targets: Sequence[tuple[int, str, str] | tuple[int, str, str, str | None]],
+        targets: Sequence[NodeSyncTarget | tuple[int, str, str] | tuple[int, str, str, str | None]],
         client_uuid: str,
         version: int | None = None,
         services: tuple[str, ...] = ("vless",),
@@ -947,7 +956,7 @@ class VlessSubscriptionService:
         if not targets:
             return {}
 
-        from services.white_internet_service import refresh_hub_epoch_if_fenced
+        from services.xray_node_client import refresh_hub_epoch_if_fenced
 
         async def _deprov_one(
             srv_id: int, api_url: str, api_key: str, expected_node_epoch: str | None
@@ -1103,7 +1112,7 @@ class VlessSubscriptionService:
             bool,
             bool,
             int,
-            list[tuple[int, str, str]],
+            list[NodeSyncTarget],
             int,
             list[tuple[str, str]],
             list[str],
@@ -1244,7 +1253,10 @@ class VlessSubscriptionService:
             fallback_items_by_srv: dict[int, list[tuple[str, str]]] = {}
 
             if sync_items:
-                from services.white_internet_service import refresh_hub_epoch_if_fenced
+                from services.xray_node_client import (
+                    EPOCH_FENCING_ERROR_PREFIXES,
+                    refresh_hub_epoch_if_fenced,
+                )
 
                 expected_uuids = {str(target_uuid).lower() for target_uuid, _ in sync_items}
 
@@ -1271,16 +1283,20 @@ class VlessSubscriptionService:
                                 return srv_id, "fallback", list(sync_items)
                             if not failed and expected_uuids.issubset(succeeded):
                                 return srv_id, "ok", []
-                            # If the batch HTTP request itself failed at transport/5xx/epoch-fencing level,
-                            # do not multiply timeouts or 412/503s by running per-UUID fallback against the node.
-                            if not succeeded and is_node_wide_batch_failure(failed):
-                                if expected_node_epoch and any(
-                                    str(err).startswith(("Epoch fencing failed", "epoch_drift_during_mutation"))
-                                    for err in failed.values()
-                                ):
+                            # If any item hit epoch fencing (even on partial success), refresh epoch and
+                            # skip per-UUID fallback to avoid multiplying 412 storms.
+                            if any(
+                                str(err).startswith(EPOCH_FENCING_ERROR_PREFIXES)
+                                for err in failed.values()
+                            ):
+                                if expected_node_epoch:
                                     await refresh_hub_epoch_if_fenced(
                                         node_client, srv_id, api_url, api_key, expected_node_epoch
                                     )
+                                return srv_id, "unreachable", []
+                            # If the batch HTTP request itself failed at transport/5xx level,
+                            # do not multiply timeouts or 503s by running per-UUID fallback against the node.
+                            if not succeeded and is_node_wide_batch_failure(failed):
                                 return srv_id, "unreachable", []
                         missing_items = [
                             item for item in sync_items if str(item[0]).lower() not in succeeded
@@ -1331,6 +1347,35 @@ class VlessSubscriptionService:
 
         results, all_items_ok, needs_bump_min_ver = await _run_sync_pass(sub_version)
 
+        async def _refresh_targets_epochs(curr_targets: list[NodeSyncTarget]) -> list[NodeSyncTarget]:
+            if not curr_targets:
+                return curr_targets
+
+            async def _fetch(ep_sess: AsyncSession) -> dict[int, str | None]:
+                ep_rows = (
+                    await ep_sess.execute(
+                        select(Server.id, Server.xray_instance_epoch).where(
+                            Server.id.in_([t.server_id for t in curr_targets])
+                        )
+                    )
+                ).all()
+                return {int(row[0]): row[1] for row in ep_rows}
+
+            if session is None:
+                async with session_scope() as ep_session:
+                    fresh_epochs = await _fetch(ep_session)
+            else:
+                fresh_epochs = await _fetch(session)
+            return [
+                NodeSyncTarget(
+                    t.server_id,
+                    t.api_url,
+                    t.api_key,
+                    fresh_epochs.get(t.server_id, t.expected_epoch),
+                )
+                for t in curr_targets
+            ]
+
         # If node reported version conflict, bump version past the node's stored version before retrying.
         state_superseded = False
         if needs_bump_min_ver is not None:
@@ -1352,6 +1397,18 @@ class VlessSubscriptionService:
                         locked_sub.version = int(needs_bump_min_ver)
                         await tx_session.flush()
                     return orig_sub_version, True
+                if desired_active:
+                    user_obj = await tx_session.get(User, user_id)
+                    still_allowed = bool(
+                        user_obj is not None
+                        and not getattr(user_obj, "financial_hold", False)
+                        and not getattr(user_obj, "is_deleted", False)
+                        and SubscriptionService.check_vpn_access(user_obj, vless_sub=locked_sub)
+                    )
+                    if not still_allowed:
+                        locked_sub.version = max(cur_ver + 1, int(needs_bump_min_ver))
+                        await tx_session.flush()
+                        return orig_sub_version, True
                 next_ver = max(cur_ver + 1, int(needs_bump_min_ver))
                 locked_sub.version = next_ver
                 await tx_session.flush()
@@ -1364,11 +1421,13 @@ class VlessSubscriptionService:
                 sub_version, state_superseded = await _bump_version(session)
 
             if not state_superseded:
+                targets = await _refresh_targets_epochs(targets)
                 results, all_items_ok, _ = await _run_sync_pass(sub_version)
             else:
                 all_items_ok = False
 
         if not state_superseded and excess_expanded_uuids:
+            targets = await _refresh_targets_epochs(targets)
             for u in excess_expanded_uuids:
                 deprov_res = await VlessSubscriptionService._execute_deprovision_on_nodes(
                     targets, u, version=sub_version, services=("vless",)
@@ -1540,9 +1599,13 @@ class VlessSubscriptionService:
             succeeded_by_sub: dict[int, set[str]] = {}
             fenced_subs: dict[int, int] = {}
             if sub_tasks:
-                from services.xray_node_client import get_xray_node_client
+                from services.xray_node_client import (
+                    EPOCH_FENCING_ERROR_PREFIXES,
+                    get_xray_node_client,
+                    refresh_hub_epoch_if_fenced,
+                )
 
-                async with get_xray_node_client(timeout=60.0) as node_client:
+                async with get_xray_node_client(timeout=60.0, max_retries=0) as node_client:
                     batch_payload = [
                         {
                             "uuid": target_uuid,
@@ -1554,14 +1617,20 @@ class VlessSubscriptionService:
                         }
                         for target_uuid, target_email, s_ver, _u_id, _s_id in sub_tasks
                     ]
-                    batch_supported, batch_succeeded, batch_failed = await cls._batch_sync_chunked(
-                        node_client, target[0][1], target[0][2], batch_payload
+                    batch_supported, batch_succeeded, batch_failed, node_wide_aborted = await cls._batch_sync_chunked(
+                        node_client, target[0][1], target[0][2], batch_payload, chunk_size=200
                     )
+                    if node_epoch and any(
+                        str(err).startswith(EPOCH_FENCING_ERROR_PREFIXES)
+                        for err in batch_failed.values()
+                    ):
+                        await refresh_hub_epoch_if_fenced(
+                            node_client, srv_id, target[0][1], target[0][2], node_epoch
+                        )
 
-                node_wide_failure = (
-                    batch_supported
-                    and not batch_succeeded
-                    and is_node_wide_batch_failure(batch_failed)
+                node_wide_failure = batch_supported and (
+                    node_wide_aborted
+                    or (not batch_succeeded and is_node_wide_batch_failure(batch_failed))
                 )
                 if batch_supported and not node_wide_failure:
                     for target_uuid, _target_email, _s_ver, u_id, s_id in sub_tasks:
@@ -1576,7 +1645,11 @@ class VlessSubscriptionService:
                                 has_failures = True
                 elif node_wide_failure:
                     has_failures = True
-                    sample_err = next(iter(batch_failed.values()))
+                    for target_uuid, _target_email, _s_ver, _u_id, s_id in sub_tasks:
+                        norm_uuid = str(target_uuid).lower()
+                        if norm_uuid in batch_succeeded and norm_uuid not in batch_failed:
+                            succeeded_by_sub.setdefault(s_id, set()).add(target_uuid)
+                    sample_err = next(iter(batch_failed.values()), "chunked_batch_aborted")
                     logger.warning(
                         "Batch sync aborted for server %s due to node-level failure (%s); skipping per-UUID fallback",
                         srv_id,
@@ -1678,10 +1751,22 @@ class VlessSubscriptionService:
                     for r_uuid, r_ver in dedup_revoke.items()
                 ]
                 try:
-                    async with get_xray_node_client(timeout=30.0) as node_client:
-                        rev_supported, _rev_succeeded, rev_failed = await cls._batch_sync_chunked(
-                            node_client, target[0][1], target[0][2], revoke_payload
+                    from services.xray_node_client import (
+                        EPOCH_FENCING_ERROR_PREFIXES,
+                        refresh_hub_epoch_if_fenced,
+                    )
+
+                    async with get_xray_node_client(timeout=30.0, max_retries=0) as node_client:
+                        rev_supported, _rev_succeeded, rev_failed, rev_aborted = await cls._batch_sync_chunked(
+                            node_client, target[0][1], target[0][2], revoke_payload, chunk_size=200
                         )
+                        if node_epoch and any(
+                            str(err).startswith(EPOCH_FENCING_ERROR_PREFIXES)
+                            for err in rev_failed.values()
+                        ):
+                            await refresh_hub_epoch_if_fenced(
+                                node_client, srv_id, target[0][1], target[0][2], node_epoch
+                            )
                     if not rev_supported:
                         for r_uuid, r_ver in dedup_revoke.items():
                             rev_res = await cls._execute_deprovision_on_nodes(
@@ -1689,13 +1774,14 @@ class VlessSubscriptionService:
                             )
                             if rev_res.get(srv_id) is not True:
                                 has_failures = True
-                    elif rev_failed:
+                    elif rev_aborted or rev_failed:
                         has_failures = True
                         logger.warning(
-                            "Partial failure revoking %d disabled exit UUIDs on server %s (sample=%s)",
+                            "Partial failure revoking %d disabled exit UUIDs on server %s (aborted=%s, sample=%s)",
                             len(rev_failed),
                             srv_id,
-                            next(iter(rev_failed.items())),
+                            rev_aborted,
+                            next(iter(rev_failed.items()), None),
                         )
                 except Exception as exc:
                     has_failures = True
@@ -1705,11 +1791,9 @@ class VlessSubscriptionService:
             if not has_failures and synced_count == total_eligible:
                 async with session_scope() as session:
                     server = await session.get(Server, srv_id, with_for_update=True)
-                    if server and server.xray_instance_epoch and (
-                        not node_epoch or server.xray_instance_epoch == node_epoch
-                    ):
+                    if server and node_epoch and server.xray_instance_epoch == node_epoch:
                         extra = dict(server.extra_data or {})
-                        extra["vless_synced_epoch"] = server.xray_instance_epoch
+                        extra["vless_synced_epoch"] = node_epoch
                         server.extra_data = extra
                         flag_modified(server, "extra_data")
                         await session.flush()
@@ -1749,23 +1833,33 @@ class VlessSubscriptionService:
         api_key: str,
         payload: list[dict[str, Any]],
         *,
-        chunk_size: int = 500,
-    ) -> tuple[bool, set[str], dict[str, str]]:
+        chunk_size: int = 200,
+    ) -> tuple[bool, set[str], dict[str, str], bool]:
         """Send batch_sync_clients in <= chunk_size slices to stay below node max_length."""
+        from services.xray_node_client import EPOCH_FENCING_ERROR_PREFIXES
+
         supported = True
         succeeded: set[str] = set()
         failed: dict[str, str] = {}
+        node_wide_aborted = False
         for start in range(0, len(payload), chunk_size):
             c_sup, c_ok, c_failed = await node_client.batch_sync_clients(
                 api_url, api_key, payload[start : start + chunk_size]
             )
             if not c_sup:
-                return False, set(), {}
+                if start == 0:
+                    return False, set(), {}, False
+                node_wide_aborted = True
+                break
             succeeded.update(c_ok)
             failed.update(c_failed)
-            if not c_ok and is_node_wide_batch_failure(c_failed):
+            if any(
+                str(err).startswith(EPOCH_FENCING_ERROR_PREFIXES)
+                for err in c_failed.values()
+            ) or (not c_ok and is_node_wide_batch_failure(c_failed)):
+                node_wide_aborted = True
                 break
-        return supported, succeeded, failed
+        return supported, succeeded, failed, node_wide_aborted
 
     @classmethod
     async def apply_due_standard_downgrades(
