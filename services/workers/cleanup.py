@@ -1363,7 +1363,7 @@ async def _retry_pending_webhooks(*, bot: Any = None) -> None:
                         if is_old_retry
                         else WebhookInboxStatus.RETRY.value
                     )
-                    if is_old_retry and event == "payment.succeeded":
+                    if is_old_retry and event in ("payment.succeeded", "refund.succeeded"):
                         logger.critical(
                             "[%s] WebhookInbox id=%s (event=%s) expired to DEAD after exception retry window",
                             request_id,
@@ -1373,7 +1373,8 @@ async def _retry_pending_webhooks(*, bot: Any = None) -> None:
                         dead_webhook_alerts.append(
                             f"WebhookInbox id={wh_id} (event={event}, req={request_id}) перешёл в DEAD после исключений (30 мин)."
                         )
-                    _pending_webhook_backoff_cache[wh_id] = time.monotonic()
+                    if not is_old_retry:
+                        _pending_webhook_backoff_cache[wh_id] = time.monotonic()
                     continue
 
                 if inbox_status == WebhookInboxStatus.SUCCEEDED.value:
@@ -1418,7 +1419,7 @@ async def _retry_pending_webhooks(*, bot: Any = None) -> None:
                     )
                     if is_old_retry:
                         row.status = WebhookInboxStatus.DEAD.value
-                        if event == "payment.succeeded" or order is None:
+                        if event in ("payment.succeeded", "refund.succeeded") or order is None:
                             logger.critical(
                                 "[%s] WebhookInbox id=%s (event=%s, order=%s) expired to DEAD after retry window",
                                 request_id,

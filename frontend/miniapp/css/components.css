@@ -2656,9 +2656,10 @@ button.pulse-card {
 
 .history-row-head {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     justify-content: space-between;
-    gap: 8px;
+    gap: 10px;
+    flex-wrap: nowrap;
     font-size: 13px;
 }
 
@@ -3930,14 +3931,6 @@ body.is-reordering * {
     background: var(--ny-btn-sec-hover-bg, var(--bg-hover));
     border-color: var(--border-strong);
     color: var(--text-primary);
-}
-
-.history-row-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: nowrap;
 }
 
 .history-desc {

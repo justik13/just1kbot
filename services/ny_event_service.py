@@ -1575,13 +1575,31 @@ async def maybe_send_ny_event_launch_notifications(
             except ValueError:
                 last_cursor_id = 0
             raw_retry = settings_map.get(NY_EVENT_LAUNCH_RETRY_KEY)
+            raw_retry_str = str(raw_retry) if raw_retry else ""
             if raw_retry:
                 try:
-                    parsed_retry = json.loads(str(raw_retry))
-                    if isinstance(parsed_retry, list):
-                        prev_retry_ids = {
-                            int(x) for x in parsed_retry if isinstance(x, int) and not isinstance(x, bool) and x > 0
-                        }
+                    parsed_retry = json.loads(raw_retry_str)
+                    if isinstance(parsed_retry, dict):
+                        for k, v in parsed_retry.items():
+                            if isinstance(v, bool):
+                                continue
+                            try:
+                                uid_k = int(k)
+                                att_v = int(v)
+                            except (TypeError, ValueError):
+                                continue
+                            if uid_k <= 0 or att_v < 0:
+                                continue
+                            prev_retry_ids.add(uid_k)
+                            _NY_EVENT_LAUNCH_RETRY_ATTEMPTS[uid_k] = max(
+                                _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.get(uid_k, 0),
+                                att_v,
+                            )
+                    elif isinstance(parsed_retry, list):
+                        for x in parsed_retry:
+                            if isinstance(x, int) and not isinstance(x, bool) and x > 0:
+                                prev_retry_ids.add(int(x))
+                                _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.setdefault(int(x), 0)
                 except (ValueError, TypeError):
                     prev_retry_ids = set()
             try:
@@ -1678,8 +1696,13 @@ async def maybe_send_ny_event_launch_notifications(
         completed_all = True
         processed_since_checkpoint = 0
 
+        def _serialize_retry_map(ids: set[int]) -> str:
+            return json.dumps(
+                {str(uid): int(_NY_EVENT_LAUNCH_RETRY_ATTEMPTS.get(uid, 0)) for uid in sorted(ids)}
+            )
+
         async def _persist_launch_progress(*, finalized: bool) -> None:
-            nonlocal pending_blocked_ids
+            nonlocal pending_blocked_ids, raw_retry_str
             batch_blocked = list(pending_blocked_ids)
             pending_blocked_ids = []
             total_sent = prev_sent_count + run_sent_count
@@ -1687,11 +1710,7 @@ async def maybe_send_ny_event_launch_notifications(
                 run_sent_count == 0
                 and total_blocked_count == 0
                 and transient_fail_count > 0
-                and (
-                    last_cursor_id == 0
-                    or has_new_cursor_targets
-                    or (prev_sent_count == 0 and len(targets) > 1)
-                )
+                and (last_cursor_id == 0 or has_new_cursor_targets)
             )
             if is_total_outage:
                 if finalized:
@@ -1729,12 +1748,15 @@ async def maybe_send_ny_event_launch_notifications(
                     )
                 if total_transient_only:
                     shrunk_prev_retry_ids = prev_retry_ids & remaining_retry_ids
-                    if shrunk_prev_retry_ids != prev_retry_ids:
+                    serialized_retry = (
+                        _serialize_retry_map(shrunk_prev_retry_ids) if shrunk_prev_retry_ids else ""
+                    )
+                    if shrunk_prev_retry_ids != prev_retry_ids or serialized_retry != raw_retry_str:
                         if shrunk_prev_retry_ids:
                             await set_system_setting(
                                 session,
                                 key=NY_EVENT_LAUNCH_RETRY_KEY,
-                                value=json.dumps(sorted(shrunk_prev_retry_ids)),
+                                value=serialized_retry,
                                 updated_by=0,
                             )
                         else:
@@ -1743,6 +1765,7 @@ async def maybe_send_ny_event_launch_notifications(
                                     SystemSetting.key == NY_EVENT_LAUNCH_RETRY_KEY
                                 )
                             )
+                        raw_retry_str = serialized_retry
                 else:
                     await set_system_setting(
                         session,
@@ -1771,18 +1794,21 @@ async def maybe_send_ny_event_launch_notifications(
                                 updated_by=0,
                             )
                         if remaining_retry_ids:
+                            serialized_retry = _serialize_retry_map(remaining_retry_ids)
                             await set_system_setting(
                                 session,
                                 key=NY_EVENT_LAUNCH_RETRY_KEY,
-                                value=json.dumps(sorted(remaining_retry_ids)),
+                                value=serialized_retry,
                                 updated_by=0,
                             )
+                            raw_retry_str = serialized_retry
                         elif prev_retry_ids:
                             await session.execute(
                                 delete(SystemSetting).where(
                                     SystemSetting.key == NY_EVENT_LAUNCH_RETRY_KEY
                                 )
                             )
+                            raw_retry_str = ""
 
             if total_transient_only:
                 shrunk_prev_retry_ids = prev_retry_ids & remaining_retry_ids
