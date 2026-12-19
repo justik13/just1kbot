@@ -164,14 +164,16 @@ _ALLOWED_CAPS_BY_ROLE: dict[str, set[str]] = {
 def derive_v2_capabilities(
     status_data: dict | None = None,
     health_data: dict | None = None,
+    *,
+    role: str | None = None,
 ) -> list[str]:
     """Derive canonical Server.capabilities list from v2 node /status and /health responses."""
     caps: list[str] = []
 
     status_d = status_data if isinstance(status_data, dict) else {}
     health_d = health_data if isinstance(health_data, dict) else {}
-    role = str(status_d.get("role") or health_d.get("role") or "").strip().lower()
-    allowed_for_role = _ALLOWED_CAPS_BY_ROLE.get(role)
+    resolved_role = str(role or status_d.get("role") or health_d.get("role") or "").strip().lower()
+    allowed_for_role = _ALLOWED_CAPS_BY_ROLE.get(resolved_role)
 
     def _add(cap: str) -> None:
         if not cap or cap in caps:
@@ -180,8 +182,8 @@ def derive_v2_capabilities(
             return
         caps.append(cap)
 
-    if role in V2_NODE_ROLES:
-        _add(role)
+    if resolved_role in V2_NODE_ROLES:
+        _add(resolved_role)
 
     for raw_cap in (health_d.get("capabilities") or []):
         if isinstance(raw_cap, str) and raw_cap.strip():
@@ -208,9 +210,9 @@ def derive_v2_capabilities(
         if isinstance(xhttp_mod, dict) and xhttp_mod.get("enabled") and has_cdn_mod:
             _add(WHITE_INTERNET_CAPABILITY)
 
-    if role == "eu_hub":
+    if resolved_role == "eu_hub":
         _add("bridge_hub")
-    elif role == "exit_node":
+    elif resolved_role == "exit_node":
         _add("exit_node")
 
     return caps

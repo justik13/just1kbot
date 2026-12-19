@@ -1670,6 +1670,10 @@ async def maybe_send_ny_event_launch_notifications(
         remaining_retry_ids: set[int] = {
             uid_int for uid_int, _tg, _c in targets if uid_int in prev_retry_ids
         }
+        run_attempt_snapshots: dict[int, int | None] = {}
+        has_new_cursor_targets = any(
+            uid_int > last_cursor_id for uid_int, _tg, _c in targets
+        )
         last_processed_user_id = last_cursor_id
         completed_all = True
         processed_since_checkpoint = 0
@@ -1679,12 +1683,43 @@ async def maybe_send_ny_event_launch_notifications(
             batch_blocked = list(pending_blocked_ids)
             pending_blocked_ids = []
             total_sent = prev_sent_count + run_sent_count
+            is_total_outage = (
+                run_sent_count == 0
+                and total_blocked_count == 0
+                and transient_fail_count > 0
+                and (
+                    last_cursor_id == 0
+                    or has_new_cursor_targets
+                    or (prev_sent_count == 0 and len(targets) > 1)
+                )
+            )
+            if is_total_outage:
+                if finalized:
+                    for uid_snap, prior_attempts in run_attempt_snapshots.items():
+                        if prior_attempts is None:
+                            _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.pop(uid_snap, None)
+                        else:
+                            _NY_EVENT_LAUNCH_RETRY_ATTEMPTS[uid_snap] = prior_attempts
+                    run_attempt_snapshots.clear()
+                    logger.warning(
+                        "NY2026 launch push had 0 delivered and %s transient failures; preserving cursor %s for retry",
+                        transient_fail_count,
+                        last_cursor_id,
+                    )
+                return
+
             total_transient_only = (
                 run_sent_count == 0
+                and total_blocked_count == 0
                 and transient_fail_count > 0
                 and (not completed_all or bool(remaining_retry_ids))
             )
-            all_done = finalized and completed_all and not remaining_retry_ids
+            all_done = (
+                finalized
+                and completed_all
+                and not remaining_retry_ids
+                and not total_transient_only
+            )
             async with session_scope() as session:
                 if batch_blocked:
                     await session.execute(
@@ -1779,6 +1814,8 @@ async def maybe_send_ny_event_launch_notifications(
         ) -> None:
             nonlocal transient_fail_count, completed_all
             transient_fail_count += 1
+            if uid_val not in run_attempt_snapshots:
+                run_attempt_snapshots[uid_val] = _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.get(uid_val)
             attempts = _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.get(uid_val, 0) + 1
             if attempts >= _NY_EVENT_LAUNCH_MAX_RETRY_ATTEMPTS:
                 _NY_EVENT_LAUNCH_RETRY_ATTEMPTS[uid_val] = attempts

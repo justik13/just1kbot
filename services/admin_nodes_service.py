@@ -481,21 +481,44 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                             current_role or "none",
                             reported_role,
                         )
-                    derived_caps = derive_v2_capabilities(None, payload)
+                    can_update_caps = not has_assigned_role or reported_role == current_role
+                    effective_role_for_caps = (
+                        update_kwargs.get("role")
+                        or (current_role if has_assigned_role else None)
+                        or get_server_role(srv)
+                    )
+                    has_caps_telemetry = any(
+                        k in payload for k in ("capabilities", "services", "modules")
+                    )
+                    derived_caps = derive_v2_capabilities(
+                        None, payload, role=effective_role_for_caps
+                    )
                     norm_derived_caps = sorted(
                         {str(c).strip().lower() for c in derived_caps if isinstance(c, str) and c.strip()}
                     )
                     if norm_derived_caps and norm_derived_caps != norm_existing_caps:
-                        if has_assigned_role and norm_existing_caps:
+                        if not can_update_caps:
                             logger.warning(
-                                "Live refresh blocked capabilities overwrite for server %d (%s): reported %s vs assigned %s",
+                                "Live refresh blocked capabilities overwrite for server %d (%s): reported role missing/unknown for assigned role %s (reported caps %s vs assigned %s)",
                                 server_id,
                                 srv.name,
+                                current_role,
                                 norm_derived_caps,
                                 norm_existing_caps,
                             )
-                        elif not has_assigned_role or reported_role == current_role:
+                        elif (
+                            has_caps_telemetry
+                            or not norm_existing_caps
+                            or effective_role_for_caps != "ru_hub"
+                        ):
                             update_kwargs["capabilities"] = derived_caps
+                            logger.info(
+                                "Live refresh updated DB capabilities for server %d (%s): %s -> %s",
+                                server_id,
+                                srv.name,
+                                norm_existing_caps,
+                                norm_derived_caps,
+                            )
             prev_extra = srv.extra_data
             extra_patch = _build_v2_extra_patch(prev_extra, status_data, health_data)
             if not probe_ok or role_mismatch_blocked:
