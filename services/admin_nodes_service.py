@@ -1242,7 +1242,7 @@ async def update_node_settings(
                 if used_bytes == 0 or not same_cycle:
                     extra["host_monthly_tx_bytes"] = 0
                     extra["host_monthly_rx_bytes"] = 0
-                    extra["host_traffic_offset_bytes"] = 0
+                    extra["host_traffic_offset_bytes"] = used_bytes
                     extra.pop("host_last_tx_bytes", None)
                     extra.pop("host_last_rx_bytes", None)
                     extra.pop("host_last_raw_bytes", None)
