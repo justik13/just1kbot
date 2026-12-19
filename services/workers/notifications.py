@@ -361,13 +361,17 @@ async def _build_pre_expiry_autorenew_addon(
             return NOTIFY_AUTORENEW_STATUS_ON_GENERIC, get_pre_expiry_keyboard()
 
         effective_required_rub = due_rub
+        now_dt = now_utc()
         if service == "standard":
-            now_dt = now_utc()
             competing_wi = await session.scalar(
                 select(WhiteInternetSubscription)
                 .where(
                     WhiteInternetSubscription.user_id == user.id,
-                    WhiteInternetSubscription.status == WhiteInternetStatus.ACTIVE,
+                    WhiteInternetSubscription.status.in_((
+                        WhiteInternetStatus.ACTIVE,
+                        WhiteInternetStatus.EXHAUSTED,
+                        WhiteInternetStatus.EXPIRED,
+                    )),
                     WhiteInternetSubscription.auto_renew_enabled.is_(True),
                     WhiteInternetSubscription.expires_at.is_not(None),
                     WhiteInternetSubscription.expires_at > now_dt - timedelta(hours=24),
@@ -378,7 +382,38 @@ async def _build_pre_expiry_autorenew_addon(
             if competing_wi is not None:
                 wi_lim = int(competing_wi.pending_device_limit or competing_wi.device_limit or 1)
                 effective_required_rub += int(calculate_wi_tier_price(wi_lim))
+        elif service == "white_internet":
+            competing_std = await session.scalar(
+                select(VlessSubscription)
+                .where(
+                    VlessSubscription.user_id == user.id,
+                    VlessSubscription.is_active.is_(True),
+                    VlessSubscription.auto_renew_enabled.is_(True),
+                    VlessSubscription.expires_at.is_not(None),
+                    VlessSubscription.expires_at > now_dt - timedelta(hours=24),
+                    VlessSubscription.expires_at <= now_dt + timedelta(days=4),
+                )
+                .limit(1)
+            )
+            if competing_std is not None and not is_permanent_subscription(competing_std.expires_at):
+                std_pending = competing_std.pending_device_limit is not None
+                std_lim = (
+                    max(2, int(competing_std.pending_device_limit))
+                    if std_pending
+                    else max(2, await SubscriptionService.get_effective_device_limit(session, user))
+                )
+                std_quote = await OrderService.quote_standard_change(
+                    session,
+                    user.id,
+                    std_lim,
+                    30,
+                    operation="renew",
+                    allow_early_downgrade=std_pending,
+                )
+                if not std_quote.get("blocked_reason") and std_quote.get("due_rub") is not None:
+                    effective_required_rub += int(std_quote["due_rub"])
 
+        combined_note = " с учётом второй подписки" if effective_required_rub > due_rub else ""
         bal = await get_account_balance(session, user_id=user.id)
         avail_rub = max(0, int(bal.available))
         if bal.debt > 0 or bal.available < effective_required_rub:
@@ -392,6 +427,7 @@ async def _build_pre_expiry_autorenew_addon(
                 NOTIFY_AUTORENEW_STATUS_ON_SHORTFALL.format(
                     shortfall_rub=shortfall_rub,
                     due_rub=effective_required_rub,
+                    combined_note=combined_note,
                     available_rub=avail_rub,
                     debt_part=debt_part,
                 ),
@@ -400,7 +436,8 @@ async def _build_pre_expiry_autorenew_addon(
 
         return (
             NOTIFY_AUTORENEW_STATUS_ON_OK.format(
-                due_rub=due_rub,
+                due_rub=effective_required_rub,
+                combined_note=combined_note,
                 available_rub=avail_rub,
             ),
             get_pre_expiry_autorenew_ok_keyboard(),

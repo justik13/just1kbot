@@ -336,7 +336,11 @@ async def test_cleanup_sweep_wi_pending_revocations_and_convergence():
 
     node_client = MagicMock()
     node_client.sync_client = AsyncMock(
-        return_value=SyncResponse(result=SyncResult.APPLIED, verified_epoch="ep-1")
+        return_value=SyncResponse(
+            result=SyncResult.APPLIED,
+            verified_epoch="ep-1",
+            all_inbounds_verified=True,
+        )
     )
     client_ctx = MagicMock()
     client_ctx.__aenter__ = AsyncMock(return_value=node_client)

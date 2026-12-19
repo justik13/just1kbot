@@ -70,7 +70,10 @@ logger = logging.getLogger(__name__)
 
 _NY_EVENT_LAUNCH_LOCK_KEY = 20261209
 NY_EVENT_LAUNCH_CURSOR_KEY = "ny2026_launch_last_user_id"
+NY_EVENT_LAUNCH_RETRY_KEY = "ny2026_launch_retry_user_ids"
 _NY_EVENT_LAUNCH_IN_PROCESS_LOCK = asyncio.Lock()
+_NY_EVENT_LAUNCH_MAX_RETRY_ATTEMPTS = 5
+_NY_EVENT_LAUNCH_RETRY_ATTEMPTS: dict[int, int] = {}
 
 _GIFT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,24}$")
 _CLUB_STATS_CACHE: TTLCache[str, tuple[float, float, float, int]] = TTLCache(
@@ -680,6 +683,7 @@ async def _log_ny_gift_click(
             AuditLog.action == AdminAuditAction.NY_GIFT_CLICK,
             AuditLog.target_type == "ny_event_gift",
             AuditLog.target_id == recipient_user_id,
+            AuditLog.details["event_key"].astext == NY_EVENT_KEY,
             AuditLog.details["token_prefix"].astext == token_prefix,
             AuditLog.details["status"].astext == status,
         )
@@ -1531,6 +1535,7 @@ async def maybe_send_ny_event_launch_notifications(
     async with _NY_EVENT_LAUNCH_IN_PROCESS_LOCK:
         targets: list[tuple[int, int, str]] = []
         last_cursor_id = 0
+        prev_retry_ids: set[int] = set()
         prev_sent_count = 0
         async with session_scope() as session:
             raw_allowed = await session.scalar(
@@ -1554,6 +1559,7 @@ async def maybe_send_ny_event_launch_notifications(
                             [
                                 NY_EVENT_LAUNCH_NOTIFIED_KEY,
                                 NY_EVENT_LAUNCH_CURSOR_KEY,
+                                NY_EVENT_LAUNCH_RETRY_KEY,
                                 NY_EVENT_LAUNCH_COUNT_KEY,
                             ]
                         )
@@ -1568,11 +1574,26 @@ async def maybe_send_ny_event_launch_notifications(
                 last_cursor_id = max(0, int(str(settings_map.get(NY_EVENT_LAUNCH_CURSOR_KEY) or "0").strip()))
             except ValueError:
                 last_cursor_id = 0
+            raw_retry = settings_map.get(NY_EVENT_LAUNCH_RETRY_KEY)
+            if raw_retry:
+                try:
+                    parsed_retry = json.loads(str(raw_retry))
+                    if isinstance(parsed_retry, list):
+                        prev_retry_ids = {
+                            int(x) for x in parsed_retry if isinstance(x, int) and not isinstance(x, bool) and x > 0
+                        }
+                except (ValueError, TypeError):
+                    prev_retry_ids = set()
             try:
                 prev_sent_count = max(0, int(str(settings_map.get(NY_EVENT_LAUNCH_COUNT_KEY) or "0").strip()))
             except ValueError:
                 prev_sent_count = 0
 
+            where_cursor = (
+                or_(User.id > last_cursor_id, User.id.in_(sorted(prev_retry_ids)))
+                if prev_retry_ids
+                else (User.id > last_cursor_id)
+            )
             user_rows = (
                 await session.execute(
                     select(User.id, User.telegram_id, User.created_at)
@@ -1581,13 +1602,13 @@ async def maybe_send_ny_event_launch_notifications(
                         User.is_bot_blocked.is_(False),
                         User.financial_hold.is_(False),
                         User.topup_blocked.is_(False),
-                        User.id > last_cursor_id,
+                        where_cursor,
                     )
                     .order_by(User.id.asc())
                 )
             ).all()
             if not user_rows:
-                if last_cursor_id > 0:
+                if last_cursor_id > 0 or prev_retry_ids:
                     await set_system_setting(
                         session,
                         key=NY_EVENT_LAUNCH_NOTIFIED_KEY,
@@ -1596,7 +1617,7 @@ async def maybe_send_ny_event_launch_notifications(
                     )
                     await session.execute(
                         delete(SystemSetting).where(
-                            SystemSetting.key == NY_EVENT_LAUNCH_CURSOR_KEY
+                            SystemSetting.key.in_([NY_EVENT_LAUNCH_CURSOR_KEY, NY_EVENT_LAUNCH_RETRY_KEY])
                         )
                     )
                 return 0
@@ -1637,7 +1658,7 @@ async def maybe_send_ny_event_launch_notifications(
                 )
                 await session.execute(
                     delete(SystemSetting).where(
-                        SystemSetting.key == NY_EVENT_LAUNCH_CURSOR_KEY
+                        SystemSetting.key.in_([NY_EVENT_LAUNCH_CURSOR_KEY, NY_EVENT_LAUNCH_RETRY_KEY])
                     )
                 )
                 return 0
@@ -1646,6 +1667,13 @@ async def maybe_send_ny_event_launch_notifications(
         transient_fail_count = 0
         total_blocked_count = 0
         pending_blocked_ids: list[int] = []
+        remaining_retry_ids: set[int] = {
+            uid_int for uid_int, _tg, _c in targets if uid_int in prev_retry_ids
+        }
+        run_attempt_snapshots: dict[int, int | None] = {}
+        has_new_cursor_targets = any(
+            uid_int > last_cursor_id for uid_int, _tg, _c in targets
+        )
         last_processed_user_id = last_cursor_id
         completed_all = True
         processed_since_checkpoint = 0
@@ -1655,7 +1683,43 @@ async def maybe_send_ny_event_launch_notifications(
             batch_blocked = list(pending_blocked_ids)
             pending_blocked_ids = []
             total_sent = prev_sent_count + run_sent_count
-            total_transient_only = run_sent_count == 0 and transient_fail_count > 0
+            is_total_outage = (
+                run_sent_count == 0
+                and total_blocked_count == 0
+                and transient_fail_count > 0
+                and (
+                    last_cursor_id == 0
+                    or has_new_cursor_targets
+                    or (prev_sent_count == 0 and len(targets) > 1)
+                )
+            )
+            if is_total_outage:
+                if finalized:
+                    for uid_snap, prior_attempts in run_attempt_snapshots.items():
+                        if prior_attempts is None:
+                            _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.pop(uid_snap, None)
+                        else:
+                            _NY_EVENT_LAUNCH_RETRY_ATTEMPTS[uid_snap] = prior_attempts
+                    run_attempt_snapshots.clear()
+                    logger.warning(
+                        "NY2026 launch push had 0 delivered and %s transient failures; preserving cursor %s for retry",
+                        transient_fail_count,
+                        last_cursor_id,
+                    )
+                return
+
+            total_transient_only = (
+                run_sent_count == 0
+                and total_blocked_count == 0
+                and transient_fail_count > 0
+                and (not completed_all or bool(remaining_retry_ids))
+            )
+            all_done = (
+                finalized
+                and completed_all
+                and not remaining_retry_ids
+                and not total_transient_only
+            )
             async with session_scope() as session:
                 if batch_blocked:
                     await session.execute(
@@ -1664,37 +1728,115 @@ async def maybe_send_ny_event_launch_notifications(
                         .values(is_bot_blocked=True)
                     )
                 if total_transient_only:
-                    if finalized:
-                        logger.warning(
-                            "NY2026 launch push had 0 delivered and %s transient failures; preserving cursor %s for retry",
-                            transient_fail_count,
-                            last_cursor_id,
+                    shrunk_prev_retry_ids = prev_retry_ids & remaining_retry_ids
+                    if shrunk_prev_retry_ids != prev_retry_ids:
+                        if shrunk_prev_retry_ids:
+                            await set_system_setting(
+                                session,
+                                key=NY_EVENT_LAUNCH_RETRY_KEY,
+                                value=json.dumps(sorted(shrunk_prev_retry_ids)),
+                                updated_by=0,
+                            )
+                        else:
+                            await session.execute(
+                                delete(SystemSetting).where(
+                                    SystemSetting.key == NY_EVENT_LAUNCH_RETRY_KEY
+                                )
+                            )
+                else:
+                    await set_system_setting(
+                        session,
+                        key=NY_EVENT_LAUNCH_COUNT_KEY,
+                        value=str(total_sent),
+                        updated_by=0,
+                    )
+                    if all_done:
+                        await set_system_setting(
+                            session,
+                            key=NY_EVENT_LAUNCH_NOTIFIED_KEY,
+                            value=current_time.isoformat(),
+                            updated_by=0,
                         )
-                    return
-                await set_system_setting(
-                    session,
-                    key=NY_EVENT_LAUNCH_COUNT_KEY,
-                    value=str(total_sent),
-                    updated_by=0,
+                        await session.execute(
+                            delete(SystemSetting).where(
+                                SystemSetting.key.in_([NY_EVENT_LAUNCH_CURSOR_KEY, NY_EVENT_LAUNCH_RETRY_KEY])
+                            )
+                        )
+                    else:
+                        if last_processed_user_id > last_cursor_id:
+                            await set_system_setting(
+                                session,
+                                key=NY_EVENT_LAUNCH_CURSOR_KEY,
+                                value=str(last_processed_user_id),
+                                updated_by=0,
+                            )
+                        if remaining_retry_ids:
+                            await set_system_setting(
+                                session,
+                                key=NY_EVENT_LAUNCH_RETRY_KEY,
+                                value=json.dumps(sorted(remaining_retry_ids)),
+                                updated_by=0,
+                            )
+                        elif prev_retry_ids:
+                            await session.execute(
+                                delete(SystemSetting).where(
+                                    SystemSetting.key == NY_EVENT_LAUNCH_RETRY_KEY
+                                )
+                            )
+
+            if total_transient_only:
+                shrunk_prev_retry_ids = prev_retry_ids & remaining_retry_ids
+                if shrunk_prev_retry_ids != prev_retry_ids:
+                    dropped_persisted = prev_retry_ids - shrunk_prev_retry_ids
+                    prev_retry_ids.intersection_update(shrunk_prev_retry_ids)
+                    for dropped_id in dropped_persisted:
+                        _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.pop(dropped_id, None)
+                if finalized:
+                    logger.warning(
+                        "NY2026 launch push had 0 delivered and %s transient failures; preserving cursor %s for retry",
+                        transient_fail_count,
+                        last_cursor_id,
+                    )
+                return
+
+            if all_done:
+                prev_retry_ids.clear()
+                _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.clear()
+            else:
+                prev_retry_ids.clear()
+                prev_retry_ids.update(remaining_retry_ids)
+                for tracked_id in list(_NY_EVENT_LAUNCH_RETRY_ATTEMPTS):
+                    if tracked_id <= last_processed_user_id and tracked_id not in remaining_retry_ids:
+                        _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.pop(tracked_id, None)
+
+        def _record_transient_failure(
+            uid_val: int, tg_val: int, err: Exception | None = None
+        ) -> None:
+            nonlocal transient_fail_count, completed_all
+            transient_fail_count += 1
+            if uid_val not in run_attempt_snapshots:
+                run_attempt_snapshots[uid_val] = _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.get(uid_val)
+            attempts = _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.get(uid_val, 0) + 1
+            if attempts >= _NY_EVENT_LAUNCH_MAX_RETRY_ATTEMPTS:
+                _NY_EVENT_LAUNCH_RETRY_ATTEMPTS[uid_val] = attempts
+                remaining_retry_ids.discard(uid_val)
+                logger.warning(
+                    "NY2026 launch push dropped user_id=%s after %s transient failures%s",
+                    uid_val,
+                    attempts,
+                    f": {err}" if err is not None else "",
                 )
-                if finalized and completed_all:
-                    await set_system_setting(
-                        session,
-                        key=NY_EVENT_LAUNCH_NOTIFIED_KEY,
-                        value=current_time.isoformat(),
-                        updated_by=0,
-                    )
-                    await session.execute(
-                        delete(SystemSetting).where(
-                            SystemSetting.key == NY_EVENT_LAUNCH_CURSOR_KEY
-                        )
-                    )
-                elif last_processed_user_id > last_cursor_id:
-                    await set_system_setting(
-                        session,
-                        key=NY_EVENT_LAUNCH_CURSOR_KEY,
-                        value=str(last_processed_user_id),
-                        updated_by=0,
+            else:
+                _NY_EVENT_LAUNCH_RETRY_ATTEMPTS[uid_val] = attempts
+                completed_all = False
+                remaining_retry_ids.add(uid_val)
+                if err is not None:
+                    logger.warning(
+                        "Failed to send NY2026 launch push to %s (attempt %s/%s): %s",
+                        tg_val,
+                        attempts,
+                        _NY_EVENT_LAUNCH_MAX_RETRY_ATTEMPTS,
+                        err,
                     )
 
         try:
@@ -1708,6 +1850,11 @@ async def maybe_send_ny_event_launch_notifications(
                         last_processed_user_id,
                     )
                     break
+                if _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.get(uid_int, 0) >= _NY_EVENT_LAUNCH_MAX_RETRY_ATTEMPTS:
+                    remaining_retry_ids.discard(uid_int)
+                    if uid_int > last_processed_user_id:
+                        last_processed_user_id = uid_int
+                    continue
                 msg_text, btn_text, tab_name = _build_launch_push_payload(cohort)
                 try:
                     await broadcast_send_limiter.acquire()
@@ -1721,18 +1868,20 @@ async def maybe_send_ny_event_launch_notifications(
                     )
                     if sent_id is not None:
                         run_sent_count += 1
+                        remaining_retry_ids.discard(uid_int)
+                        _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.pop(uid_int, None)
                     else:
-                        transient_fail_count += 1
+                        _record_transient_failure(uid_int, tg_id)
                 except Exception as exc:
                     if is_terminal_telegram_error(exc):
                         pending_blocked_ids.append(uid_int)
                         total_blocked_count += 1
+                        remaining_retry_ids.discard(uid_int)
+                        _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.pop(uid_int, None)
                     else:
-                        transient_fail_count += 1
-                        logger.warning(
-                            "Failed to send NY2026 launch push to %s: %s", tg_id, exc
-                        )
-                last_processed_user_id = uid_int
+                        _record_transient_failure(uid_int, tg_id, exc)
+                if uid_int > last_processed_user_id:
+                    last_processed_user_id = uid_int
                 processed_since_checkpoint += 1
                 if processed_since_checkpoint >= 25:
                     processed_since_checkpoint = 0
@@ -1742,7 +1891,7 @@ async def maybe_send_ny_event_launch_notifications(
                         logger.warning(
                             "Failed to checkpoint NY2026 launch progress: %s", ckpt_exc
                         )
-        except Exception:
+        except BaseException:
             completed_all = False
             raise
         finally:

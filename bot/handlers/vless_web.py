@@ -1023,8 +1023,11 @@ async def serve_unified_subscription_feed(
                 route_entries.extend(std_entries)
 
                 if is_new_device:
-                    vless_sub.version = (vless_sub.version or 1) + 1
-                    await session.flush()
+                    locked_vless = await vless_subscription_repo.bump_subscription_version(
+                        session, vless_sub.id
+                    )
+                    if locked_vless is not None:
+                        vless_sub.version = locked_vless.version
 
                 last_synced_version = getattr(vless_sub, "last_synced_version", None)
                 current_version = getattr(vless_sub, "version", 1) or 1
@@ -1032,7 +1035,6 @@ async def serve_unified_subscription_feed(
                     is_new_device
                     or vless_sub.last_synced_at is None
                     or (now - vless_sub.last_synced_at).total_seconds() > 1800
-                    or bool(getattr(vless_sub, "pending_revoked_uuids", None))
                     or (last_synced_version is not None and last_synced_version < current_version)
                 )
                 if needs_sync:
@@ -1069,10 +1071,15 @@ async def serve_unified_subscription_feed(
 
                 last_wi_synced_ver = getattr(wi_sub, "last_synced_version", None)
                 cur_wi_ver = getattr(wi_sub, "desired_version", 1) or 1
-                if is_new_device:
-                    wi_sub.desired_version = cur_wi_ver + 1
-                    cur_wi_ver = wi_sub.desired_version
-                    await session.flush()
+                if is_new_device and device_client_uuid:
+                    locked_wi = await white_internet_repo.get_subscription_with_lock(
+                        session, wi_sub.id
+                    )
+                    if locked_wi is not None:
+                        locked_wi.desired_version = (locked_wi.desired_version or 1) + 1
+                        cur_wi_ver = locked_wi.desired_version
+                        wi_sub.desired_version = cur_wi_ver
+                        await session.flush()
                 wi_needs_sync = (
                     is_new_device
                     or wi_sub.last_synced_at is None

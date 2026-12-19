@@ -6,7 +6,7 @@ from datetime import timedelta
 from typing import Any
 
 from cachetools import TTLCache
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from config.constants import (
     VPN_ACCESS_GRACE_HOURS,
@@ -584,7 +584,7 @@ async def _reconcile_vless_inventory_drift() -> int:
         logger.warning("Standard inventory drift check aborted (failed to load servers): %s", exc)
         return 0
 
-    targets = [(sid, api_url, api_key, []) for sid, api_url, api_key in raw_targets]
+    targets = [(t[0], t[1], t[2], []) for t in raw_targets]
 
     def _std_managed_ok(managed_inbounds: list) -> bool:
         return (
@@ -686,7 +686,7 @@ async def _cleanup_expired_and_held_wi_subscriptions() -> None:
 async def _sweep_wi_pending_revocations_and_convergence() -> None:
     """Retry pending WI UUID revocations, converge out-of-sync subs, and resync WI servers after epoch drift."""
     from config.enums import WhiteInternetStatus
-    from database.models import Server, WhiteInternetSubscription
+    from database.models import WhiteInternetSubscription
     from database.repositories import servers_repo, user_devices_repo, white_internet_repo
     from services.white_internet_service import (
         WhiteInternetService,
@@ -751,9 +751,23 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
             ]
 
         if targets and len(targets) == len(rev_hubs) and sub_items:
+            from services.white_internet_service import (
+                is_wi_subscription_effectively_active,
+                refresh_hub_epoch_if_fenced,
+            )
+
+            def _is_revoke_applied_ok(resp_obj: Any, expected_ep: str | None) -> bool:
+                v_ep = getattr(resp_obj, "verified_epoch", None)
+                if expected_ep and v_ep and v_ep != expected_ep:
+                    return False
+                if hasattr(resp_obj, "all_inbounds_verified") and not bool(resp_obj.all_inbounds_verified):
+                    return False
+                return True
+
             async with XrayNodeClient(timeout=10.0, max_retries=1) as client:
                 for sub_id, eff_active, active_sub_uuid, active_dev_uuids, sub_ver, uuids in sub_items:
                     all_cleared = True
+                    effective_ver = sub_ver
                     for rev_uuid in uuids:
                         clean_u = rev_uuid.strip().lower()
                         is_live_uuid = eff_active and (
@@ -764,6 +778,8 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
                                 await white_internet_repo.pop_pending_revoked_uuid(pop_sess, sub_id, rev_uuid)
                             continue
                         hub_ok_all = True
+                        revived_live = False
+                        sub_deleted = False
                         for sid, api_url, api_key, target_epoch in targets:
                             try:
                                 resp = await client.sync_client(
@@ -771,7 +787,7 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
                                     api_key,
                                     client_uuid=rev_uuid,
                                     is_active=False,
-                                    version=sub_ver,
+                                    version=effective_ver,
                                     expected_node_epoch=target_epoch,
                                     service="white_internet",
                                 )
@@ -795,13 +811,50 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
                                             (entry.get("version") if isinstance(entry, dict) else None)
                                             or (getattr(resp, "raw_data", None) or {}).get("version")
                                         )
-                                        retry_ver = (
-                                            max(
-                                                sub_ver,
-                                                int(raw_v) if isinstance(raw_v, int) and not isinstance(raw_v, bool) else 0,
-                                            )
-                                            + 1
+                                        raw_v_int = (
+                                            int(raw_v)
+                                            if isinstance(raw_v, int) and not isinstance(raw_v, bool)
+                                            else 0
                                         )
+                                        retry_ver: int | None = None
+                                        async with session_scope() as chk_sess:
+                                            locked_sub = await white_internet_repo.get_subscription_with_lock(
+                                                chk_sess, sub_id
+                                            )
+                                            if locked_sub is None:
+                                                sub_deleted = True
+                                                break
+                                            user_obj = (
+                                                await chk_sess.get(User, locked_sub.user_id)
+                                                if getattr(locked_sub, "user_id", None)
+                                                else None
+                                            )
+                                            live_now = is_wi_subscription_effectively_active(
+                                                locked_sub, user_obj, now=now_utc()
+                                            )
+                                            live_sub_u = str(getattr(locked_sub, "uuid", "") or "").strip().lower()
+                                            live_dev_uuids: set[str] = set()
+                                            if live_now and getattr(locked_sub, "user_id", None):
+                                                lim_now = _effective_device_limit(locked_sub)
+                                                assigned_now, _ = (
+                                                    await user_devices_repo.partition_bi_device_uuids_by_users(
+                                                        chk_sess, {int(locked_sub.user_id): lim_now}
+                                                    )
+                                                )
+                                                live_dev_uuids = set(
+                                                    assigned_now.get(int(locked_sub.user_id), [])
+                                                )
+                                            if live_now and (
+                                                clean_u == live_sub_u or clean_u in live_dev_uuids
+                                            ):
+                                                revived_live = True
+                                                break
+                                            cur_desired = int(locked_sub.desired_version or 1)
+                                            retry_ver = max(cur_desired, effective_ver, raw_v_int) + 1
+                                            locked_sub.desired_version = retry_ver
+                                            await chk_sess.flush()
+
+                                        effective_ver = max(effective_ver, retry_ver)
                                         retry_resp = await client.sync_client(
                                             api_url,
                                             api_key,
@@ -816,37 +869,34 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
                                             if hasattr(retry_resp, "result")
                                             else retry_resp[0]
                                         )
-                                        if retry_res != SyncResult.APPLIED:
+                                        if retry_res == SyncResult.FENCED:
+                                            hub_ok_all = False
+                                            await refresh_hub_epoch_if_fenced(
+                                                client, sid, api_url, api_key, target_epoch
+                                            )
+                                        elif retry_res != SyncResult.APPLIED or not _is_revoke_applied_ok(
+                                            retry_resp, target_epoch
+                                        ):
                                             hub_ok_all = False
                                 elif sync_res == SyncResult.FENCED:
                                     hub_ok_all = False
-                                    try:
-                                        is_h, fresh_ep, h_data = await client.check_health(api_url, api_key)
-                                        if is_h and fresh_ep and fresh_ep != target_epoch:
-                                            async with session_scope() as ep_sess:
-                                                srv_obj = await ep_sess.get(Server, sid, with_for_update=True)
-                                                if srv_obj is not None:
-                                                    srv_obj.xray_instance_epoch = fresh_ep
-                                                    if h_data:
-                                                        srv_obj.xray_instance_boot_id = h_data.get("boot_id")
-                                                        srv_obj.xray_instance_starttime = h_data.get("starttime")
-                                                    await ep_sess.flush()
-                                    except Exception as ep_exc:
-                                        logger.debug(
-                                            "WI pending revocation epoch refresh failed for hub %s: %s",
-                                            sid,
-                                            ep_exc,
-                                        )
-                                elif sync_res != SyncResult.APPLIED:
+                                    await refresh_hub_epoch_if_fenced(
+                                        client, sid, api_url, api_key, target_epoch
+                                    )
+                                elif sync_res != SyncResult.APPLIED or not _is_revoke_applied_ok(
+                                    resp, target_epoch
+                                ):
                                     hub_ok_all = False
                             except Exception:
                                 hub_ok_all = False
-                        if hub_ok_all:
+                        if sub_deleted:
+                            break
+                        if revived_live or hub_ok_all:
                             async with session_scope() as pop_sess:
                                 await white_internet_repo.pop_pending_revoked_uuid(pop_sess, sub_id, rev_uuid)
                         else:
                             all_cleared = False
-                    if not all_cleared:
+                    if not all_cleared and not sub_deleted:
                         async with session_scope() as touch_sess:
                             locked = await white_internet_repo.get_subscription_with_lock(touch_sess, sub_id)
                             if locked:
@@ -1174,6 +1224,7 @@ async def _retry_pending_webhooks(*, bot: Any = None) -> None:
         return
 
     notify_contexts: list[dict[str, Any]] = []
+    dead_webhook_alerts: list[str] = []
     for wh_id in candidate_ids:
         try:
             # Read payload without holding a DB lock during YooKassa verification HTTP call
@@ -1290,6 +1341,16 @@ async def _retry_pending_webhooks(*, bot: Any = None) -> None:
                         if is_old_retry
                         else WebhookInboxStatus.RETRY.value
                     )
+                    if is_old_retry and event == "payment.succeeded":
+                        logger.critical(
+                            "[%s] WebhookInbox id=%s (event=%s) expired to DEAD after exception retry window",
+                            request_id,
+                            wh_id,
+                            event,
+                        )
+                        dead_webhook_alerts.append(
+                            f"WebhookInbox id={wh_id} (event={event}, req={request_id}) перешёл в DEAD после исключений (30 мин)."
+                        )
                     _pending_webhook_backoff_cache[wh_id] = time.monotonic()
                     continue
 
@@ -1335,6 +1396,17 @@ async def _retry_pending_webhooks(*, bot: Any = None) -> None:
                     )
                     if is_old_retry:
                         row.status = WebhookInboxStatus.DEAD.value
+                        if event == "payment.succeeded" or order is None:
+                            logger.critical(
+                                "[%s] WebhookInbox id=%s (event=%s, order=%s) expired to DEAD after retry window",
+                                request_id,
+                                wh_id,
+                                event,
+                                getattr(order, "id", None),
+                            )
+                            dead_webhook_alerts.append(
+                                f"WebhookInbox id={wh_id} (event={event}, order={getattr(order, 'id', None)}, req={request_id}) перешёл в DEAD после окна повторов (30 мин)."
+                            )
                     else:
                         row.status = WebhookInboxStatus.RETRY.value
                         _pending_webhook_backoff_cache[wh_id] = time.monotonic()
@@ -1342,17 +1414,35 @@ async def _retry_pending_webhooks(*, bot: Any = None) -> None:
             logger.warning("Failed to auto-retry WebhookInbox id=%s: %s", wh_id, row_exc)
             _pending_webhook_backoff_cache[wh_id] = time.monotonic()
 
-    if notify_contexts:
-        if bot is not None:
+    if notify_contexts or dead_webhook_alerts:
+        async def _dispatch_all(target_bot: Any) -> None:
             for ctx in notify_contexts:
                 try:
-                    await dispatch_yookassa_notifications(bot, **ctx)
+                    await dispatch_yookassa_notifications(target_bot, **ctx)
                 except Exception as notify_exc:
                     logger.warning(
                         "Post-retry webhook notification failed (%s): %s",
                         ctx.get("request_id"),
                         notify_exc,
                     )
+            if dead_webhook_alerts:
+                from utils.telegram import safe, safe_send_message
+
+                admin_ids = getattr(get_settings(), "ADMIN_IDS", None) or []
+                for alert_line in dead_webhook_alerts:
+                    msg = f"⚠️ <b>Критично: webhook ушёл в DEAD</b>\n<code>{safe(alert_line)}</code>"
+                    for aid in admin_ids:
+                        try:
+                            await safe_send_message(target_bot, aid, msg, parse_mode="HTML")
+                        except Exception as alert_exc:
+                            logger.warning(
+                                "Failed to send dead-webhook alert to admin %s: %s",
+                                aid,
+                                alert_exc,
+                            )
+
+        if bot is not None:
+            await _dispatch_all(bot)
         else:
             settings = get_settings()
             bot_token = getattr(settings, "BOT_TOKEN", None)
@@ -1360,15 +1450,7 @@ async def _retry_pending_webhooks(*, bot: Any = None) -> None:
                 from aiogram import Bot
 
                 async with Bot(token=bot_token) as fallback_bot:
-                    for ctx in notify_contexts:
-                        try:
-                            await dispatch_yookassa_notifications(fallback_bot, **ctx)
-                        except Exception as notify_exc:
-                            logger.warning(
-                                "Post-retry webhook notification failed (%s): %s",
-                                ctx.get("request_id"),
-                                notify_exc,
-                            )
+                    await _dispatch_all(fallback_bot)
 
 
 async def _send_reconciliation_admin_alert(
@@ -1495,13 +1577,15 @@ async def _reconcile_stale_pending_orders(*, bot: Any = None) -> None:
         cached_ids = list(_pending_order_backoff_cache.keys())
         async with session_scope() as session:
             stmt = (
-                select(Order.id, Order.user_id, Order.external_id, Order.payment_method, Order.metadata_)
+                select(Order.id, Order.user_id, Order.external_id, Order.payment_method)
                 .where(
                     Order.status == "pending",
                     Order.external_id.is_not(None),
                     Order.external_id != "",
                     Order.created_at >= window_start,
                     Order.created_at <= stale_threshold,
+                    func.coalesce(Order.metadata_["underpaid"].astext, "") != "true",
+                    func.coalesce(Order.metadata_["requires_manual_review"].astext, "") != "true",
                 )
             )
             if cached_ids:
@@ -1512,10 +1596,6 @@ async def _reconcile_stale_pending_orders(*, bot: Any = None) -> None:
                 (row[0], row[1], row[2], row[3])
                 for row in res.all()
                 if row[0] not in _pending_order_backoff_cache
-                and not (
-                    isinstance(row[4], dict)
-                    and (row[4].get("underpaid") or row[4].get("requires_manual_review"))
-                )
             ]
     except Exception as exc:
         logger.error("Failed to query stale pending order candidates: %s", exc)
@@ -1623,7 +1703,7 @@ async def _reconcile_stale_pending_orders(*, bot: Any = None) -> None:
         ambiguous_threshold = now - timedelta(minutes=30)
         async with session_scope() as session:
             expired_stmt = (
-                select(Order.id, Order.user_id, Order.external_id, Order.payment_method, Order.metadata_)
+                select(Order.id, Order.user_id, Order.external_id, Order.payment_method)
                 .where(
                     Order.status == "pending",
                     or_(
@@ -1633,6 +1713,8 @@ async def _reconcile_stale_pending_orders(*, bot: Any = None) -> None:
                             Order.created_at < ambiguous_threshold,
                         ),
                     ),
+                    func.coalesce(Order.metadata_["underpaid"].astext, "") != "true",
+                    func.coalesce(Order.metadata_["requires_manual_review"].astext, "") != "true",
                 )
                 .order_by(Order.created_at.asc())
                 .limit(50)
@@ -1640,10 +1722,6 @@ async def _reconcile_stale_pending_orders(*, bot: Any = None) -> None:
             expired_candidates = [
                 (row[0], row[1], row[2], row[3])
                 for row in (await session.execute(expired_stmt)).all()
-                if not (
-                    isinstance(row[4], dict)
-                    and (row[4].get("underpaid") or row[4].get("requires_manual_review"))
-                )
             ]
 
         for exp_id, exp_user_id, exp_ext_id, exp_pm in expired_candidates:

@@ -295,19 +295,6 @@ def _is_node_eligible(srv: Server) -> bool:
     return srv.health_state in (ServerHealthState.ONLINE, ServerHealthState.WAITING_CONFIRMATION)
 
 
-def _select_healthy_or_configured(nodes: list[Server], label: str) -> list[Server]:
-    """Return healthy nodes, falling back to all configured nodes if the entire tier is transiently unhealthy."""
-    healthy = [s for s in nodes if _is_node_eligible(s)]
-    if healthy or not nodes:
-        return healthy
-    logger.warning(
-        "All %d configured %ss are transiently unhealthy; preserving configured tier in topology links.",
-        len(nodes),
-        label,
-    )
-    return nodes
-
-
 def build_v2_topology_links(
     servers: list[Server],
     *,
@@ -331,8 +318,10 @@ def build_v2_topology_links(
             configured_exit.append(srv)
 
     active_ru = [s for s in configured_ru if _is_node_eligible(s)]
-    effective_eu = _select_healthy_or_configured(configured_eu, "eu_hub")
-    effective_exit = _select_healthy_or_configured(configured_exit, "exit_node")
+    # Keep all admin-configured eu_hubs and exit_nodes in links.json regardless of transient
+    # bot-side health_state so a partial bot network partition never strips reachable exits/hubs.
+    effective_eu = configured_eu
+    effective_exit = configured_exit
 
     # UFW allowlists (allowed_ru_ips / allowed_hub_ips) and exit incoming_hubs must depend on
     # configured (admin-active) nodes rather than transient health_state, so a bot-side network

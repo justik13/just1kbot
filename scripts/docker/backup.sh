@@ -2,6 +2,7 @@
 # scripts/docker/backup.sh
 
 set -euo pipefail
+umask 077
 
 BACKUP_DIR="/backups"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
@@ -24,7 +25,7 @@ PG_HOST="${POSTGRES_HOST:-db}"
 PG_USER="${POSTGRES_USER:-just1kbot}"
 PG_DB="${POSTGRES_DB:-just1kbot_bot}"
 
-if ! (umask 077; pg_dump -h "$PG_HOST" -U "$PG_USER" -d "$PG_DB" | gzip > "$BACKUP_FILE"); then
+if ! pg_dump -h "$PG_HOST" -U "$PG_USER" -d "$PG_DB" | gzip > "$BACKUP_FILE"; then
     echo "ERROR: pg_dump or gzip pipeline failed."
     exit 1
 fi

@@ -1057,6 +1057,12 @@ cmd_update_post() {
         return 1
     fi
 
+    local alembic_before="" alembic_after=""
+    local pg_user pg_db
+    pg_user="$(get_env_var "POSTGRES_USER" "just1kbot")"
+    pg_db="$(get_env_var "POSTGRES_DB" "just1kbot_bot")"
+    alembic_before="$(docker compose exec -T db psql -U "$pg_user" -d "$pg_db" -Atc "SELECT version_num FROM alembic_version ORDER BY version_num;" 2>/dev/null || true)"
+
     info "Применение миграций базы данных..."
     if ! docker compose run --rm migrate; then
         error "Ошибка при применении миграций базы данных! Запуск новых контейнеров отменён."
@@ -1064,7 +1070,12 @@ cmd_update_post() {
         _warn_if_stashed "$did_stash"
         return 1
     fi
-    migrations_applied=true
+    alembic_after="$(docker compose exec -T db psql -U "$pg_user" -d "$pg_db" -Atc "SELECT version_num FROM alembic_version ORDER BY version_num;" 2>/dev/null || true)"
+    if [[ -n "$alembic_before" ]] && [[ "$alembic_before" == "$alembic_after" ]]; then
+        migrations_applied=false
+    else
+        migrations_applied=true
+    fi
 
     info "Проверка инвариантов базы данных (Invariant Integrity Audit)..."
     local db_ready=false
@@ -1144,11 +1155,12 @@ cmd_update_post() {
     else
         dc_up --remove-orphans
         if [[ "$need_caddy_recreate" == "true" ]]; then
-            if docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+            local caddy_val_out=""
+            if caddy_val_out="$(docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile 2>&1)"; then
                 info "Обновлён Caddyfile — пересоздаю контейнер caddy для подхвата нового inode..."
                 dc_up --no-deps --force-recreate caddy || warn "Не удалось пересоздать контейнер caddy; продолжаю диагностику..."
             else
-                warn "Валидация нового Caddyfile не прошла — пропускаю пересоздание caddy, чтобы сохранить текущий сервис."
+                warn "Валидация нового Caddyfile не прошла — пропускаю пересоздание caddy, чтобы сохранить текущий сервис. Детали: ${caddy_val_out}"
             fi
         fi
     fi
@@ -1224,7 +1236,9 @@ cmd_update_post() {
 
     else
         error "Сервисы не смогли перейти в состояние Healthy после обновления!"
-        warn "ВАЖНО: Миграции базы данных уже были применены к PostgreSQL."
+        if [[ "$migrations_applied" == "true" ]]; then
+            warn "ВАЖНО: Миграции базы данных уже были применены к PostgreSQL."
+        fi
         local bot_err_logs=""
         bot_err_logs="$(docker compose logs --tail=50 bot 2>/dev/null || true)"
         echo "$bot_err_logs"
