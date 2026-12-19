@@ -846,11 +846,11 @@ export function healthChipInfo(node) {
     if (String(node.lifecycle_status || "").toUpperCase() === "DECOMMISSIONING") {
         return { text: "Выводится", cls: "chip-warn" };
     }
-    if (!node.is_active || node.health_state === "MANUAL_DISABLED") {
-        return { text: "Отключена", cls: "chip-muted" };
-    }
     if (node.disabled_reason === "HOSTING_TRAFFIC_LIMIT") {
         return { text: "Лимит трафика", cls: "chip-err" };
+    }
+    if (!node.is_active || node.health_state === "MANUAL_DISABLED") {
+        return { text: "Отключена", cls: "chip-muted" };
     }
     if (node.ingress_problem || node.cdn_problem) {
         return { text: "Проблема CDN/Ingress", cls: "chip-warn" };

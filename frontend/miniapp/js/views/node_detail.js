@@ -373,7 +373,7 @@ function _renderTopologyCard(node) {
     `;
 }
 
-function _buildDiagnosticsText(node) {
+function _buildDiagnosticsText(node, lastCheck = null) {
     const health = healthChipInfo(node);
     const sys = node.system_load && typeof node.system_load === "object" ? node.system_load : null;
     const tm = _getHostingTrafficMeta(node);
@@ -382,6 +382,9 @@ function _buildDiagnosticsText(node) {
     const cdnLine = cdnDomainsList.length
         ? `CDN Domains: ${cdnDomainsList.map(([k, v]) => `${k}=${v}`).join(", ")}`
         : (node.cdn_domain ? `CDN Domain: ${node.cdn_domain}` : null);
+    const manualCheckLine = lastCheck && typeof lastCheck === "object"
+        ? `Manual check: ok=${Boolean(lastCheck.ok)} http=${lastCheck.http_status ?? "—"} core=${lastCheck.core_running ?? "—"} grpc=${lastCheck.grpc_ok ?? "—"} latency=${lastCheck.latency_ms ?? "—"}ms checked=${lastCheck.checked_at || "—"}${lastCheck.error ? ` error=${lastCheck.error}` : ""}`
+        : null;
     const lines = [
         `Node #${node.id}: ${node.name} (${roleLabel(node.role)})`,
         `Health: ${health.text} (${node.health_state || "—"}) | Active: ${Boolean(node.is_active)} | Lifecycle: ${node.lifecycle_status || "ACTIVE"}`,
@@ -394,6 +397,7 @@ function _buildDiagnosticsText(node) {
         tl || tm.limitGb > 0 ? `Traffic: ${tm.usedText}${tm.limitGb ? `/${tm.limitGb}` : ""} ${tm.unitLabel} (${Number(tm.pct || 0).toFixed(1)}%, mode=${tm.mode}, unit=${tm.unit}, exceeded=${Boolean(tl?.exceeded)}, reset_day=${tm.resetDay})` : null,
         `Epochs: sync=${node.vless_synced_epoch ?? "—"} / core=${node.xray_instance_epoch ?? "—"}`,
         `Last check: ${node.last_successful_check || "—"}`,
+        manualCheckLine,
         node.module_errors && Object.keys(node.module_errors).length ? `Module errors: ${JSON.stringify(node.module_errors)}` : null,
     ];
     return lines.filter(Boolean).join("\n");
@@ -583,7 +587,9 @@ function _openEditModal(node, onDone) {
                 await api.patchNode(node.id, payload);
                 showToast("Параметры обновлены");
                 close();
-                await onDone();
+                await onDone(
+                    payload.api_url || payload.api_key ? { clearCheckNodeId: node.id } : undefined
+                );
             } catch (err) {
                 showToast(err.message || "Ошибка обновления", "error");
             }
@@ -874,7 +880,48 @@ function _renderExitSubscriptionCard(node) {
     `;
 }
 
-export function renderNodeDetailView(root, node, onBack, onReload, allNodes = [], onOpenSubscription = null) {
+function _renderManualCheckNotice(node, lastCheck) {
+    if (!lastCheck || typeof lastCheck !== "object") {
+        if (node.is_active) return "";
+        return `
+            <div class="notice-box notice-info" style="flex-direction:column; align-items:flex-start; gap:4px; margin-top:10px;">
+                <span class="meta-text">Нода отключена — в фоне не опрашивается. Нажмите «Проверить», чтобы убедиться в готовности агента и ядра.</span>
+            </div>
+        `;
+    }
+    const rel = formatRelativeTime(lastCheck.checked_at);
+    const msText = Number.isFinite(Number(lastCheck.latency_ms)) && Number(lastCheck.latency_ms) > 0
+        ? ` · ${Math.round(Number(lastCheck.latency_ms))} мс`
+        : "";
+    if (lastCheck.ok) {
+        const subNote = !node.is_active
+            ? `<span class="meta-text">Нода остаётся отключённой, трафик клиентов не идёт. Сквозной мост проверяется только после включения.</span>`
+            : "";
+        return `
+            <div class="notice-box notice-info" style="flex-direction:column; align-items:flex-start; gap:4px; margin-top:10px;">
+                <span style="color:var(--accent-emerald); font-weight:600;">Проверка связи (${escapeHtml(rel)}${escapeHtml(msText)}): агент отвечает, ядро и gRPC работают</span>
+                ${subNote}
+            </div>
+        `;
+    }
+    const errText = lastCheck.error || (lastCheck.http_status ? `HTTP ${lastCheck.http_status}` : "Нода недоступна");
+    const hasFlags = typeof lastCheck.core_running === "boolean" || typeof lastCheck.grpc_ok === "boolean";
+    const flagsText = hasFlags
+        ? `<span class="meta-text mono">Ядро: ${lastCheck.core_running === null || lastCheck.core_running === undefined ? "—" : (lastCheck.core_running ? "ok" : "error")} · gRPC: ${lastCheck.grpc_ok === null || lastCheck.grpc_ok === undefined ? "—" : (lastCheck.grpc_ok ? "ok" : "error")}</span>`
+        : "";
+    const subNote = !node.is_active
+        ? `<span class="meta-text">Нода остаётся отключённой, статус и маршруты не менялись.</span>`
+        : "";
+    return `
+        <div class="notice-box notice-warn" style="flex-direction:column; align-items:flex-start; gap:4px; margin-top:10px;">
+            <span style="font-weight:600;">Ошибка проверки (${escapeHtml(rel)}${escapeHtml(msText)}): ${escapeHtml(errText)}</span>
+            ${flagsText}
+            ${subNote}
+        </div>
+    `;
+}
+
+export function renderNodeDetailView(root, node, onBack, onReload, allNodes = [], onOpenSubscription = null, lastCheck = null, onNodeChecked = null) {
     const health = healthChipInfo(node);
     const isDecommissioning = String(node.lifecycle_status || "").toUpperCase() === "DECOMMISSIONING";
 
@@ -903,11 +950,13 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
                 <button type="button" id="detailToggleBtn" class="btn btn-sm ${node.is_active ? "" : "btn-primary"}">
                     ${node.is_active ? "Выключить" : "Включить"}
                 </button>
+                <button type="button" id="detailCheckBtn" class="btn btn-sm">Проверить</button>
                 <button type="button" id="detailTrafficBtn" class="btn btn-sm">Лимит трафика</button>
                 ${node.role === "ru_hub" ? `<button type="button" id="detailLifecycleBtn" class="btn btn-sm" title="${isDecommissioning ? "Вернуть ноду в активное обслуживание" : "Перевести ноду в режим вывода из эксплуатации"}">
                     ${isDecommissioning ? "Вернуть в работу" : "Вывести из работы"}
                 </button>` : ""}
             </div>
+            ${_renderManualCheckNotice(node, lastCheck)}
         </section>
 
         ${_renderExitSubscriptionCard(node)}
@@ -1007,7 +1056,54 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
     const copyDiagBtn = root.querySelector("#copyDiagBtn");
     if (copyDiagBtn) {
         copyDiagBtn.addEventListener("click", () => {
-            copyText(_buildDiagnosticsText(node), "Диагностика скопирована");
+            copyText(_buildDiagnosticsText(node, lastCheck), "Диагностика скопирована");
+        });
+    }
+
+    const checkBtn = root.querySelector("#detailCheckBtn");
+    if (checkBtn) {
+        checkBtn.addEventListener("click", async () => {
+            await withButtonLoading(checkBtn, "Проверка...", async () => {
+                try {
+                    const res = await api.checkNode(node.id);
+                    const checkResult = res && res.check && typeof res.check === "object" ? res.check : null;
+                    if (checkBtn.isConnected) {
+                        if (checkResult && checkResult.ok) {
+                            const ms = Number(checkResult.latency_ms || 0);
+                            showToast(`Нода #${node.id}: связь есть${ms > 0 ? ` (${ms} мс)` : ""}`);
+                        } else {
+                            showToast((checkResult && checkResult.error) || "Проверка не пройдена", "warn");
+                        }
+                    }
+                    if (typeof onNodeChecked === "function") {
+                        onNodeChecked(res && res.node ? res.node : node, checkResult);
+                    }
+                } catch (err) {
+                    if (err && err.code === "init_data_expired") return;
+                    if (err && err.status === 409) {
+                        if (checkBtn.isConnected) {
+                            showToast(err.message || "Проверка уже выполняется", "warn");
+                        }
+                        return;
+                    }
+                    const failCheck = {
+                        ok: false,
+                        http_status: (err && err.status) || 0,
+                        core_running: null,
+                        grpc_ok: null,
+                        error: (err && err.message) || "Ошибка запроса проверки",
+                        latency_ms: 0,
+                        checked_at: new Date().toISOString(),
+                        source: "none",
+                    };
+                    if (checkBtn.isConnected) {
+                        showToast(failCheck.error, "error");
+                    }
+                    if (typeof onNodeChecked === "function") {
+                        onNodeChecked(null, failCheck);
+                    }
+                }
+            });
         });
     }
 
@@ -1026,7 +1122,7 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
             isDestructive: willDisable,
             onConfirm: async () => {
                 await withButtonLoading(b, "Применение...", async () => {
-                    await api.toggleNode(node.id);
+                    await api.toggleNode(node.id, !willDisable);
                     showToast(`Статус ноды #${node.id} изменён`);
                     await onReload();
                 });

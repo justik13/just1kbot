@@ -85,6 +85,11 @@ export const api = {
             method: "POST",
             timeoutMs: 30000,
         }),
+    checkNode: (id) =>
+        requestJson(`/api/app/admin/nodes/${id}/check`, {
+            method: "POST",
+            timeoutMs: 20000,
+        }),
     addNode: (payload) =>
         requestJson("/api/app/admin/nodes/add", {
             method: "POST",

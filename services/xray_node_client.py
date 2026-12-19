@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 import enum
+import json
 import logging
 import os
 import re
@@ -184,6 +185,7 @@ class XrayNodeClient:
         json_data: dict[str, Any] | None = None,
         request_timeout: float | None = None,
         max_retries: int | None = None,
+        parse_error_json: bool = False,
     ) -> tuple[int, Any, str | None]:
         safe_url = _sanitize_url(url)
         session = await self._get_session()
@@ -194,7 +196,12 @@ class XrayNodeClient:
         for attempt in range(retries_limit + 1):
             try:
                 async with session.request(
-                    method, url, headers=headers, json=json_data, timeout=client_timeout
+                    method,
+                    url,
+                    headers=headers,
+                    json=json_data,
+                    timeout=client_timeout,
+                    allow_redirects=False,
                 ) as resp:
                     status_code = resp.status
                     if status_code in (200, 201):
@@ -215,7 +222,13 @@ class XrayNodeClient:
                         )
                         await asyncio.sleep(1.5 * (2**attempt))
                         continue
-                    return status_code, None, f"HTTP {status_code}: {sanitize_short(text, limit=200)}"
+                    err_data: Any = None
+                    if parse_error_json and text:
+                        try:
+                            err_data = json.loads(text)
+                        except (ValueError, TypeError):
+                            err_data = None
+                    return status_code, err_data, f"HTTP {status_code}: {sanitize_short(text, limit=200)}"
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
                 err_detail = str(exc) or type(exc).__name__
                 if attempt < retries_limit:
@@ -251,6 +264,40 @@ class XrayNodeClient:
 
         logger.warning("Node health check failed for %s: %s", _sanitize_url(url), err)
         return False, None, None
+
+    async def check_health_detailed(
+        self, api_url: str, api_key: str, timeout: float | None = 5.0
+    ) -> tuple[bool, int, dict[str, Any] | None, str | None]:
+        """Single-attempt /v1/health check preserving HTTP status, error text, and JSON body on non-200."""
+        url = f"{api_url.rstrip('/')}/v1/health"
+        headers = self._get_headers(api_key)
+        status_code, data, err = await self._make_request(
+            "GET",
+            url,
+            headers,
+            request_timeout=timeout,
+            max_retries=0,
+            parse_error_json=True,
+        )
+        payload = data if isinstance(data, dict) else None
+        is_ok = (
+            status_code == 200
+            and payload is not None
+            and payload.get("status") == "ok"
+            and payload.get("xray_running", False) is True
+            and payload.get("grpc_ok", False) is True
+        )
+        if not is_ok and err is None:
+            if status_code == 200 and payload is None:
+                err = "Некорректный JSON в ответе /v1/health"
+            elif status_code == 200 and (
+                payload.get("xray_running") is not True or payload.get("grpc_ok") is not True
+            ):
+                err = "Агент ответил, но ядро или gRPC не готовы"
+            elif status_code == 200:
+                raw_status = sanitize_short(str(payload.get("status") or ""), limit=40)
+                err = f"Агент ответил со статусом {raw_status or 'неизвестно'}"
+        return is_ok, status_code, payload, err
 
     async def batch_sync_clients(
         self,

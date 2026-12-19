@@ -2003,7 +2003,12 @@ export function renderNodesView(root, state, onReload, onSelectNode) {
                     const failedIds = Array.isArray(summary?.failed_node_ids)
                         ? summary.failed_node_ids
                         : [];
-                    if (probed > 0 && succeeded === 0) {
+                    if (probed === 0) {
+                        showToast(
+                            "Нет активных нод для опроса. Откройте нужную ноду для ручной проверки.",
+                            "warn"
+                        );
+                    } else if (probed > 0 && succeeded === 0) {
                         showToast(
                             `Не удалось опросить ни одну ноду (0/${probed})`,
                             "error"
@@ -2015,6 +2020,8 @@ export function renderNodesView(root, state, onReload, onSelectNode) {
                             `Опрошено ${succeeded}/${probed}. Ошибка на нодах: ${idsLabel}${more}`,
                             "warn"
                         );
+                    } else if (probed > 0) {
+                        showToast(`Опрошено ${succeeded}/${probed} — все ОК`);
                     }
                 }
             } catch (err) {
@@ -2063,7 +2070,7 @@ export function renderNodesView(root, state, onReload, onSelectNode) {
             </span>
             <span class="row meta-text" style="gap:8px; align-items:center;">
                 <span class="node-domain-line"><span class="node-role-inline">${escapeHtml(roleLabel(node.role))}</span> · <span class="mono">${escapeHtml(node.domain || node.api_url)}</span></span>
-                <span title="Последняя успешная проверка">${health.text === "Отключена" ? escapeHtml(checkText) : `${node.is_active ? "● " : ""}${escapeHtml(checkText)}`}</span>
+                <span title="Последняя успешная проверка">${!node.is_active ? escapeHtml(checkText) : `● ${escapeHtml(checkText)}`}</span>
             </span>
             ${scopeBadges || diagBadges ? `
                 <span class="nodes-badges-row">

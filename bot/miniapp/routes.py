@@ -13,6 +13,7 @@ from bot.miniapp.admin_nodes_handlers import (
     api_admin_incy_get_handler,
     api_admin_incy_put_handler,
     api_admin_nodes_add_handler,
+    api_admin_nodes_check_handler,
     api_admin_nodes_delete_handler,
     api_admin_nodes_lifecycle_handler,
     api_admin_nodes_list_handler,
@@ -242,6 +243,7 @@ def setup_miniapp_routes(app: web.Application) -> None:
         api_admin_subscription_order_put_handler,
     )
     app.router.add_post("/api/app/admin/nodes/add", api_admin_nodes_add_handler)
+    app.router.add_post("/api/app/admin/nodes/{server_id}/check", api_admin_nodes_check_handler)
     app.router.add_post("/api/app/admin/nodes/{server_id}/lifecycle", api_admin_nodes_lifecycle_handler)
     app.router.add_patch("/api/app/admin/nodes/{server_id}", api_admin_nodes_patch_handler)
     app.router.add_post("/api/app/admin/nodes/{server_id}/toggle", api_admin_nodes_toggle_handler)
