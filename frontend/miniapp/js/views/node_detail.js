@@ -231,7 +231,7 @@ function _renderTelemetryCard(node) {
                 ${tl && (tl.exceeded || Number(tl.pct) >= 90) ? `
                 <div class="detail-item">
                     <span class="detail-label">Лимит трафика</span>
-                    <span class="chip chip-err">${tl.exceeded ? "Превышен (≥100%)" : "Порог отключения (≥90%)"}</span>
+                    <span class="chip chip-err">${tl.exceeded ? "Превышен (≥100%)" : (!node.is_active && node.disabled_reason === "HOSTING_TRAFFIC_LIMIT" ? "Отключена по лимиту (≥90%)" : "≥90% лимита")}</span>
                 </div>` : ""}
                 ${node.disabled_reason ? `
                 <div class="detail-item">
@@ -1070,7 +1070,8 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
                     const checkResult = res && res.check && typeof res.check === "object" ? res.check : null;
                     if (checkBtn.isConnected) {
                         if (checkResult && checkResult.ok) {
-                            const ms = Number(checkResult.latency_ms || 0);
+                            const rawMs = Number(checkResult.latency_ms);
+                            const ms = Number.isFinite(rawMs) && rawMs > 0 ? Math.round(rawMs) : 0;
                             showToast(`Нода #${node.id}: связь есть${ms > 0 ? ` (${ms} мс)` : ""}`);
                         } else {
                             showToast((checkResult && checkResult.error) || "Проверка не пройдена", "warn");

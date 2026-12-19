@@ -729,9 +729,19 @@ async def check_single_node(server_id: int) -> dict[str, Any]:
                         if key not in telemetry_payload:
                             continue
                         val = telemetry_payload[key]
+                        if val is None and key in ("last_apply", "ssl_cert"):
+                            if key in extra:
+                                extra.pop(key, None)
+                                changed = True
+                            continue
                         if not isinstance(val, dict):
                             continue
-                        if key != "module_errors" and not val:
+                        if key == "module_errors" and not val:
+                            if extra.get(key):
+                                extra[key] = {}
+                                changed = True
+                            continue
+                        if not val:
                             continue
                         if extra.get(key) != val:
                             extra[key] = val
@@ -1173,6 +1183,21 @@ async def update_node_settings(
                     extra.pop("hosting_alert_cycle", None)
                 else:
                     extra["hosting_limit_gb"] = int(hosting_limit_gb)
+            def _safe_int(raw_val: Any, default: int = 0) -> int:
+                if raw_val is None or isinstance(raw_val, bool):
+                    return default
+                try:
+                    return int(raw_val)
+                except (TypeError, ValueError):
+                    return default
+
+            def _raw_for_mode(tx_val: int, rx_val: int, mode_val: str) -> int:
+                if mode_val == "tx":
+                    return tx_val
+                if mode_val == "rx":
+                    return rx_val
+                return tx_val + rx_val
+
             if (
                 hosting_traffic_mode is not None
                 and extra.get("hosting_traffic_mode") != prev_mode
@@ -1184,28 +1209,56 @@ async def update_node_settings(
                     extra.get("host_monthly_tx_bytes") is not None
                     or extra.get("host_monthly_rx_bytes") is not None
                 ):
-                    tx_b = max(0, int(extra.get("host_monthly_tx_bytes", 0) or 0))
-                    rx_b = max(0, int(extra.get("host_monthly_rx_bytes", 0) or 0))
-                    cur_monthly = extra.get("host_monthly_traffic_bytes")
-                    expected_prev = tx_b if prev_mode == "tx" else (rx_b if prev_mode == "rx" else tx_b + rx_b)
-                    # Preserve manually calibrated offset when stored monthly bytes deviate from raw counters.
-                    if cur_monthly is None or int(cur_monthly or 0) == expected_prev:
-                        norm_m = extra["hosting_traffic_mode"]
-                        extra["host_monthly_traffic_bytes"] = (
-                            tx_b if norm_m == "tx" else (rx_b if norm_m == "rx" else tx_b + rx_b)
-                        )
+                    tx_b = max(0, _safe_int(extra.get("host_monthly_tx_bytes"), 0))
+                    rx_b = max(0, _safe_int(extra.get("host_monthly_rx_bytes"), 0))
+                    expected_prev = _raw_for_mode(tx_b, rx_b, prev_mode)
+                    norm_m = extra["hosting_traffic_mode"]
+                    new_raw = _raw_for_mode(tx_b, rx_b, norm_m)
+                    raw_offset = extra.get("host_traffic_offset_bytes")
+                    if raw_offset is not None:
+                        offset_b = _safe_int(raw_offset, 0)
+                        extra["host_monthly_traffic_bytes"] = max(0, new_raw + offset_b)
+                    else:
+                        cur_monthly = extra.get("host_monthly_traffic_bytes")
+                        if cur_monthly is None:
+                            extra["host_monthly_traffic_bytes"] = new_raw
+                        else:
+                            cur_monthly_int = max(0, _safe_int(cur_monthly, expected_prev))
+                            if cur_monthly_int != expected_prev:
+                                # One-time migration from legacy implicit calibration offset (e.g. prod id=26).
+                                offset_b = cur_monthly_int - expected_prev
+                                extra["host_traffic_offset_bytes"] = offset_b
+                                extra["host_monthly_traffic_bytes"] = max(0, new_raw + offset_b)
+                            else:
+                                extra["host_monthly_traffic_bytes"] = new_raw
             if host_used_gb is not None:
                 eff_reset_day = get_server_hosting_reset_day(extra)
                 curr_cycle = get_hosting_billing_cycle(now_utc(), eff_reset_day)
                 unit_bytes = get_server_hosting_unit_bytes(extra)
                 used_bytes = max(0, int(round(float(host_used_gb) * unit_bytes)))
+                same_cycle = prev_cycle == curr_cycle
                 extra["host_traffic_cycle"] = curr_cycle
                 extra["host_monthly_traffic_bytes"] = used_bytes
-                extra["host_monthly_tx_bytes"] = 0
-                extra["host_monthly_rx_bytes"] = 0
-                extra.pop("host_last_tx_bytes", None)
-                extra.pop("host_last_rx_bytes", None)
-                extra.pop("host_last_raw_bytes", None)
+                if used_bytes == 0 or not same_cycle:
+                    extra["host_monthly_tx_bytes"] = 0
+                    extra["host_monthly_rx_bytes"] = 0
+                    extra["host_traffic_offset_bytes"] = 0
+                    extra.pop("host_last_tx_bytes", None)
+                    extra.pop("host_last_rx_bytes", None)
+                    extra.pop("host_last_raw_bytes", None)
+                else:
+                    tx_b = max(0, _safe_int(extra.get("host_monthly_tx_bytes"), 0))
+                    rx_b = max(0, _safe_int(extra.get("host_monthly_rx_bytes"), 0))
+                    norm_m = get_server_hosting_traffic_mode(extra)
+                    raw_for_mode = _raw_for_mode(tx_b, rx_b, norm_m)
+                    extra["host_monthly_tx_bytes"] = tx_b
+                    extra["host_monthly_rx_bytes"] = rx_b
+                    extra["host_traffic_offset_bytes"] = used_bytes - raw_for_mode
+                    if not server.is_active:
+                        # Drop host_last_* baselines on inactive nodes so re-enabling later doesn't jump with downtime traffic.
+                        extra.pop("host_last_tx_bytes", None)
+                        extra.pop("host_last_rx_bytes", None)
+                        extra.pop("host_last_raw_bytes", None)
             if any(
                 v is not None
                 for v in (

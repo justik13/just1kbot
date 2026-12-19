@@ -119,6 +119,7 @@ const appState = {
     nodesLastProbeSummary: null,
     nodeCheckResults: {},
     nodeCheckSeq: {},
+    nodesMutationSeq: {},
     selectedNodeId: null,
     pendingSubscriptionNodeId: null,
     usersData: null,
@@ -390,13 +391,20 @@ async function _renderAdminView(options = {}) {
             const { renderNodeDetailView } = await _loadAdminModule("nodeDetail");
             if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
             const currentCheckSeq = appState.nodeCheckSeq[node.id] || 0;
+            const currentMutationSeq = appState.nodesMutationSeq[node.id] || 0;
             const onNodeChecked = (updatedNode, checkResult, expectedSeq = null) => {
                 if (expectedSeq != null && expectedSeq !== (appState.nodeCheckSeq[node.id] || 0)) {
                     return;
                 }
                 const idx = appState.nodes.findIndex((n) => n.id === node.id);
                 if (idx < 0) return;
-                if (updatedNode && typeof updatedNode === "object" && updatedNode.id === node.id) {
+                const canReplaceNode = currentMutationSeq === (appState.nodesMutationSeq[node.id] || 0);
+                if (
+                    canReplaceNode &&
+                    updatedNode &&
+                    typeof updatedNode === "object" &&
+                    updatedNode.id === node.id
+                ) {
                     appState.nodes[idx] = updatedNode;
                 }
                 if (checkResult && typeof checkResult === "object") {
@@ -740,6 +748,7 @@ async function _reloadNodesAndRender({ skipRender = false, removeNodeId = null, 
         appState.nodes = appState.nodes.filter((n) => n.id !== removeNodeId);
         delete appState.nodeCheckResults[removeNodeId];
         appState.nodeCheckSeq[removeNodeId] = (appState.nodeCheckSeq[removeNodeId] || 0) + 1;
+        appState.nodesMutationSeq[removeNodeId] = (appState.nodesMutationSeq[removeNodeId] || 0) + 1;
     }
     if (clearCheckNodeId != null) {
         delete appState.nodeCheckResults[clearCheckNodeId];
@@ -751,13 +760,17 @@ async function _reloadNodesAndRender({ skipRender = false, removeNodeId = null, 
         const prevNodes = appState.nodes || [];
         appState.nodes = res.nodes || [];
         appState.nodesLoaded = true;
+        const knownIds = new Set([
+            ...prevNodes.map((n) => String(n.id)),
+            ...appState.nodes.map((n) => String(n.id)),
+            ...Object.keys(appState.nodeCheckResults || {}),
+            ...Object.keys(appState.nodeCheckSeq || {}),
+            ...Object.keys(appState.nodesMutationSeq || {}),
+        ]);
+        for (const nid of knownIds) {
+            appState.nodesMutationSeq[nid] = (appState.nodesMutationSeq[nid] || 0) + 1;
+        }
         if (probe) {
-            const knownIds = new Set([
-                ...prevNodes.map((n) => String(n.id)),
-                ...appState.nodes.map((n) => String(n.id)),
-                ...Object.keys(appState.nodeCheckResults || {}),
-                ...Object.keys(appState.nodeCheckSeq || {}),
-            ]);
             appState.nodeCheckResults = {};
             for (const nid of knownIds) {
                 appState.nodeCheckSeq[nid] = (appState.nodeCheckSeq[nid] || 0) + 1;
