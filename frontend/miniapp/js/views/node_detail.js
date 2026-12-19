@@ -228,10 +228,10 @@ function _renderTelemetryCard(node) {
                     <span class="detail-label">Счётчики с ноды (цикл)</span>
                     <span class="tabular">Исх (TX): ${escapeHtml(tm.txText)} ${tm.unitLabel} · Вх (RX): ${escapeHtml(tm.rxText)} ${tm.unitLabel}</span>
                 </div>` : ""}
-                ${tl && tl.exceeded ? `
+                ${tl && (tl.exceeded || Number(tl.pct) >= 90) ? `
                 <div class="detail-item">
                     <span class="detail-label">Лимит трафика</span>
-                    <span class="chip chip-err">Превышен</span>
+                    <span class="chip chip-err">${tl.exceeded ? "Превышен (≥100%)" : "Порог отключения (≥90%)"}</span>
                 </div>` : ""}
                 ${node.disabled_reason ? `
                 <div class="detail-item">
@@ -921,7 +921,7 @@ function _renderManualCheckNotice(node, lastCheck) {
     `;
 }
 
-export function renderNodeDetailView(root, node, onBack, onReload, allNodes = [], onOpenSubscription = null, lastCheck = null, onNodeChecked = null) {
+export function renderNodeDetailView(root, node, onBack, onReload, allNodes = [], onOpenSubscription = null, lastCheck = null, onNodeChecked = null, checkEpoch = 0) {
     const health = healthChipInfo(node);
     const isDecommissioning = String(node.lifecycle_status || "").toUpperCase() === "DECOMMISSIONING";
 
@@ -1065,6 +1065,7 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
         checkBtn.addEventListener("click", async () => {
             await withButtonLoading(checkBtn, "Проверка...", async () => {
                 try {
+                    const startedEpoch = checkEpoch;
                     const res = await api.checkNode(node.id);
                     const checkResult = res && res.check && typeof res.check === "object" ? res.check : null;
                     if (checkBtn.isConnected) {
@@ -1076,7 +1077,7 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
                         }
                     }
                     if (typeof onNodeChecked === "function") {
-                        onNodeChecked(res && res.node ? res.node : node, checkResult);
+                        onNodeChecked(res && res.node ? res.node : null, checkResult, startedEpoch);
                     }
                 } catch (err) {
                     if (err && err.code === "init_data_expired") return;
@@ -1100,7 +1101,7 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
                         showToast(failCheck.error, "error");
                     }
                     if (typeof onNodeChecked === "function") {
-                        onNodeChecked(null, failCheck);
+                        onNodeChecked(null, failCheck, checkEpoch);
                     }
                 }
             });

@@ -118,6 +118,7 @@ const appState = {
     nodesLastProbeAt: null,
     nodesLastProbeSummary: null,
     nodeCheckResults: {},
+    nodeCheckSeq: {},
     selectedNodeId: null,
     pendingSubscriptionNodeId: null,
     usersData: null,
@@ -388,7 +389,11 @@ async function _renderAdminView(options = {}) {
             _updateTelegramBackButton(onBack);
             const { renderNodeDetailView } = await _loadAdminModule("nodeDetail");
             if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
-            const onNodeChecked = (updatedNode, checkResult) => {
+            const currentCheckSeq = appState.nodeCheckSeq[node.id] || 0;
+            const onNodeChecked = (updatedNode, checkResult, expectedSeq = null) => {
+                if (expectedSeq != null && expectedSeq !== (appState.nodeCheckSeq[node.id] || 0)) {
+                    return;
+                }
                 const idx = appState.nodes.findIndex((n) => n.id === node.id);
                 if (idx < 0) return;
                 if (updatedNode && typeof updatedNode === "object" && updatedNode.id === node.id) {
@@ -413,7 +418,8 @@ async function _renderAdminView(options = {}) {
                 appState.nodes || [],
                 appState.onOpenSubscription,
                 appState.nodeCheckResults[node.id] || null,
-                onNodeChecked
+                onNodeChecked,
+                currentCheckSeq
             );
             window.scrollTo(0, 0);
             return;
@@ -733,9 +739,11 @@ async function _reloadNodesAndRender({ skipRender = false, removeNodeId = null, 
     if (removeNodeId != null) {
         appState.nodes = appState.nodes.filter((n) => n.id !== removeNodeId);
         delete appState.nodeCheckResults[removeNodeId];
+        appState.nodeCheckSeq[removeNodeId] = (appState.nodeCheckSeq[removeNodeId] || 0) + 1;
     }
     if (clearCheckNodeId != null) {
         delete appState.nodeCheckResults[clearCheckNodeId];
+        appState.nodeCheckSeq[clearCheckNodeId] = (appState.nodeCheckSeq[clearCheckNodeId] || 0) + 1;
     }
     try {
         const res = probe ? await api.refreshNodes() : await api.listNodes();

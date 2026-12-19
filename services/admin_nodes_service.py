@@ -444,16 +444,7 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                 continue
 
             update_kwargs: dict[str, Any] = {}
-            prev_extra = srv.extra_data
-            extra_patch = _build_v2_extra_patch(prev_extra, status_data, health_data)
-            if extra_patch:
-                next_extra = apply_v2_extra_patch(prev_extra, extra_patch)
-                update_kwargs["extra_data"] = next_extra
-                if (
-                    get_server_role(srv) == "eu_hub"
-                    and _has_effective_eu_bridge_cfg_change(prev_extra, next_extra)
-                ):
-                    changed_eu_ids.append(server_id)
+            role_mismatch_blocked = False
             if probe_ok and (payload.get("role") or payload.get("capabilities")):
                 reported_role = extract_reported_v2_role(payload)
                 current_role = str(srv.role or "").strip().lower()
@@ -484,6 +475,18 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                     derived_caps = derive_v2_capabilities(None, payload)
                     if derived_caps and sorted(derived_caps) != sorted(srv.capabilities or []):
                         update_kwargs["capabilities"] = derived_caps
+            prev_extra = srv.extra_data
+            extra_patch = _build_v2_extra_patch(prev_extra, status_data, health_data)
+            if not probe_ok or role_mismatch_blocked:
+                extra_patch.pop("role", None)
+            if extra_patch:
+                next_extra = apply_v2_extra_patch(prev_extra, extra_patch)
+                update_kwargs["extra_data"] = next_extra
+                if (
+                    get_server_role(srv) == "eu_hub"
+                    and _has_effective_eu_bridge_cfg_change(prev_extra, next_extra)
+                ):
+                    changed_eu_ids.append(server_id)
             if probe_ok:
                 update_kwargs["last_successful_check"] = now_utc()
 
@@ -609,8 +612,9 @@ async def check_single_node(server_id: int) -> dict[str, Any]:
             health_ok, status_code, health_data, health_err = await client.check_health_detailed(
                 probe_url, api_key, timeout=5.0
             )
-            source = "health" if isinstance(health_data, dict) else "none"
-            telemetry_payload: dict[str, Any] | None = health_data if isinstance(health_data, dict) else None
+            has_valid_health_payload = isinstance(health_data, dict) and status_code in (200, 503)
+            source = "health" if has_valid_health_payload else "none"
+            telemetry_payload: dict[str, Any] | None = health_data if has_valid_health_payload else None
             fallback_err: str | None = None
 
             if status_code == 404 or (status_code == 200 and not isinstance(health_data, dict)):
@@ -1095,10 +1099,14 @@ async def update_node_settings(
                 ):
                     tx_b = max(0, int(extra.get("host_monthly_tx_bytes", 0) or 0))
                     rx_b = max(0, int(extra.get("host_monthly_rx_bytes", 0) or 0))
-                    norm_m = extra["hosting_traffic_mode"]
-                    extra["host_monthly_traffic_bytes"] = (
-                        tx_b if norm_m == "tx" else (rx_b if norm_m == "rx" else tx_b + rx_b)
-                    )
+                    cur_monthly = extra.get("host_monthly_traffic_bytes")
+                    expected_prev = tx_b if prev_mode == "tx" else (rx_b if prev_mode == "rx" else tx_b + rx_b)
+                    # Preserve manually calibrated offset when stored monthly bytes deviate from raw counters.
+                    if cur_monthly is None or int(cur_monthly or 0) == expected_prev:
+                        norm_m = extra["hosting_traffic_mode"]
+                        extra["host_monthly_traffic_bytes"] = (
+                            tx_b if norm_m == "tx" else (rx_b if norm_m == "rx" else tx_b + rx_b)
+                        )
             if host_used_gb is not None:
                 eff_reset_day = get_server_hosting_reset_day(extra)
                 curr_cycle = get_hosting_billing_cycle(now_utc(), eff_reset_day)
