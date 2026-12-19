@@ -72,6 +72,8 @@ _NY_EVENT_LAUNCH_LOCK_KEY = 20261209
 NY_EVENT_LAUNCH_CURSOR_KEY = "ny2026_launch_last_user_id"
 NY_EVENT_LAUNCH_RETRY_KEY = "ny2026_launch_retry_user_ids"
 _NY_EVENT_LAUNCH_IN_PROCESS_LOCK = asyncio.Lock()
+_NY_EVENT_LAUNCH_MAX_RETRY_ATTEMPTS = 5
+_NY_EVENT_LAUNCH_RETRY_ATTEMPTS: dict[int, int] = {}
 
 _GIFT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,24}$")
 _CLUB_STATS_CACHE: TTLCache[str, tuple[float, float, float, int]] = TTLCache(
@@ -1677,8 +1679,12 @@ async def maybe_send_ny_event_launch_notifications(
             batch_blocked = list(pending_blocked_ids)
             pending_blocked_ids = []
             total_sent = prev_sent_count + run_sent_count
-            total_transient_only = run_sent_count == 0 and transient_fail_count > 0
-            all_done = finalized and completed_all and not remaining_retry_ids and transient_fail_count == 0
+            total_transient_only = (
+                run_sent_count == 0
+                and transient_fail_count > 0
+                and (not completed_all or bool(remaining_retry_ids))
+            )
+            all_done = finalized and completed_all and not remaining_retry_ids
             async with session_scope() as session:
                 if batch_blocked:
                     await session.execute(
@@ -1734,6 +1740,34 @@ async def maybe_send_ny_event_launch_notifications(
                             )
                         )
 
+        def _record_transient_failure(
+            uid_val: int, tg_val: int, err: Exception | None = None
+        ) -> None:
+            nonlocal transient_fail_count, completed_all
+            transient_fail_count += 1
+            attempts = _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.get(uid_val, 0) + 1
+            if attempts >= _NY_EVENT_LAUNCH_MAX_RETRY_ATTEMPTS:
+                _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.pop(uid_val, None)
+                remaining_retry_ids.discard(uid_val)
+                logger.warning(
+                    "NY2026 launch push dropped user_id=%s after %s transient failures%s",
+                    uid_val,
+                    attempts,
+                    f": {err}" if err is not None else "",
+                )
+            else:
+                _NY_EVENT_LAUNCH_RETRY_ATTEMPTS[uid_val] = attempts
+                completed_all = False
+                remaining_retry_ids.add(uid_val)
+                if err is not None:
+                    logger.warning(
+                        "Failed to send NY2026 launch push to %s (attempt %s/%s): %s",
+                        tg_val,
+                        attempts,
+                        _NY_EVENT_LAUNCH_MAX_RETRY_ATTEMPTS,
+                        err,
+                    )
+
         try:
             for uid_int, tg_id, cohort in targets:
                 if shutdown_event is not None and shutdown_event.is_set():
@@ -1759,22 +1793,17 @@ async def maybe_send_ny_event_launch_notifications(
                     if sent_id is not None:
                         run_sent_count += 1
                         remaining_retry_ids.discard(uid_int)
+                        _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.pop(uid_int, None)
                     else:
-                        transient_fail_count += 1
-                        completed_all = False
-                        remaining_retry_ids.add(uid_int)
+                        _record_transient_failure(uid_int, tg_id)
                 except Exception as exc:
                     if is_terminal_telegram_error(exc):
                         pending_blocked_ids.append(uid_int)
                         total_blocked_count += 1
                         remaining_retry_ids.discard(uid_int)
+                        _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.pop(uid_int, None)
                     else:
-                        transient_fail_count += 1
-                        completed_all = False
-                        remaining_retry_ids.add(uid_int)
-                        logger.warning(
-                            "Failed to send NY2026 launch push to %s: %s", tg_id, exc
-                        )
+                        _record_transient_failure(uid_int, tg_id, exc)
                 if uid_int > last_processed_user_id:
                     last_processed_user_id = uid_int
                 processed_since_checkpoint += 1

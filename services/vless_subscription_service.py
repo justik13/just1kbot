@@ -1524,21 +1524,9 @@ class VlessSubscriptionService:
                         }
                         for target_uuid, target_email, s_ver, _u_id, _s_id in sub_tasks
                     ]
-                    batch_supported = True
-                    batch_succeeded: set[str] = set()
-                    batch_failed: dict[str, str] = {}
-                    for chunk_start in range(0, len(batch_payload), 500):
-                        chunk = batch_payload[chunk_start : chunk_start + 500]
-                        c_supported, c_succeeded, c_failed = await node_client.batch_sync_clients(
-                            target[0][1], target[0][2], chunk
-                        )
-                        if not c_supported:
-                            batch_supported = False
-                            break
-                        batch_succeeded.update(c_succeeded)
-                        batch_failed.update(c_failed)
-                        if not c_succeeded and is_node_wide_batch_failure(c_failed):
-                            break
+                    batch_supported, batch_succeeded, batch_failed = await cls._batch_sync_chunked(
+                        node_client, target[0][1], target[0][2], batch_payload
+                    )
 
                 node_wide_failure = (
                     batch_supported
@@ -1660,20 +1648,10 @@ class VlessSubscriptionService:
                     for r_uuid, r_ver in dedup_revoke.items()
                 ]
                 try:
-                    rev_supported = True
-                    rev_failed: dict[str, str] = {}
                     async with get_xray_node_client(timeout=30.0) as node_client:
-                        for chunk_start in range(0, len(revoke_payload), 500):
-                            chunk = revoke_payload[chunk_start : chunk_start + 500]
-                            c_sup, _c_ok, c_failed = await node_client.batch_sync_clients(
-                                target[0][1], target[0][2], chunk
-                            )
-                            if not c_sup:
-                                rev_supported = False
-                                break
-                            rev_failed.update(c_failed)
-                            if not _c_ok and is_node_wide_batch_failure(c_failed):
-                                break
+                        rev_supported, _rev_succeeded, rev_failed = await cls._batch_sync_chunked(
+                            node_client, target[0][1], target[0][2], revoke_payload
+                        )
                     if not rev_supported:
                         for r_uuid, r_ver in dedup_revoke.items():
                             rev_res = await cls._execute_deprovision_on_nodes(
@@ -1733,6 +1711,31 @@ class VlessSubscriptionService:
                 srv_id,
             )
         return synced_count
+
+    @staticmethod
+    async def _batch_sync_chunked(
+        node_client: XrayNodeClient,
+        api_url: str,
+        api_key: str,
+        payload: list[dict[str, Any]],
+        *,
+        chunk_size: int = 500,
+    ) -> tuple[bool, set[str], dict[str, str]]:
+        """Send batch_sync_clients in <= chunk_size slices to stay below node max_length."""
+        supported = True
+        succeeded: set[str] = set()
+        failed: dict[str, str] = {}
+        for start in range(0, len(payload), chunk_size):
+            c_sup, c_ok, c_failed = await node_client.batch_sync_clients(
+                api_url, api_key, payload[start : start + chunk_size]
+            )
+            if not c_sup:
+                return False, set(), {}
+            succeeded.update(c_ok)
+            failed.update(c_failed)
+            if not c_ok and is_node_wide_batch_failure(c_failed):
+                break
+        return supported, succeeded, failed
 
     @classmethod
     async def apply_due_standard_downgrades(

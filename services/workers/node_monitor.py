@@ -593,6 +593,59 @@ async def clear_eu_bridge_block_state_on_ru_hubs(
     return cleared_count
 
 
+def _format_hosting_traffic_alert(template: str, server_name: str, usage: Any) -> str:
+    used_gb = usage.host_gb
+    used_gb_fmt = (
+        f"{int(round(used_gb))}" if abs(used_gb - round(used_gb)) < 0.05 else f"{used_gb:.1f}"
+    )
+    unit_label = "ГБ" if usage.unit == "gb" else "ГиБ"
+    return template.format(
+        server_name=safe(server_name),
+        used_gb=used_gb_fmt,
+        limit_gb=usage.limit_gb,
+        unit_label=unit_label,
+    )
+
+
+async def _retry_hosting_limit_critical_alert(
+    bot: Bot,
+    server: Server,
+    extra: dict[str, Any],
+    usage: Any,
+) -> None:
+    """Retry critical 90% alert if a HOSTING_TRAFFIC_LIMIT server was auto-disabled before alert delivery."""
+    alert_cycle = extra.get("hosting_alert_cycle")
+    if not (
+        usage.limit_gb is not None
+        and usage.pct >= 90.0
+        and int(extra.get("hosting_alert_level", 0) or 0) < 90
+        and (alert_cycle is None or alert_cycle == usage.current_cycle)
+    ):
+        return
+    sent_ok = False
+    try:
+        sent_ok = await _send_admin_alert_msg(
+            bot,
+            _format_hosting_traffic_alert(ALERT_SERVER_HOSTING_TRAFFIC_CRITICAL, server.name, usage),
+            reply_markup=get_admin_node_keyboard(server.id),
+        )
+    except Exception as exc:
+        logger.error(
+            "Failed to retry hosting traffic critical alert for server %d: %s",
+            server.id,
+            exc,
+        )
+    if sent_ok:
+        async with session_scope() as session:
+            fresh = await get_server_by_id(session, server.id, for_update=True)
+            if fresh and getattr(fresh, "disabled_reason", None) == "HOSTING_TRAFFIC_LIMIT":
+                fresh_extra = dict(fresh.extra_data or {})
+                fresh_extra["hosting_alert_level"] = 90
+                fresh_extra["hosting_alert_cycle"] = usage.current_cycle
+                await update_server(session, fresh, extra_data=fresh_extra)
+                server.extra_data = fresh_extra
+
+
 async def _try_reenable_hosting_limit_server(
     bot: Bot,
     server: Server,
@@ -614,42 +667,7 @@ async def _try_reenable_hosting_limit_server(
         and usage.current_cycle != alert_cycle
         and usage.pct < 90.0
     ):
-        # Retry critical 90% alert delivery if the server was auto-disabled while alert delivery failed.
-        if (
-            usage.limit_gb is not None
-            and int(extra.get("hosting_alert_level", 0) or 0) < 90
-            and (alert_cycle is None or alert_cycle == usage.current_cycle)
-        ):
-            used_gb = usage.host_gb
-            used_gb_fmt = f"{int(round(used_gb))}" if abs(used_gb - round(used_gb)) < 0.05 else f"{used_gb:.1f}"
-            unit_label = "ГБ" if usage.unit == "gb" else "ГиБ"
-            sent_ok = False
-            try:
-                sent_ok = await _send_admin_alert_msg(
-                    bot,
-                    ALERT_SERVER_HOSTING_TRAFFIC_CRITICAL.format(
-                        server_name=safe(server.name),
-                        used_gb=used_gb_fmt,
-                        limit_gb=usage.limit_gb,
-                        unit_label=unit_label,
-                    ),
-                    reply_markup=get_admin_node_keyboard(server.id),
-                )
-            except Exception as exc:
-                logger.error(
-                    "Failed to retry hosting traffic critical alert for server %d: %s",
-                    server.id,
-                    exc,
-                )
-            if sent_ok:
-                async with session_scope() as session:
-                    fresh = await get_server_by_id(session, server.id, for_update=True)
-                    if fresh and getattr(fresh, "disabled_reason", None) == "HOSTING_TRAFFIC_LIMIT":
-                        fresh_extra = dict(fresh.extra_data or {})
-                        fresh_extra["hosting_alert_level"] = 90
-                        fresh_extra["hosting_alert_cycle"] = usage.current_cycle
-                        await update_server(session, fresh, extra_data=fresh_extra)
-                        server.extra_data = fresh_extra
+        await _retry_hosting_limit_critical_alert(bot, server, extra, usage)
         return False, st, False
 
     re_enabled = False
@@ -924,8 +942,15 @@ async def _evaluate_ru_hub_bridge_health(
                             entry["partial_failed_exits"] = failed_exits
                             if partial_fails >= REQUIRED_BRIDGE_FAILS:
                                 last_partial_alert = entry.get("last_partial_alert_at")
+                                prev_failed_set = (
+                                    {str(t).strip() for t in prev_failed_exits if str(t).strip()}
+                                    if isinstance(prev_failed_exits, list)
+                                    else set()
+                                )
+                                has_new_failed_exit = bool(set(failed_exits) - prev_failed_set)
                                 if (
-                                    not isinstance(last_partial_alert, (int, float))
+                                    has_new_failed_exit
+                                    or not isinstance(last_partial_alert, (int, float))
                                     or (now_wall - float(last_partial_alert)) >= OUTAGE_REMINDER_INTERVAL_SECONDS
                                 ):
                                     bridge_alerts_to_send.append((
@@ -1595,12 +1620,8 @@ async def _evaluate_disk_and_hosting_limits(
     extra = dict(server.extra_data or {})
     usage = get_server_hosting_usage(extra)
     if usage.limit_gb is not None:
-        limit_gb = usage.limit_gb
         current_cycle = usage.current_cycle
         pct = usage.pct
-        used_gb = usage.host_gb
-        used_gb_fmt = f"{int(round(used_gb))}" if abs(used_gb - round(used_gb)) < 0.05 else f"{used_gb:.1f}"
-        unit_label = "ГБ" if usage.unit == "gb" else "ГиБ"
 
         alert_cycle = extra.get("hosting_alert_cycle")
         alert_level = int(extra.get("hosting_alert_level", 0) or 0)
@@ -1616,21 +1637,15 @@ async def _evaluate_disk_and_hosting_limits(
             should_disable = True
             new_alert_level = 90
             hosting_alert_to_send = {
-                "text": ALERT_SERVER_HOSTING_TRAFFIC_CRITICAL.format(
-                    server_name=safe(server.name),
-                    used_gb=used_gb_fmt,
-                    limit_gb=limit_gb,
-                    unit_label=unit_label,
+                "text": _format_hosting_traffic_alert(
+                    ALERT_SERVER_HOSTING_TRAFFIC_CRITICAL, server.name, usage
                 ),
             }
         elif pct >= 80.0 and alert_level < 80:
             new_alert_level = 80
             hosting_alert_to_send = {
-                "text": ALERT_SERVER_HOSTING_TRAFFIC_WARN.format(
-                    server_name=safe(server.name),
-                    used_gb=used_gb_fmt,
-                    limit_gb=limit_gb,
-                    unit_label=unit_label,
+                "text": _format_hosting_traffic_alert(
+                    ALERT_SERVER_HOSTING_TRAFFIC_WARN, server.name, usage
                 ),
             }
         elif pct < 80.0 and alert_level > 0:
@@ -1824,6 +1839,7 @@ async def _persist_server_health_and_epoch(
     }
 
     current_col_role = str(server.role or "").strip().lower()
+    reported_role: str | None = None
     role_mismatch_blocked = False
     if is_healthy and is_xray_node and xray_data and (xray_data.get("role") or xray_data.get("capabilities")):
         reported_role = extract_reported_v2_role(xray_data)
@@ -1843,7 +1859,6 @@ async def _persist_server_health_and_epoch(
     if is_healthy:
         update_kwargs["last_successful_check"] = now_utc()
         if is_xray_node and xray_data and (xray_data.get("role") or xray_data.get("capabilities")):
-            reported_role = extract_reported_v2_role(xray_data)
             if reported_role and reported_role != current_col_role and not role_mismatch_blocked:
                 update_kwargs["role"] = reported_role
             if not role_mismatch_blocked:

@@ -78,6 +78,37 @@ def expected_wi_inbound_tags(xhttp_locations: list | None) -> set[str]:
     return tags
 
 
+def _wi_inbounds_match(tags: set[str], exp_inbounds: set[str]) -> bool:
+    if exp_inbounds:
+        return exp_inbounds.issubset(tags)
+    return any(t.startswith("just1k-wl-") or t == "just1k-wl-default" for t in tags)
+
+
+async def refresh_hub_epoch_if_fenced(
+    xray_client: XrayNodeClient,
+    srv_id: int,
+    api_url: str,
+    api_key: str,
+    expected_epoch: str | None,
+) -> None:
+    """Refresh stored server epoch after a FENCED response if DB still holds expected_epoch."""
+    try:
+        is_h, fresh_ep, h_data = await xray_client.check_health(api_url, api_key)
+        if is_h and fresh_ep and fresh_ep != expected_epoch:
+            from database.connection import session_scope
+
+            async with session_scope() as ep_sess:
+                srv_obj = await ep_sess.get(Server, srv_id, with_for_update=True)
+                if srv_obj is not None and srv_obj.xray_instance_epoch == expected_epoch:
+                    srv_obj.xray_instance_epoch = fresh_ep
+                    if h_data:
+                        srv_obj.xray_instance_boot_id = h_data.get("boot_id")
+                        srv_obj.xray_instance_starttime = h_data.get("starttime")
+                    await ep_sess.flush()
+    except Exception as ep_exc:
+        logger.debug("WI epoch refresh after FENCED failed for hub %s: %s", srv_id, ep_exc)
+
+
 def is_wi_subscription_effectively_active(
     sub: WhiteInternetSubscription,
     user: User | None,
@@ -416,10 +447,8 @@ class WhiteInternetService:
             return
         if not force and (sub.last_synced_version or 0) >= (sub.desired_version or 1):
             return
-        if reason == "feed_resync":
-            if sub.id in _FEED_RESYNC_COOLDOWN:
-                return
-            _FEED_RESYNC_COOLDOWN[sub.id] = True
+        if reason == "feed_resync" and sub.id in _FEED_RESYNC_COOLDOWN:
+            return
         hubs = hub_nodes if hub_nodes is not None else await cls.get_configured_hub_nodes(session)
         target_hubs = [
             (
@@ -434,6 +463,8 @@ class WhiteInternetService:
         ]
         if not target_hubs:
             return
+        if reason == "feed_resync":
+            _FEED_RESYNC_COOLDOWN[sub.id] = True
 
         from database.connection import queue_post_commit_task, session_scope
 
@@ -934,14 +965,7 @@ class WhiteInternetService:
                             present_tags = {
                                 tag for tag, present in inb_map.items() if present
                             } if isinstance(inb_map, dict) else set()
-                            inbounds_ok = (
-                                exp_inbounds.issubset(present_tags)
-                                if exp_inbounds
-                                else any(
-                                    t.startswith("just1k-wl-") or t == "just1k-wl-default"
-                                    for t in present_tags
-                                )
-                            )
+                            inbounds_ok = _wi_inbounds_match(present_tags, exp_inbounds)
                             all_matched = (
                                 client_inv.get("all_inbounds_matched", True) is not False
                                 if isinstance(client_inv, dict)
@@ -978,21 +1002,9 @@ class WhiteInternetService:
                     elif sync_res == SyncResult.FENCED:
                         hub_ok = False
                         hub_err = err_msg or "sync_fenced"
-                        try:
-                            is_h, fresh_ep, h_data = await xray_client.check_health(api_url, api_key)
-                            if is_h and fresh_ep and fresh_ep != node_epoch:
-                                from database.connection import session_scope
-
-                                async with session_scope() as ep_sess:
-                                    srv_obj = await ep_sess.get(Server, srv_id, with_for_update=True)
-                                    if srv_obj is not None and srv_obj.xray_instance_epoch == node_epoch:
-                                        srv_obj.xray_instance_epoch = fresh_ep
-                                        if h_data:
-                                            srv_obj.xray_instance_boot_id = h_data.get("boot_id")
-                                            srv_obj.xray_instance_starttime = h_data.get("starttime")
-                                        await ep_sess.flush()
-                        except Exception as ep_exc:
-                            logger.debug("WI epoch refresh after FENCED failed for hub %s: %s", srv_id, ep_exc)
+                        await refresh_hub_epoch_if_fenced(
+                            xray_client, srv_id, api_url, api_key, node_epoch
+                        )
                     elif sync_res == SyncResult.APPLIED:
                         verified_epoch = getattr(resp, "verified_epoch", None)
                         if node_epoch and verified_epoch and verified_epoch != node_epoch:
@@ -1002,15 +1014,9 @@ class WhiteInternetService:
                             v_inbounds = {
                                 str(t) for t in (getattr(resp, "verified_inbounds", None) or [])
                             }
-                            inbounds_ok = (
-                                exp_inbounds.issubset(v_inbounds)
-                                if exp_inbounds
-                                else any(
-                                    t.startswith("just1k-wl-") or t == "just1k-wl-default"
-                                    for t in v_inbounds
-                                )
-                            )
-                            if not bool(resp.all_inbounds_verified) or not inbounds_ok:
+                            if not bool(resp.all_inbounds_verified) or not _wi_inbounds_match(
+                                v_inbounds, exp_inbounds
+                            ):
                                 hub_ok = False
                                 hub_err = "verified_inbounds_incomplete"
                     else:
@@ -1071,25 +1077,9 @@ class WhiteInternetService:
                             elif disp_res == SyncResult.FENCED:
                                 hub_ok = False
                                 hub_err = disp_err or "displaced_sync_fenced"
-                                try:
-                                    is_h, fresh_ep, h_data = await xray_client.check_health(api_url, api_key)
-                                    if is_h and fresh_ep and fresh_ep != node_epoch:
-                                        from database.connection import session_scope
-
-                                        async with session_scope() as ep_sess:
-                                            srv_obj = await ep_sess.get(Server, srv_id, with_for_update=True)
-                                            if srv_obj is not None and srv_obj.xray_instance_epoch == node_epoch:
-                                                srv_obj.xray_instance_epoch = fresh_ep
-                                                if h_data:
-                                                    srv_obj.xray_instance_boot_id = h_data.get("boot_id")
-                                                    srv_obj.xray_instance_starttime = h_data.get("starttime")
-                                                await ep_sess.flush()
-                                except Exception as ep_exc:
-                                    logger.debug(
-                                        "WI epoch refresh after displaced FENCED failed for hub %s: %s",
-                                        srv_id,
-                                        ep_exc,
-                                    )
+                                await refresh_hub_epoch_if_fenced(
+                                    xray_client, srv_id, api_url, api_key, node_epoch
+                                )
                             elif disp_res == SyncResult.APPLIED:
                                 disp_verified_epoch = getattr(disp_resp, "verified_epoch", None)
                                 if node_epoch and disp_verified_epoch and disp_verified_epoch != node_epoch:
@@ -1099,15 +1089,9 @@ class WhiteInternetService:
                                     disp_inbounds = {
                                         str(t) for t in (getattr(disp_resp, "verified_inbounds", None) or [])
                                     }
-                                    disp_inbounds_ok = (
-                                        exp_inbounds.issubset(disp_inbounds)
-                                        if exp_inbounds
-                                        else any(
-                                            t.startswith("just1k-wl-") or t == "just1k-wl-default"
-                                            for t in disp_inbounds
-                                        )
-                                    )
-                                    if not bool(disp_resp.all_inbounds_verified) or not disp_inbounds_ok:
+                                    if not bool(disp_resp.all_inbounds_verified) or not _wi_inbounds_match(
+                                        disp_inbounds, exp_inbounds
+                                    ):
                                         hub_ok = False
                                         hub_err = "displaced_verified_inbounds_incomplete"
                             else:

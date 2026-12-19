@@ -1064,8 +1064,8 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
     if (checkBtn) {
         checkBtn.addEventListener("click", async () => {
             await withButtonLoading(checkBtn, "Проверка...", async () => {
+                const startedEpoch = checkEpoch;
                 try {
-                    const startedEpoch = checkEpoch;
                     const res = await api.checkNode(node.id);
                     const checkResult = res && res.check && typeof res.check === "object" ? res.check : null;
                     if (checkBtn.isConnected) {
@@ -1101,7 +1101,7 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
                         showToast(failCheck.error, "error");
                     }
                     if (typeof onNodeChecked === "function") {
-                        onNodeChecked(null, failCheck, checkEpoch);
+                        onNodeChecked(null, failCheck, startedEpoch);
                     }
                 }
             });
