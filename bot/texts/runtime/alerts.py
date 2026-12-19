@@ -140,7 +140,7 @@ ALERT_BRIDGE_PARTIAL_EXIT_PROBLEM = """⚠️ <b>Частичный сбой в�
 🇪🇺 Внешний шлюз: <b>{eu_name}</b> (ID: {eu_id}, <code>{eu_ip}</code>)
 Не прошли проверку: <code>{failed_exits}</code>
 
-ℹ️ <i>Внешний шлюз в целом доступен и оставлен в рабочей топологии, но часть выходных узлов за ним не отвечает.</i>"""
+ℹ️ <i>{status_note}</i>"""
 
 ALERT_SERVER_LAST_APPLY_FAILED = """⚠️ <b>Ошибка применения конфигурации на сервере</b>
 

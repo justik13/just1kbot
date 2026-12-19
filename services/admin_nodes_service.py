@@ -31,6 +31,7 @@ from database.repositories.servers_repo import (
     get_server_by_id,
     get_server_role,
     get_server_xray_api_url,
+    has_caps_telemetry,
     is_eu_hub_enabled,
     merge_v2_extra_data,
     prune_ru_hub_bridge_state,
@@ -423,6 +424,7 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
 
     changed_eu_ids: list[int] = []
     role_changed_ids: list[int] = []
+    exit_loc_changed_ids: list[int] = []
     async with session_scope() as session:
         for server_id, probe_ok, health_data, status_data in sorted(results, key=lambda r: r[0]):
             payload = health_data if isinstance(health_data, dict) else status_data
@@ -447,9 +449,7 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
             role_mismatch_blocked = False
             if probe_ok and (
                 payload.get("role")
-                or payload.get("capabilities")
-                or payload.get("services")
-                or payload.get("modules")
+                or has_caps_telemetry(payload)
             ):
                 reported_role = extract_reported_v2_role(payload)
                 current_role = str(srv.role or "").strip().lower()
@@ -481,36 +481,41 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                             current_role or "none",
                             reported_role,
                         )
-                    can_update_caps = not has_assigned_role or reported_role == current_role
+                    can_update_caps = (
+                        (not has_assigned_role or reported_role == current_role)
+                        and reported_role in V2_NODE_ROLES
+                    )
                     effective_role_for_caps = (
                         update_kwargs.get("role")
                         or (current_role if has_assigned_role else None)
                         or get_server_role(srv)
                     )
-                    has_caps_telemetry = any(
-                        k in payload for k in ("capabilities", "services", "modules")
-                    )
+                    caps_telemetry_present = has_caps_telemetry(payload)
                     derived_caps = derive_v2_capabilities(
                         None, payload, role=effective_role_for_caps
                     )
                     norm_derived_caps = sorted(
                         {str(c).strip().lower() for c in derived_caps if isinstance(c, str) and c.strip()}
                     )
-                    if norm_derived_caps and norm_derived_caps != norm_existing_caps:
+                    if (
+                        norm_derived_caps
+                        and norm_derived_caps != norm_existing_caps
+                        and (
+                            caps_telemetry_present
+                            or not norm_existing_caps
+                            or effective_role_for_caps != "ru_hub"
+                        )
+                    ):
                         if not can_update_caps:
                             logger.warning(
                                 "Live refresh blocked capabilities overwrite for server %d (%s): reported role missing/unknown for assigned role %s (reported caps %s vs assigned %s)",
                                 server_id,
                                 srv.name,
-                                current_role,
+                                current_role or "none",
                                 norm_derived_caps,
                                 norm_existing_caps,
                             )
-                        elif (
-                            has_caps_telemetry
-                            or not norm_existing_caps
-                            or effective_role_for_caps != "ru_hub"
-                        ):
+                        else:
                             update_kwargs["capabilities"] = derived_caps
                             logger.info(
                                 "Live refresh updated DB capabilities for server %d (%s): %s -> %s",
@@ -520,12 +525,18 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                                 norm_derived_caps,
                             )
             prev_extra = srv.extra_data
+            prev_loc_code = (
+                str(prev_extra.get("location_code") or "").strip().lower()
+                if isinstance(prev_extra, dict)
+                else ""
+            )
             extra_patch = _build_v2_extra_patch(prev_extra, status_data, health_data)
             if not probe_ok or role_mismatch_blocked:
                 extra_patch.pop("role", None)
             if extra_patch:
                 next_extra = apply_v2_extra_patch(prev_extra, extra_patch)
-                update_kwargs["extra_data"] = next_extra
+                if next_extra != prev_extra:
+                    update_kwargs["extra_data"] = next_extra
                 if (
                     get_server_role(srv) == "eu_hub"
                     and _has_effective_eu_bridge_cfg_change(prev_extra, next_extra)
@@ -546,6 +557,14 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                 if exit_extra.get("location_code") != unique_loc:
                     exit_extra["location_code"] = unique_loc
                     update_kwargs["extra_data"] = exit_extra
+            next_extra_final = update_kwargs.get("extra_data")
+            next_loc_code = (
+                str(next_extra_final.get("location_code") or "").strip().lower()
+                if isinstance(next_extra_final, dict)
+                else prev_loc_code
+            )
+            if effective_role == "exit_node" and next_loc_code != prev_loc_code:
+                exit_loc_changed_ids.append(server_id)
             if probe_ok:
                 update_kwargs["last_successful_check"] = now_utc()
 
@@ -561,7 +580,7 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
 
         nodes = await list_nodes(session)
 
-    if changed_eu_ids or role_changed_ids:
+    if changed_eu_ids or role_changed_ids or exit_loc_changed_ids:
         from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
 
         try:
@@ -767,7 +786,16 @@ async def _ensure_unique_exit_location_code(
     candidate = f"{base_code}{server_id}"[:32]
     if candidate not in taken:
         return candidate
-    return f"exit{server_id}"
+    fallback = f"exit{server_id}"[:32]
+    if fallback not in taken:
+        return fallback
+    suffix = 2
+    while True:
+        suffix_str = f"_{suffix}"
+        candidate = f"exit{server_id}"[: 32 - len(suffix_str)] + suffix_str
+        if candidate not in taken:
+            return candidate
+        suffix += 1
 
 
 async def discover_and_add_node(
