@@ -7,6 +7,7 @@ import ipaddress
 import logging
 import re
 import socket
+import time
 from typing import Any
 from urllib.parse import urlparse
 
@@ -520,6 +521,157 @@ async def refresh_nodes() -> dict[str, Any]:
     """Probe active reachable v2 nodes outside DB transaction, persist fresh telemetry, and return nodes + probe summary."""
     async with _get_refresh_lock():
         return await _execute_refresh_nodes()
+
+
+_checking_node_ids: set[int] = set()
+_SAFE_CHECK_TELEMETRY_KEYS = (
+    "system_load",
+    "disk_usage",
+    "module_errors",
+    "last_apply",
+    "ssl_cert",
+    "modules",
+)
+
+
+def _format_single_check_error(
+    status_code: int,
+    core_running: bool | None,
+    grpc_ok: bool | None,
+    raw_err: str | None,
+    source: str,
+) -> str | None:
+    if status_code == 503:
+        if core_running is True and grpc_ok is True:
+            return "HTTP 503: не завершена синхронизация epoch на ноде"
+        if core_running is False or grpc_ok is False:
+            return "HTTP 503: ядро или gRPC не готовы"
+        return raw_err or "HTTP 503: сервис на ноде недоступен"
+    if status_code == 401:
+        return "HTTP 401: неверный API-ключ"
+    if status_code == 429:
+        return "HTTP 429: временная блокировка на ноде из-за частых ошибок ключа"
+    if source == "status" and status_code == 404:
+        return "Эндпоинт /v1/health не найден, метаданные получены через /v1/node/status"
+    if raw_err:
+        return raw_err
+    return f"HTTP {status_code}" if status_code else "Нода недоступна"
+
+
+async def check_single_node(server_id: int) -> dict[str, Any]:
+    """Probe a single node (including disabled) without changing active/health state or topology."""
+    if server_id in _checking_node_ids:
+        raise AdminNodeServiceError("Проверка этой ноды уже выполняется", status_code=409)
+
+    _checking_node_ids.add(server_id)
+    try:
+        try:
+            async with session_scope() as session:
+                server = await get_server_by_id(session, server_id, for_update=False)
+                if server is None:
+                    raise AdminNodeServiceError("Node not found", status_code=404)
+                probe_url = get_server_xray_api_url(server)
+                raw_api_url = server.api_url
+                api_key = server.api_key
+                node_snapshot = serialize_server_node(server)
+        except AdminNodeServiceError:
+            raise
+        except RuntimeError as exc:
+            logger.error("Failed to decrypt node %d credentials during check: %s", server_id, exc)
+            raise AdminNodeServiceError("Не удалось расшифровать ключ доступа ноды", status_code=500) from exc
+
+        if not probe_url or not api_key:
+            raise AdminNodeServiceError("У ноды не заданы api_url или api_key", status_code=400)
+
+        started = time.monotonic()
+        if not await is_safe_url(probe_url):
+            return {
+                "node": node_snapshot,
+                "check": {
+                    "ok": False,
+                    "http_status": 0,
+                    "core_running": None,
+                    "grpc_ok": None,
+                    "error": "Небезопасный или недопустимый URL ноды",
+                    "latency_ms": max(0, int(round((time.monotonic() - started) * 1000))),
+                    "checked_at": now_utc().isoformat(),
+                    "source": "none",
+                },
+            }
+
+        async with XrayNodeClient(timeout=5.0, max_retries=0) as client:
+            health_ok, status_code, health_data, health_err = await client.check_health_detailed(
+                probe_url, api_key, timeout=5.0
+            )
+            source = "health" if isinstance(health_data, dict) else "none"
+            telemetry_payload: dict[str, Any] | None = health_data if isinstance(health_data, dict) else None
+            fallback_err: str | None = None
+
+            if status_code == 404 or (status_code == 200 and not isinstance(health_data, dict)):
+                st_ok, st_data, st_err = await client.get_node_status(probe_url, api_key, timeout=5.0)
+                if st_ok and isinstance(st_data, dict):
+                    telemetry_payload = st_data
+                    source = "status"
+                elif st_err:
+                    fallback_err = st_err
+
+        latency_ms = max(0, int(round((time.monotonic() - started) * 1000)))
+        raw_core = health_data.get("xray_running") if isinstance(health_data, dict) else None
+        raw_grpc = health_data.get("grpc_ok") if isinstance(health_data, dict) else None
+        core_running = raw_core if isinstance(raw_core, bool) else None
+        grpc_ok = raw_grpc if isinstance(raw_grpc, bool) else None
+        error_msg = None if health_ok else _format_single_check_error(
+            status_code, core_running, grpc_ok, health_err or fallback_err, source
+        )
+
+        try:
+            async with session_scope() as session:
+                srv = await get_server_by_id(session, server_id, for_update=True)
+                if srv is None:
+                    raise AdminNodeServiceError("Node not found", status_code=404)
+                same_target = (
+                    srv.api_url == raw_api_url
+                    and get_server_xray_api_url(srv) == probe_url
+                    and srv.api_key == api_key
+                )
+                if same_target and isinstance(telemetry_payload, dict):
+                    extra = dict(srv.extra_data) if isinstance(srv.extra_data, dict) else {}
+                    changed = False
+                    for key in _SAFE_CHECK_TELEMETRY_KEYS:
+                        if key not in telemetry_payload:
+                            continue
+                        val = telemetry_payload[key]
+                        if not isinstance(val, dict):
+                            continue
+                        if key != "module_errors" and not val:
+                            continue
+                        if extra.get(key) != val:
+                            extra[key] = val
+                            changed = True
+                    if changed:
+                        srv = await update_server(session, srv, extra_data=extra)
+                serialized = serialize_server_node(srv)
+        except AdminNodeServiceError:
+            raise
+        except RuntimeError as exc:
+            logger.error("Failed to decrypt node %d credentials after check: %s", server_id, exc)
+            raise AdminNodeServiceError("Не удалось расшифровать ключ доступа ноды", status_code=500) from exc
+
+        return {
+            "node": serialized,
+            "check": {
+                "ok": bool(health_ok),
+                "http_status": status_code,
+                "core_running": core_running,
+                "grpc_ok": grpc_ok,
+                "error": error_msg,
+                "latency_ms": latency_ms,
+                "checked_at": now_utc().isoformat(),
+                "source": source,
+            },
+        }
+    finally:
+        _checking_node_ids.discard(server_id)
 
 
 async def _ensure_unique_exit_location_code(

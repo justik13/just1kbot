@@ -117,6 +117,7 @@ const appState = {
     nodesLoaded: false,
     nodesLastProbeAt: null,
     nodesLastProbeSummary: null,
+    nodeCheckResults: {},
     selectedNodeId: null,
     pendingSubscriptionNodeId: null,
     usersData: null,
@@ -387,7 +388,33 @@ async function _renderAdminView(options = {}) {
             _updateTelegramBackButton(onBack);
             const { renderNodeDetailView } = await _loadAdminModule("nodeDetail");
             if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
-            renderNodeDetailView(root, node, onBack, _reloadNodesAndRender, appState.nodes || [], appState.onOpenSubscription);
+            const onNodeChecked = (updatedNode, checkResult) => {
+                const idx = appState.nodes.findIndex((n) => n.id === node.id);
+                if (idx < 0) return;
+                if (updatedNode && typeof updatedNode === "object" && updatedNode.id === node.id) {
+                    appState.nodes[idx] = updatedNode;
+                }
+                if (checkResult && typeof checkResult === "object") {
+                    appState.nodeCheckResults[node.id] = checkResult;
+                }
+                if (
+                    appState.mode === "admin" &&
+                    appState.adminTab === "nodes" &&
+                    appState.selectedNodeId === node.id
+                ) {
+                    _renderAdminView();
+                }
+            };
+            renderNodeDetailView(
+                root,
+                node,
+                onBack,
+                _reloadNodesAndRender,
+                appState.nodes || [],
+                appState.onOpenSubscription,
+                appState.nodeCheckResults[node.id] || null,
+                onNodeChecked
+            );
             window.scrollTo(0, 0);
             return;
         }
@@ -705,9 +732,11 @@ async function _reloadNodesAndRender({ skipRender = false, removeNodeId = null, 
     const seq = _tabSwitchSeq;
     if (removeNodeId != null) {
         appState.nodes = appState.nodes.filter((n) => n.id !== removeNodeId);
+        delete appState.nodeCheckResults[removeNodeId];
     }
     try {
         const res = probe ? await api.refreshNodes() : await api.listNodes();
+        if (seq !== _tabSwitchSeq || appState.mode !== "admin") return false;
         appState.nodes = res.nodes || [];
         appState.nodesLoaded = true;
         if (probe) {
@@ -718,7 +747,6 @@ async function _reloadNodesAndRender({ skipRender = false, removeNodeId = null, 
             appState.nodesLastProbeSummary = null;
             appState.nodesLastProbeAt = null;
         }
-        if (seq !== _tabSwitchSeq || appState.mode !== "admin") return false;
     } catch (err) {
         if (err && err.code === "init_data_expired") return false;
         if (seq !== _tabSwitchSeq || appState.mode !== "admin") return false;
