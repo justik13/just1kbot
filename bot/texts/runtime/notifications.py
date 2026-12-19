@@ -64,10 +64,10 @@ NOTIFY_AUTORENEW_STATUS_OFF = "\n\nАвтопродление: <b>выключе
 NOTIFY_AUTORENEW_STATUS_PAUSED = "\n\nАвтопродление: <b>приостановлено</b>."
 NOTIFY_AUTORENEW_STATUS_ON_OK = (
     "\n\nАвтопродление: <b>включено</b>, продлится само "
-    "(<b>{due_rub} ₽</b> с баланса, доступно <b>{available_rub} ₽</b>)."
+    "(<b>{due_rub} ₽</b> с баланса{combined_note}, доступно <b>{available_rub} ₽</b>)."
 )
 NOTIFY_AUTORENEW_STATUS_ON_SHORTFALL = (
     "\n\nАвтопродление: <b>включено</b>, но не хватает <b>{shortfall_rub} ₽</b> "
-    "(нужно <b>{due_rub} ₽</b>, на балансе <b>{available_rub} ₽</b>{debt_part})."
+    "(нужно <b>{due_rub} ₽</b>{combined_note}, на балансе <b>{available_rub} ₽</b>{debt_part})."
 )
 NOTIFY_AUTORENEW_STATUS_ON_GENERIC = "\n\nАвтопродление: <b>включено</b>."

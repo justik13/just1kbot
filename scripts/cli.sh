@@ -1144,11 +1144,12 @@ cmd_update_post() {
     else
         dc_up --remove-orphans
         if [[ "$need_caddy_recreate" == "true" ]]; then
-            if docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+            local caddy_val_out=""
+            if caddy_val_out="$(docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile 2>&1)"; then
                 info "Обновлён Caddyfile — пересоздаю контейнер caddy для подхвата нового inode..."
                 dc_up --no-deps --force-recreate caddy || warn "Не удалось пересоздать контейнер caddy; продолжаю диагностику..."
             else
-                warn "Валидация нового Caddyfile не прошла — пропускаю пересоздание caddy, чтобы сохранить текущий сервис."
+                warn "Валидация нового Caddyfile не прошла — пропускаю пересоздание caddy, чтобы сохранить текущий сервис. Детали: ${caddy_val_out}"
             fi
         fi
     fi

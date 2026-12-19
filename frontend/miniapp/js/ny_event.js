@@ -551,6 +551,7 @@ const _modal = {
     closeTimer: null,
     escBound: false,
     viewedSent: false,
+    viewedInFlight: false,
 };
 
 function _cancelModalAnimations() {
@@ -933,12 +934,16 @@ export function openNyEventModal({ nyEvent, devices = [], onUpdated = null, onGo
         });
     }
 
-    if (!_modal.viewedSent) {
+    if (!_modal.viewedSent && !_modal.viewedInFlight) {
+        _modal.viewedInFlight = true;
         void api.markNyEventViewed()
             .then(() => {
                 _modal.viewedSent = true;
             })
-            .catch(() => {});
+            .catch(() => {})
+            .finally(() => {
+                _modal.viewedInFlight = false;
+            });
     }
 
     _renderNyModal(true);
@@ -946,6 +951,7 @@ export function openNyEventModal({ nyEvent, devices = [], onUpdated = null, onGo
 
 export function resetNyEventSessionState() {
     _modal.viewedSent = false;
+    _modal.viewedInFlight = false;
 }
 
 function _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices) {
