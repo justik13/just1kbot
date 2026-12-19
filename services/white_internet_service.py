@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from cachetools import TTLCache
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
@@ -50,6 +51,7 @@ from utils.datetime_helpers import now_utc
 logger = logging.getLogger(__name__)
 
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
+_FEED_RESYNC_COOLDOWN: TTLCache[int, bool] = TTLCache(maxsize=2048, ttl=90.0)
 
 
 async def cancel_wi_background_tasks() -> None:
@@ -414,6 +416,10 @@ class WhiteInternetService:
             return
         if not force and (sub.last_synced_version or 0) >= (sub.desired_version or 1):
             return
+        if reason == "feed_resync":
+            if sub.id in _FEED_RESYNC_COOLDOWN:
+                return
+            _FEED_RESYNC_COOLDOWN[sub.id] = True
         hubs = hub_nodes if hub_nodes is not None else await cls.get_configured_hub_nodes(session)
         target_hubs = [
             (
@@ -566,7 +572,7 @@ class WhiteInternetService:
         await session.flush()
 
         await cls.queue_inline_sync(
-            session, sub, reason="purchase", hub_nodes=hub_nodes, force=True
+            session, sub, reason="purchase", hub_nodes=None, force=True
         )
         logger.info(
             "White Internet subscription purchased: user_id=%s, sub_id=%s, days=%s, devices=%s",
@@ -634,7 +640,7 @@ class WhiteInternetService:
         )
 
         await session.flush()
-        await cls.queue_inline_sync(session, renewed, reason="renew", hub_nodes=hub_nodes)
+        await cls.queue_inline_sync(session, renewed, reason="renew", hub_nodes=None)
 
         logger.info(
             "White Internet subscription renewed: user_id=%s, sub_id=%s, days=%s",
@@ -694,7 +700,7 @@ class WhiteInternetService:
             session,
             updated_sub,
             reason="add_slot",
-            hub_nodes=hub_nodes,
+            hub_nodes=None,
             force=True,
         )
 
@@ -752,7 +758,7 @@ class WhiteInternetService:
         )
 
         await session.flush()
-        await cls.queue_inline_sync(session, sub, reason="topup", hub_nodes=hub_nodes)
+        await cls.queue_inline_sync(session, sub, reason="topup", hub_nodes=None)
 
         logger.info(
             "White Internet traffic topped up: user_id=%s, sub_id=%s, pack_gb=%s",
@@ -979,7 +985,7 @@ class WhiteInternetService:
 
                                 async with session_scope() as ep_sess:
                                     srv_obj = await ep_sess.get(Server, srv_id, with_for_update=True)
-                                    if srv_obj is not None:
+                                    if srv_obj is not None and srv_obj.xray_instance_epoch == node_epoch:
                                         srv_obj.xray_instance_epoch = fresh_ep
                                         if h_data:
                                             srv_obj.xray_instance_boot_id = h_data.get("boot_id")
@@ -1072,7 +1078,7 @@ class WhiteInternetService:
 
                                         async with session_scope() as ep_sess:
                                             srv_obj = await ep_sess.get(Server, srv_id, with_for_update=True)
-                                            if srv_obj is not None:
+                                            if srv_obj is not None and srv_obj.xray_instance_epoch == node_epoch:
                                                 srv_obj.xray_instance_epoch = fresh_ep
                                                 if h_data:
                                                     srv_obj.xray_instance_boot_id = h_data.get("boot_id")
@@ -1084,7 +1090,27 @@ class WhiteInternetService:
                                         srv_id,
                                         ep_exc,
                                     )
-                            elif disp_res != SyncResult.APPLIED:
+                            elif disp_res == SyncResult.APPLIED:
+                                disp_verified_epoch = getattr(disp_resp, "verified_epoch", None)
+                                if node_epoch and disp_verified_epoch and disp_verified_epoch != node_epoch:
+                                    hub_ok = False
+                                    hub_err = "displaced_verified_epoch_mismatch"
+                                elif hasattr(disp_resp, "all_inbounds_verified"):
+                                    disp_inbounds = {
+                                        str(t) for t in (getattr(disp_resp, "verified_inbounds", None) or [])
+                                    }
+                                    disp_inbounds_ok = (
+                                        exp_inbounds.issubset(disp_inbounds)
+                                        if exp_inbounds
+                                        else any(
+                                            t.startswith("just1k-wl-") or t == "just1k-wl-default"
+                                            for t in disp_inbounds
+                                        )
+                                    )
+                                    if not bool(disp_resp.all_inbounds_verified) or not disp_inbounds_ok:
+                                        hub_ok = False
+                                        hub_err = "displaced_verified_inbounds_incomplete"
+                            else:
                                 hub_ok = False
                                 hub_err = disp_err or f"displaced_sync_{disp_res}"
                         except Exception as exc:
@@ -1177,12 +1203,21 @@ class WhiteInternetService:
             locked_sub = await white_internet_repo.get_subscription_with_lock(write_sess, sub_id)
             if locked_sub is None:
                 return False
-            if bump_ver is not None and bump_ver >= (locked_sub.desired_version or 1):
-                retry_version = bump_ver + 1
-                locked_sub.desired_version = retry_version
-                locked_sub.last_sync_error = err_summary or "already_newer_mismatch"
-                await write_sess.flush()
-            elif all_ok and (locked_sub.desired_version or 1) == target_version:
+            cur_desired = int(locked_sub.desired_version or 1)
+            if bump_ver is not None and bump_ver >= cur_desired:
+                if cur_desired == target_version:
+                    retry_version = bump_ver + 1
+                    locked_sub.desired_version = retry_version
+                    locked_sub.last_sync_error = err_summary or "already_newer_mismatch"
+                    await write_sess.flush()
+                else:
+                    # Snapshot is stale because desired_version moved concurrently; bump version
+                    # so the next reconcile pass re-reads fresh DB state before syncing.
+                    locked_sub.desired_version = bump_ver + 1
+                    locked_sub.last_sync_error = err_summary or "already_newer_superseded"
+                    await write_sess.flush()
+                    return False
+            elif all_ok and cur_desired == target_version:
                 locked_sub.last_synced_version = target_version
                 locked_sub.last_sync_error = None
                 locked_sub.last_synced_at = now_utc()
@@ -1550,7 +1585,7 @@ class WhiteInternetService:
                 session,
                 sub,
                 reason=f"admin_extend:{days}",
-                hub_nodes=hub_nodes,
+                hub_nodes=None,
             )
 
         return True, "ok", sub

@@ -1306,20 +1306,28 @@ class VlessSubscriptionService:
         # If node reported version conflict, bump version past the node's stored version before retrying.
         state_superseded = False
         if needs_bump_min_ver is not None:
+            orig_sub_version = sub_version
+
             async def _bump_version(tx_session: AsyncSession) -> tuple[int, bool]:
-                locked_sub = await vless_subscription_repo.bump_subscription_version(
-                    tx_session,
-                    sub_id,
-                    min_version=needs_bump_min_ver,
+                locked_sub = await vless_subscription_repo.lock_subscription_with_user(
+                    tx_session, sub_id
                 )
                 if locked_sub is None:
-                    return sub_version, True
+                    return orig_sub_version, True
+                cur_ver = int(getattr(locked_sub, "version", 1) or 1)
                 if (
-                    str(getattr(locked_sub, "uuid", "") or "") != expected_uuid
+                    cur_ver != orig_sub_version
+                    or str(getattr(locked_sub, "uuid", "") or "") != expected_uuid
                     or bool(getattr(locked_sub, "is_active", False)) != expected_is_active
                 ):
-                    return sub_version, True
-                return int(locked_sub.version or max(sub_version + 1, needs_bump_min_ver)), False
+                    if needs_bump_min_ver > cur_ver:
+                        locked_sub.version = int(needs_bump_min_ver)
+                        await tx_session.flush()
+                    return orig_sub_version, True
+                next_ver = max(cur_ver + 1, int(needs_bump_min_ver))
+                locked_sub.version = next_ver
+                await tx_session.flush()
+                return next_ver, False
 
             if session is None:
                 async with session_scope() as bump_session:
@@ -1512,12 +1520,25 @@ class VlessSubscriptionService:
                             "is_active": True,
                             "version": s_ver,
                             "service": "vless",
+                            **({"expected_node_epoch": node_epoch} if node_epoch else {}),
                         }
                         for target_uuid, target_email, s_ver, _u_id, _s_id in sub_tasks
                     ]
-                    batch_supported, batch_succeeded, batch_failed = await node_client.batch_sync_clients(
-                        target[0][1], target[0][2], batch_payload
-                    )
+                    batch_supported = True
+                    batch_succeeded: set[str] = set()
+                    batch_failed: dict[str, str] = {}
+                    for chunk_start in range(0, len(batch_payload), 500):
+                        chunk = batch_payload[chunk_start : chunk_start + 500]
+                        c_supported, c_succeeded, c_failed = await node_client.batch_sync_clients(
+                            target[0][1], target[0][2], chunk
+                        )
+                        if not c_supported:
+                            batch_supported = False
+                            break
+                        batch_succeeded.update(c_succeeded)
+                        batch_failed.update(c_failed)
+                        if not c_succeeded and is_node_wide_batch_failure(c_failed):
+                            break
 
                 node_wide_failure = (
                     batch_supported
@@ -1634,14 +1655,25 @@ class VlessSubscriptionService:
                         "is_active": False,
                         "version": r_ver,
                         "service": "vless",
+                        **({"expected_node_epoch": node_epoch} if node_epoch else {}),
                     }
                     for r_uuid, r_ver in dedup_revoke.items()
                 ]
                 try:
+                    rev_supported = True
+                    rev_failed: dict[str, str] = {}
                     async with get_xray_node_client(timeout=30.0) as node_client:
-                        rev_supported, _rev_succeeded, rev_failed = await node_client.batch_sync_clients(
-                            target[0][1], target[0][2], revoke_payload
-                        )
+                        for chunk_start in range(0, len(revoke_payload), 500):
+                            chunk = revoke_payload[chunk_start : chunk_start + 500]
+                            c_sup, _c_ok, c_failed = await node_client.batch_sync_clients(
+                                target[0][1], target[0][2], chunk
+                            )
+                            if not c_sup:
+                                rev_supported = False
+                                break
+                            rev_failed.update(c_failed)
+                            if not _c_ok and is_node_wide_batch_failure(c_failed):
+                                break
                     if not rev_supported:
                         for r_uuid, r_ver in dedup_revoke.items():
                             rev_res = await cls._execute_deprovision_on_nodes(
@@ -1665,12 +1697,21 @@ class VlessSubscriptionService:
             if not has_failures and synced_count == total_eligible:
                 async with session_scope() as session:
                     server = await session.get(Server, srv_id, with_for_update=True)
-                    if server and server.xray_instance_epoch:
+                    if server and server.xray_instance_epoch and (
+                        not node_epoch or server.xray_instance_epoch == node_epoch
+                    ):
                         extra = dict(server.extra_data or {})
                         extra["vless_synced_epoch"] = server.xray_instance_epoch
                         server.extra_data = extra
                         flag_modified(server, "extra_data")
                         await session.flush()
+                    elif server and node_epoch and server.xray_instance_epoch != node_epoch:
+                        logger.warning(
+                            "Skipped stamping vless_synced_epoch for server %s: epoch changed during bootstrap (%s -> %s)",
+                            srv_id,
+                            node_epoch,
+                            server.xray_instance_epoch,
+                        )
             else:
                 logger.warning(
                     "Bootstrap partial for server %s: synced %d of %d eligible (failures=%s). Will retry on next sweep.",

@@ -1032,7 +1032,6 @@ async def serve_unified_subscription_feed(
                     is_new_device
                     or vless_sub.last_synced_at is None
                     or (now - vless_sub.last_synced_at).total_seconds() > 1800
-                    or bool(getattr(vless_sub, "pending_revoked_uuids", None))
                     or (last_synced_version is not None and last_synced_version < current_version)
                 )
                 if needs_sync:
@@ -1069,7 +1068,7 @@ async def serve_unified_subscription_feed(
 
                 last_wi_synced_ver = getattr(wi_sub, "last_synced_version", None)
                 cur_wi_ver = getattr(wi_sub, "desired_version", 1) or 1
-                if is_new_device:
+                if is_new_device and device_client_uuid:
                     wi_sub.desired_version = cur_wi_ver + 1
                     cur_wi_ver = wi_sub.desired_version
                     await session.flush()
