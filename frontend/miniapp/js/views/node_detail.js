@@ -587,7 +587,9 @@ function _openEditModal(node, onDone) {
                 await api.patchNode(node.id, payload);
                 showToast("Параметры обновлены");
                 close();
-                await onDone();
+                await onDone(
+                    payload.api_url || payload.api_key ? { clearCheckNodeId: node.id } : undefined
+                );
             } catch (err) {
                 showToast(err.message || "Ошибка обновления", "error");
             }
@@ -1065,11 +1067,13 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
                 try {
                     const res = await api.checkNode(node.id);
                     const checkResult = res && res.check && typeof res.check === "object" ? res.check : null;
-                    if (checkResult && checkResult.ok) {
-                        const ms = Number(checkResult.latency_ms || 0);
-                        showToast(`Нода #${node.id}: связь есть${ms > 0 ? ` (${ms} мс)` : ""}`);
-                    } else {
-                        showToast((checkResult && checkResult.error) || "Проверка не пройдена", "warn");
+                    if (checkBtn.isConnected) {
+                        if (checkResult && checkResult.ok) {
+                            const ms = Number(checkResult.latency_ms || 0);
+                            showToast(`Нода #${node.id}: связь есть${ms > 0 ? ` (${ms} мс)` : ""}`);
+                        } else {
+                            showToast((checkResult && checkResult.error) || "Проверка не пройдена", "warn");
+                        }
                     }
                     if (typeof onNodeChecked === "function") {
                         onNodeChecked(res && res.node ? res.node : node, checkResult);
@@ -1077,7 +1081,9 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
                 } catch (err) {
                     if (err && err.code === "init_data_expired") return;
                     if (err && err.status === 409) {
-                        showToast(err.message || "Проверка уже выполняется", "warn");
+                        if (checkBtn.isConnected) {
+                            showToast(err.message || "Проверка уже выполняется", "warn");
+                        }
                         return;
                     }
                     const failCheck = {
@@ -1090,7 +1096,9 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
                         checked_at: new Date().toISOString(),
                         source: "none",
                     };
-                    showToast(failCheck.error, "error");
+                    if (checkBtn.isConnected) {
+                        showToast(failCheck.error, "error");
+                    }
                     if (typeof onNodeChecked === "function") {
                         onNodeChecked(null, failCheck);
                     }

@@ -290,8 +290,13 @@ class XrayNodeClient:
         if not is_ok and err is None:
             if status_code == 200 and payload is None:
                 err = "Некорректный JSON в ответе /v1/health"
-            elif status_code == 200:
+            elif status_code == 200 and (
+                payload.get("xray_running") is not True or payload.get("grpc_ok") is not True
+            ):
                 err = "Агент ответил, но ядро или gRPC не готовы"
+            elif status_code == 200:
+                raw_status = sanitize_short(str(payload.get("status") or ""), limit=40)
+                err = f"Агент ответил со статусом {raw_status or 'неизвестно'}"
         return is_ok, status_code, payload, err
 
     async def batch_sync_clients(

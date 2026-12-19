@@ -728,11 +728,14 @@ async function _renderAdminView(options = {}) {
     }
 }
 
-async function _reloadNodesAndRender({ skipRender = false, removeNodeId = null, probe = false } = {}) {
+async function _reloadNodesAndRender({ skipRender = false, removeNodeId = null, probe = false, clearCheckNodeId = null } = {}) {
     const seq = _tabSwitchSeq;
     if (removeNodeId != null) {
         appState.nodes = appState.nodes.filter((n) => n.id !== removeNodeId);
         delete appState.nodeCheckResults[removeNodeId];
+    }
+    if (clearCheckNodeId != null) {
+        delete appState.nodeCheckResults[clearCheckNodeId];
     }
     try {
         const res = probe ? await api.refreshNodes() : await api.listNodes();

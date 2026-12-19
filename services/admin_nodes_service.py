@@ -540,6 +540,7 @@ def _format_single_check_error(
     grpc_ok: bool | None,
     raw_err: str | None,
     source: str,
+    fallback_err: str | None = None,
 ) -> str | None:
     if status_code == 503:
         if core_running is True and grpc_ok is True:
@@ -553,6 +554,9 @@ def _format_single_check_error(
         return "HTTP 429: временная блокировка на ноде из-за частых ошибок ключа"
     if source == "status" and status_code == 404:
         return "Эндпоинт /v1/health не найден, метаданные получены через /v1/node/status"
+    if source == "none" and fallback_err:
+        base = raw_err or (f"HTTP {status_code}" if status_code else "Ошибка /v1/health")
+        return f"{base}; fallback /v1/node/status: {fallback_err}"
     if raw_err:
         return raw_err
     return f"HTTP {status_code}" if status_code else "Нода недоступна"
@@ -577,6 +581,8 @@ async def check_single_node(server_id: int) -> dict[str, Any]:
         except AdminNodeServiceError:
             raise
         except RuntimeError as exc:
+            if not str(exc).startswith("CRITICAL:"):
+                raise
             logger.error("Failed to decrypt node %d credentials during check: %s", server_id, exc)
             raise AdminNodeServiceError("Не удалось расшифровать ключ доступа ноды", status_code=500) from exc
 
@@ -621,7 +627,7 @@ async def check_single_node(server_id: int) -> dict[str, Any]:
         core_running = raw_core if isinstance(raw_core, bool) else None
         grpc_ok = raw_grpc if isinstance(raw_grpc, bool) else None
         error_msg = None if health_ok else _format_single_check_error(
-            status_code, core_running, grpc_ok, health_err or fallback_err, source
+            status_code, core_running, grpc_ok, health_err, source, fallback_err=fallback_err
         )
 
         try:
@@ -654,6 +660,8 @@ async def check_single_node(server_id: int) -> dict[str, Any]:
         except AdminNodeServiceError:
             raise
         except RuntimeError as exc:
+            if not str(exc).startswith("CRITICAL:"):
+                raise
             logger.error("Failed to decrypt node %d credentials after check: %s", server_id, exc)
             raise AdminNodeServiceError("Не удалось расшифровать ключ доступа ноды", status_code=500) from exc
 
