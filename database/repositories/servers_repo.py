@@ -154,6 +154,13 @@ def prune_ru_hub_bridge_state(
     return changed
 
 
+_ALLOWED_CAPS_BY_ROLE: dict[str, set[str]] = {
+    "ru_hub": {"ru_hub", "vless", "xray_vless", WHITE_INTERNET_CAPABILITY},
+    "eu_hub": {"eu_hub", "bridge_hub"},
+    "exit_node": {"exit_node"},
+}
+
+
 def derive_v2_capabilities(
     status_data: dict | None = None,
     health_data: dict | None = None,
@@ -161,13 +168,18 @@ def derive_v2_capabilities(
     """Derive canonical Server.capabilities list from v2 node /status and /health responses."""
     caps: list[str] = []
 
-    def _add(cap: str) -> None:
-        if cap and cap not in caps:
-            caps.append(cap)
-
     status_d = status_data if isinstance(status_data, dict) else {}
     health_d = health_data if isinstance(health_data, dict) else {}
     role = str(status_d.get("role") or health_d.get("role") or "").strip().lower()
+    allowed_for_role = _ALLOWED_CAPS_BY_ROLE.get(role)
+
+    def _add(cap: str) -> None:
+        if not cap or cap in caps:
+            return
+        if allowed_for_role is not None and cap not in allowed_for_role:
+            return
+        caps.append(cap)
+
     if role in V2_NODE_ROLES:
         _add(role)
 
@@ -720,6 +732,8 @@ async def update_server_health_snapshot(
             flag_modified(current, "extra_data")
         elif hasattr(current, key):
             setattr(current, key, value)
+            if key == "capabilities":
+                flag_modified(current, "capabilities")
 
     await session.flush()
     await session.refresh(current)

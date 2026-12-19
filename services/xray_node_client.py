@@ -27,6 +27,8 @@ NODE_WIDE_BATCH_FAILURE_PREFIXES: tuple[str, ...] = (
     "Node epoch is unavailable",
     "No managed Xray inbounds",
     "Client store corrupted",
+    "Epoch fencing failed",
+    "epoch_drift_during_mutation",
 )
 
 
@@ -514,27 +516,43 @@ async def deprovision_stale_uuids_on_server(
             item["expected_node_epoch"] = node_epoch
         batch_payload.append(item)
 
-    batch_supported, batch_succeeded, batch_failed = await client.batch_sync_clients(
-        api_url, api_key, batch_payload
-    )
+    _STALE_BATCH_CHUNK_SIZE = 500
+    batch_supported = True
+    batch_succeeded: set[str] = set()
+    batch_failed: dict[str, str] = {}
+    node_wide_aborted = False
+    for idx in range(0, len(batch_payload), _STALE_BATCH_CHUNK_SIZE):
+        chunk = batch_payload[idx : idx + _STALE_BATCH_CHUNK_SIZE]
+        supported, chunk_ok, chunk_fail = await client.batch_sync_clients(
+            api_url, api_key, chunk
+        )
+        if not supported:
+            batch_supported = False
+            break
+        batch_succeeded.update(chunk_ok)
+        batch_failed.update(chunk_fail)
+        if chunk_fail and not chunk_ok and is_node_wide_batch_failure(chunk_fail):
+            node_wide_aborted = True
+            break
+
     healed = 0
     if batch_supported:
         healed += len(batch_succeeded)
         if batch_failed:
-            if not batch_succeeded and is_node_wide_batch_failure(batch_failed):
-                logger.warning(
-                    "Aborting %s stale UUID cleanup on server %d due to node-wide batch failure: %s",
-                    service,
-                    server_id,
-                    next(iter(batch_failed.values())),
-                )
-                return healed
             if on_fenced is not None and any(
                 ("fenced" in str(err).lower() or "epoch" in str(err).lower())
                 and not str(err).startswith("Node epoch is unavailable")
                 for err in batch_failed.values()
             ):
                 await on_fenced()
+                return healed
+            if node_wide_aborted or (not batch_succeeded and is_node_wide_batch_failure(batch_failed)):
+                logger.warning(
+                    "Aborting %s stale UUID cleanup on server %d due to node-wide batch failure: %s",
+                    service,
+                    server_id,
+                    next(iter(batch_failed.values())),
+                )
                 return healed
         fallback_stale = [u for u in stale_uuids if u in batch_failed]
     else:

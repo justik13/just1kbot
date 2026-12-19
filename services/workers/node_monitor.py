@@ -1810,6 +1810,13 @@ def _advance_server_health_state(
 
 _ROLE_OVERWRITE_ALERT_COOLDOWN_SECONDS = 6 * 3600.0
 _role_overwrite_alert_cache: dict[tuple[int, str], float] = {}
+_capabilities_overwrite_alert_cache: dict[tuple[int, tuple[str, ...]], float] = {}
+
+
+def _normalize_capabilities(caps: Any) -> list[str]:
+    if not isinstance(caps, (list, tuple, set)):
+        return []
+    return sorted({str(c).strip().lower() for c in caps if isinstance(c, str) and c.strip()})
 
 
 def _has_assigned_v2_role(role: str | None) -> bool:
@@ -1839,14 +1846,27 @@ async def _persist_server_health_and_epoch(
     }
 
     current_col_role = str(server.role or "").strip().lower()
+    has_assigned_role = _has_assigned_v2_role(current_col_role)
+    norm_existing_caps = _normalize_capabilities(server.capabilities)
     reported_role: str | None = None
     role_mismatch_blocked = False
-    if is_healthy and is_xray_node and xray_data and (xray_data.get("role") or xray_data.get("capabilities")):
+    has_role_or_caps_payload = bool(
+        is_healthy
+        and is_xray_node
+        and isinstance(xray_data, dict)
+        and (
+            xray_data.get("role")
+            or xray_data.get("capabilities")
+            or xray_data.get("services")
+            or xray_data.get("modules")
+        )
+    )
+    if has_role_or_caps_payload:
         reported_role = extract_reported_v2_role(xray_data)
         role_mismatch_blocked = bool(
             reported_role
             and reported_role != current_col_role
-            and _has_assigned_v2_role(current_col_role)
+            and has_assigned_role
         )
 
     if is_xray_node and isinstance(xray_data, dict) and xray_data:
@@ -1858,13 +1878,44 @@ async def _persist_server_health_and_epoch(
 
     if is_healthy:
         update_kwargs["last_successful_check"] = now_utc()
-        if is_xray_node and xray_data and (xray_data.get("role") or xray_data.get("capabilities")):
+        if has_role_or_caps_payload:
             if reported_role and reported_role != current_col_role and not role_mismatch_blocked:
                 update_kwargs["role"] = reported_role
             if not role_mismatch_blocked:
                 derived_caps = derive_v2_capabilities(None, xray_data)
-                if derived_caps and sorted(derived_caps) != sorted(server.capabilities or []):
-                    update_kwargs["capabilities"] = derived_caps
+                norm_derived_caps = _normalize_capabilities(derived_caps)
+                if norm_derived_caps and norm_derived_caps != norm_existing_caps:
+                    if has_assigned_role and norm_existing_caps:
+                        logger.warning(
+                            "Node monitor blocked capabilities overwrite for server %d (%s): reported %s vs assigned %s",
+                            server.id,
+                            server.name,
+                            norm_derived_caps,
+                            norm_existing_caps,
+                        )
+                        cap_alert_key = (server.id, tuple(norm_derived_caps))
+                        last_cap_alert = _capabilities_overwrite_alert_cache.get(cap_alert_key)
+                        if (
+                            last_cap_alert is None
+                            or (now_m - last_cap_alert) >= _ROLE_OVERWRITE_ALERT_COOLDOWN_SECONDS
+                        ):
+                            cap_alert_text = (
+                                f"Node {safe(server.name)} (ID {server.id}) reported capabilities "
+                                f"{safe(', '.join(norm_derived_caps))} instead of assigned "
+                                f"{safe(', '.join(norm_existing_caps))}; auto-overwrite was blocked."
+                            )
+                            try:
+                                sent_ok = await _send_admin_alert_msg(
+                                    ctx.bot,
+                                    cap_alert_text,
+                                    reply_markup=get_admin_node_keyboard(server.id),
+                                )
+                                if sent_ok:
+                                    _capabilities_overwrite_alert_cache[cap_alert_key] = now_m
+                            except Exception as alert_exc:
+                                logger.error("Failed to deliver capabilities overwrite alert: %s", alert_exc)
+                    elif not has_assigned_role or reported_role == current_col_role:
+                        update_kwargs["capabilities"] = derived_caps
             if role_mismatch_blocked:
                 logger.warning(
                     "Node monitor blocked role/capabilities overwrite for server %d (%s): reported %s vs assigned %s",
@@ -1905,8 +1956,12 @@ async def _persist_server_health_and_epoch(
         update_kwargs["next_check_at"] = None
 
     applied = False
+    trigger_vless_sync_id: int | None = None
+    trigger_wi_sync_id: int | None = None
     async with session_scope() as session:
         eu_bridge_cfg_changed = False
+        epoch_cas_srv: Server | None = None
+        epoch_prev: str | None = None
         # Monotonic CAS update for Xray generation
         if is_healthy and is_xray_node and xray_epoch:
             prev_epoch = server.xray_instance_epoch
@@ -1922,6 +1977,8 @@ async def _persist_server_health_and_epoch(
                 new_starttime=starttime,
             )
             if cas_ok and updated_srv:
+                epoch_cas_srv = updated_srv
+                epoch_prev = prev_epoch
                 server.xray_instance_epoch = updated_srv.xray_instance_epoch
                 server.xray_instance_boot_id = updated_srv.xray_instance_boot_id
                 server.xray_instance_starttime = updated_srv.xray_instance_starttime
@@ -1954,20 +2011,7 @@ async def _persist_server_health_and_epoch(
                             eu_bridge_cfg_changed = True
                     update_kwargs.pop("extra_data", None)
 
-                # Trigger VLESS / White Internet re-provisioning if epoch changed or is unsynced on an ru_hub
-                if is_vless_sync_target_server(updated_srv):
-                    cur_synced = (dict(updated_srv.extra_data or {})).get("vless_synced_epoch")
-                    if prev_epoch != updated_srv.xray_instance_epoch or cur_synced != updated_srv.xray_instance_epoch:
-                        from services.vless_subscription_service import VlessSubscriptionService
-                        VlessSubscriptionService.sync_all_active_to_server_background(updated_srv.id)
-
-                from database.repositories.servers_repo import is_wi_sync_target_server
-                if is_wi_sync_target_server(updated_srv):
-                    cur_wi_synced = (dict(updated_srv.extra_data or {})).get("wi_synced_epoch")
-                    if prev_epoch != updated_srv.xray_instance_epoch or cur_wi_synced != updated_srv.xray_instance_epoch:
-                        from services.white_internet_service import WhiteInternetService
-                        WhiteInternetService.sync_all_active_to_server_background(updated_srv.id)
-
+        db_server: Server | None = None
         if not hosting_auto_disabled:
             db_server, applied = await update_server_health_snapshot(
                 session,
@@ -2002,31 +2046,43 @@ async def _persist_server_health_and_epoch(
                         ctx.topology_dirty = True
                         eu_bridge_cfg_changed = True
             if applied and expected_health_state != st.health_state:
-                changed_role = get_server_role(db_server or server)
-                if changed_role == "ru_hub":
-                    # UFW allowed_ru_ips on eu_hubs tracks configured (is_active) ru_hubs,
-                    # so transient ru_hub transitions only need a topology sync when the
-                    # ru_hub returns to ONLINE (from PROBLEM or WAITING_CONFIRMATION to receive
-                    # any missed links updates) or transitions to/from MANUAL_DISABLED.
-                    if (
-                        expected_health_state == ServerHealthState.MANUAL_DISABLED
-                        or st.health_state == ServerHealthState.MANUAL_DISABLED
-                        or st.health_state == ServerHealthState.ONLINE
-                    ):
-                        ctx.topology_dirty = True
-                elif (
+                if (
                     expected_health_state == ServerHealthState.MANUAL_DISABLED
                     or st.health_state == ServerHealthState.MANUAL_DISABLED
+                    or st.health_state == ServerHealthState.ONLINE
                 ):
-                    # Configured eu_hubs/exit_nodes remain in links.json during transient health
-                    # flaps; only manual enable/disable transitions alter topology links.
+                    # Configured active nodes remain in links.json during transient health
+                    # flaps; sync on manual enable/disable or when a node returns to ONLINE
+                    # (from PROBLEM/WAITING_CONFIRMATION) so missed links/UFW updates are
+                    # delivered (only_changed=True skips unchanged nodes without restarts).
                     ctx.topology_dirty = True
             if db_server and not applied:
                 st.sync_from_db_server(db_server)
 
+        if epoch_cas_srv is not None:
+            sync_srv = db_server if (applied and db_server is not None) else epoch_cas_srv
+            if is_vless_sync_target_server(sync_srv):
+                cur_synced = (dict(sync_srv.extra_data or {})).get("vless_synced_epoch")
+                if epoch_prev != sync_srv.xray_instance_epoch or cur_synced != sync_srv.xray_instance_epoch:
+                    trigger_vless_sync_id = sync_srv.id
+
+            from database.repositories.servers_repo import is_wi_sync_target_server
+            if is_wi_sync_target_server(sync_srv):
+                cur_wi_synced = (dict(sync_srv.extra_data or {})).get("wi_synced_epoch")
+                if epoch_prev != sync_srv.xray_instance_epoch or cur_wi_synced != sync_srv.xray_instance_epoch:
+                    trigger_wi_sync_id = sync_srv.id
+
         if eu_bridge_cfg_changed:
             ctx.eu_bridge_cfg_changed_ids.add(server.id)
             await clear_eu_bridge_block_state_on_ru_hubs(session, server.id, servers_cache=ctx.servers)
+
+    # Dispatch background re-provisioning strictly after DB commit so workers read updated role/capabilities/epoch.
+    if trigger_vless_sync_id is not None:
+        from services.vless_subscription_service import VlessSubscriptionService
+        VlessSubscriptionService.sync_all_active_to_server_background(trigger_vless_sync_id)
+    if trigger_wi_sync_id is not None:
+        from services.white_internet_service import WhiteInternetService
+        WhiteInternetService.sync_all_active_to_server_background(trigger_wi_sync_id)
 
     return applied
 

@@ -37,7 +37,7 @@ from database.repositories.servers_repo import (
     has_server_bridge_problem,
     has_server_ingress_problem,
 )
-from services.xray_node_client import XrayNodeClient, is_node_wide_batch_failure
+from services.xray_node_client import SyncResult, XrayNodeClient, is_node_wide_batch_failure
 from utils.datetime_helpers import now_utc
 from utils.security import normalize_public_domain
 
@@ -825,10 +825,10 @@ class VlessSubscriptionService:
         return [srv for srv in servers if is_vless_sync_target_server(srv)]
 
     @staticmethod
-    def _extract_node_targets(servers: list[Server]) -> list[tuple[int, str, str]]:
+    def _extract_node_targets(servers: list[Server]) -> list[tuple[int, str, str, str | None]]:
         from database.repositories.servers_repo import get_server_xray_api_url
 
-        targets: list[tuple[int, str, str]] = []
+        targets: list[tuple[int, str, str, str | None]] = []
         for srv in servers:
             api_url = get_server_xray_api_url(srv)
             api_key = srv.api_key
@@ -846,12 +846,12 @@ class VlessSubscriptionService:
                     srv.name,
                 )
                 continue
-            targets.append((srv.id, api_url, api_key))
+            targets.append((srv.id, api_url, api_key, getattr(srv, "xray_instance_epoch", None)))
         return targets
 
     @staticmethod
     async def _execute_sync_to_nodes_with_status(
-        targets: list[tuple[int, str, str]],
+        targets: Sequence[tuple[int, str, str] | tuple[int, str, str, str | None]],
         client_uuid: str,
         desired_active: bool,
         version: int | None = None,
@@ -862,8 +862,10 @@ class VlessSubscriptionService:
         if not targets:
             return {}, None
 
+        from services.white_internet_service import refresh_hub_epoch_if_fenced
+
         async def _sync_one(
-            srv_id: int, api_url: str, api_key: str
+            srv_id: int, api_url: str, api_key: str, expected_node_epoch: str | None
         ) -> tuple[int, bool, int | None]:
             min_bump_version: int | None = None
             try:
@@ -874,6 +876,7 @@ class VlessSubscriptionService:
                         client_uuid=client_uuid,
                         is_active=desired_active,
                         version=version,
+                        expected_node_epoch=expected_node_epoch,
                         idempotency_key=f"vless:{sub_id or user_id or 'anon'}:{client_uuid}:{version}:{desired_active}:{email or ''}",
                         service="vless",
                         email=email,
@@ -882,10 +885,10 @@ class VlessSubscriptionService:
                         ib.lower() for ib in resp.verified_inbounds if isinstance(ib, str)
                     ] if resp.verified_inbounds else []
                     has_vless = any("vless" in ib for ib in verified)
-                    if resp.result == "applied":
+                    if resp.result == SyncResult.APPLIED:
                         ok = has_vless and bool(resp.all_inbounds_verified)
                         return srv_id, ok, None
-                    if resp.result == "already_newer":
+                    if resp.result == SyncResult.ALREADY_NEWER:
                         expected_state = "active" if desired_active else "disabled"
                         actual_state = (resp.raw_data or {}).get("state")
                         match = (actual_state == expected_state)
@@ -904,8 +907,11 @@ class VlessSubscriptionService:
                             and bool(resp.all_inbounds_verified)
                         )
                         return srv_id, ok, min_bump_version
-                    else:
-                        return srv_id, False, None
+                    if resp.result == SyncResult.FENCED and expected_node_epoch:
+                        await refresh_hub_epoch_if_fenced(
+                            client, srv_id, api_url, api_key, expected_node_epoch
+                        )
+                    return srv_id, False, None
             except Exception as exc:
                 logger.warning(
                     "Failed to sync VLESS user %s (sub %s) to server %s: %s",
@@ -917,7 +923,7 @@ class VlessSubscriptionService:
                 return srv_id, False, None
 
         tasks = [
-            _sync_one(t[0], t[1], t[2])
+            _sync_one(t[0], t[1], t[2], t[3] if len(t) > 3 else None)
             for t in targets
         ]
         res_list = await asyncio.gather(*tasks)
@@ -933,7 +939,7 @@ class VlessSubscriptionService:
 
     @staticmethod
     async def _execute_deprovision_on_nodes(
-        targets: list[tuple[int, str, str]],
+        targets: Sequence[tuple[int, str, str] | tuple[int, str, str, str | None]],
         client_uuid: str,
         version: int | None = None,
         services: tuple[str, ...] = ("vless",),
@@ -941,8 +947,10 @@ class VlessSubscriptionService:
         if not targets:
             return {}
 
+        from services.white_internet_service import refresh_hub_epoch_if_fenced
+
         async def _deprov_one(
-            srv_id: int, api_url: str, api_key: str
+            srv_id: int, api_url: str, api_key: str, expected_node_epoch: str | None
         ) -> tuple[int, bool]:
             try:
                 async with XrayNodeClient(timeout=5.0) as client:
@@ -954,6 +962,7 @@ class VlessSubscriptionService:
                             client_uuid=client_uuid,
                             is_active=False,
                             version=version,
+                            expected_node_epoch=expected_node_epoch,
                             idempotency_key=f"{svc}:deprov:{client_uuid}:{version}",
                             service=svc,
                         )
@@ -961,15 +970,22 @@ class VlessSubscriptionService:
                             ib.lower() for ib in resp.verified_inbounds if isinstance(ib, str)
                         ] if resp.verified_inbounds else []
                         inbound_ok = any("vless" in ib for ib in verified) if svc == "vless" else True
-                        if resp.result == "applied":
+                        if resp.result == SyncResult.APPLIED:
                             svc_ok = inbound_ok and bool(resp.all_inbounds_verified)
-                        elif resp.result == "already_newer":
+                        elif resp.result == SyncResult.ALREADY_NEWER:
                             actual_state = (resp.raw_data or {}).get("state")
                             svc_ok = (
                                 inbound_ok
                                 and (actual_state == "disabled")
                                 and bool(resp.all_inbounds_verified)
                             )
+                        elif resp.result == SyncResult.FENCED:
+                            if expected_node_epoch:
+                                await refresh_hub_epoch_if_fenced(
+                                    client, srv_id, api_url, api_key, expected_node_epoch
+                                )
+                            all_ok = False
+                            break
                         else:
                             svc_ok = False
                         if not svc_ok:
@@ -986,7 +1002,7 @@ class VlessSubscriptionService:
                 return srv_id, False
 
         tasks = [
-            _deprov_one(t[0], t[1], t[2])
+            _deprov_one(t[0], t[1], t[2], t[3] if len(t) > 3 else None)
             for t in targets
         ]
         res_list = await asyncio.gather(*tasks)
@@ -1228,34 +1244,44 @@ class VlessSubscriptionService:
             fallback_items_by_srv: dict[int, list[tuple[str, str]]] = {}
 
             if sync_items:
-                batch_payload = [
-                    {
-                        "uuid": target_uuid,
-                        "email": target_email,
-                        "is_active": desired_active,
-                        "version": pass_version,
-                        "service": "vless",
-                    }
-                    for target_uuid, target_email in sync_items
-                ]
+                from services.white_internet_service import refresh_hub_epoch_if_fenced
+
                 expected_uuids = {str(target_uuid).lower() for target_uuid, _ in sync_items}
 
                 async def _batch_one(
-                    srv_id: int, api_url: str, api_key: str
+                    srv_id: int, api_url: str, api_key: str, expected_node_epoch: str | None
                 ) -> tuple[int, str, list[tuple[str, str]]]:
+                    srv_payload = [
+                        {
+                            "uuid": target_uuid,
+                            "email": target_email,
+                            "is_active": desired_active,
+                            "version": pass_version,
+                            "service": "vless",
+                            **({"expected_node_epoch": expected_node_epoch} if expected_node_epoch else {}),
+                        }
+                        for target_uuid, target_email in sync_items
+                    ]
                     try:
                         async with XrayNodeClient(timeout=8.0, max_retries=1) as node_client:
                             supported, succeeded, failed = await node_client.batch_sync_clients(
-                                api_url, api_key, batch_payload, timeout=8.0
+                                api_url, api_key, srv_payload, timeout=8.0
                             )
-                        if not supported:
-                            return srv_id, "fallback", list(sync_items)
-                        if not failed and expected_uuids.issubset(succeeded):
-                            return srv_id, "ok", []
-                        # If the batch HTTP request itself failed at transport/5xx/node-unavailable level,
-                        # do not multiply timeouts or 503s by running per-UUID fallback against the node.
-                        if not succeeded and is_node_wide_batch_failure(failed):
-                            return srv_id, "unreachable", []
+                            if not supported:
+                                return srv_id, "fallback", list(sync_items)
+                            if not failed and expected_uuids.issubset(succeeded):
+                                return srv_id, "ok", []
+                            # If the batch HTTP request itself failed at transport/5xx/epoch-fencing level,
+                            # do not multiply timeouts or 412/503s by running per-UUID fallback against the node.
+                            if not succeeded and is_node_wide_batch_failure(failed):
+                                if expected_node_epoch and any(
+                                    str(err).startswith(("Epoch fencing failed", "epoch_drift_during_mutation"))
+                                    for err in failed.values()
+                                ):
+                                    await refresh_hub_epoch_if_fenced(
+                                        node_client, srv_id, api_url, api_key, expected_node_epoch
+                                    )
+                                return srv_id, "unreachable", []
                         missing_items = [
                             item for item in sync_items if str(item[0]).lower() not in succeeded
                         ]
@@ -1264,7 +1290,9 @@ class VlessSubscriptionService:
                         logger.debug("Batch sync fast-path failed on server %s: %s", srv_id, exc)
                         return srv_id, "unreachable", []
 
-                batch_res = await asyncio.gather(*[_batch_one(t[0], t[1], t[2]) for t in targets])
+                batch_res = await asyncio.gather(
+                    *[_batch_one(t[0], t[1], t[2], t[3] if len(t) > 3 else None) for t in targets]
+                )
                 for srv_id, status_str, missing_items in batch_res:
                     if status_str == "unreachable":
                         pass_results[srv_id] = False
@@ -1429,6 +1457,8 @@ class VlessSubscriptionService:
                             (health_data or {}).get("status") if isinstance(health_data, dict) else None,
                         )
                         return 0
+                    if node_epoch:
+                        target = [(srv_tuple[0], srv_tuple[1], srv_tuple[2], node_epoch)]
             except Exception as e:
                 logger.warning(
                     "Server %s is unreachable during bootstrap pre-flight (%s); deferring sweep",

@@ -584,7 +584,7 @@ async def _reconcile_vless_inventory_drift() -> int:
         logger.warning("Standard inventory drift check aborted (failed to load servers): %s", exc)
         return 0
 
-    targets = [(sid, api_url, api_key, []) for sid, api_url, api_key in raw_targets]
+    targets = [(t[0], t[1], t[2], []) for t in raw_targets]
 
     def _std_managed_ok(managed_inbounds: list) -> bool:
         return (

@@ -445,13 +445,22 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
 
             update_kwargs: dict[str, Any] = {}
             role_mismatch_blocked = False
-            if probe_ok and (payload.get("role") or payload.get("capabilities")):
+            if probe_ok and (
+                payload.get("role")
+                or payload.get("capabilities")
+                or payload.get("services")
+                or payload.get("modules")
+            ):
                 reported_role = extract_reported_v2_role(payload)
                 current_role = str(srv.role or "").strip().lower()
+                has_assigned_role = current_role in V2_NODE_ROLES
+                norm_existing_caps = sorted(
+                    {str(c).strip().lower() for c in (srv.capabilities or []) if isinstance(c, str) and c.strip()}
+                )
                 role_mismatch_blocked = bool(
                     reported_role
                     and reported_role != current_role
-                    and current_role in ("ru_hub", "eu_hub", "exit_node")
+                    and has_assigned_role
                 )
                 if role_mismatch_blocked:
                     logger.warning(
@@ -473,8 +482,20 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                             reported_role,
                         )
                     derived_caps = derive_v2_capabilities(None, payload)
-                    if derived_caps and sorted(derived_caps) != sorted(srv.capabilities or []):
-                        update_kwargs["capabilities"] = derived_caps
+                    norm_derived_caps = sorted(
+                        {str(c).strip().lower() for c in derived_caps if isinstance(c, str) and c.strip()}
+                    )
+                    if norm_derived_caps and norm_derived_caps != norm_existing_caps:
+                        if has_assigned_role and norm_existing_caps:
+                            logger.warning(
+                                "Live refresh blocked capabilities overwrite for server %d (%s): reported %s vs assigned %s",
+                                server_id,
+                                srv.name,
+                                norm_derived_caps,
+                                norm_existing_caps,
+                            )
+                        elif not has_assigned_role or reported_role == current_role:
+                            update_kwargs["capabilities"] = derived_caps
             prev_extra = srv.extra_data
             extra_patch = _build_v2_extra_patch(prev_extra, status_data, health_data)
             if not probe_ok or role_mismatch_blocked:
@@ -487,6 +508,21 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                     and _has_effective_eu_bridge_cfg_change(prev_extra, next_extra)
                 ):
                     changed_eu_ids.append(server_id)
+            effective_role = update_kwargs.get("role") or get_server_role(srv)
+            if effective_role == "exit_node" and (
+                update_kwargs.get("role") == "exit_node" or "location_code" in extra_patch
+            ):
+                exit_extra = dict(
+                    update_kwargs.get("extra_data")
+                    if isinstance(update_kwargs.get("extra_data"), dict)
+                    else (prev_extra if isinstance(prev_extra, dict) else {})
+                )
+                unique_loc = await _ensure_unique_exit_location_code(
+                    session, server_id, exit_extra.get("location_code")
+                )
+                if exit_extra.get("location_code") != unique_loc:
+                    exit_extra["location_code"] = unique_loc
+                    update_kwargs["extra_data"] = exit_extra
             if probe_ok:
                 update_kwargs["last_successful_check"] = now_utc()
 
@@ -626,8 +662,8 @@ async def check_single_node(server_id: int) -> dict[str, Any]:
                     fallback_err = st_err
 
         latency_ms = max(0, int(round((time.monotonic() - started) * 1000)))
-        raw_core = health_data.get("xray_running") if isinstance(health_data, dict) else None
-        raw_grpc = health_data.get("grpc_ok") if isinstance(health_data, dict) else None
+        raw_core = health_data.get("xray_running") if has_valid_health_payload else None
+        raw_grpc = health_data.get("grpc_ok") if has_valid_health_payload else None
         core_running = raw_core if isinstance(raw_core, bool) else None
         grpc_ok = raw_grpc if isinstance(raw_grpc, bool) else None
         error_msg = None if health_ok else _format_single_check_error(
@@ -1114,9 +1150,8 @@ async def update_node_settings(
                 used_bytes = max(0, int(round(float(host_used_gb) * unit_bytes)))
                 extra["host_traffic_cycle"] = curr_cycle
                 extra["host_monthly_traffic_bytes"] = used_bytes
-                if used_bytes == 0 or prev_cycle != curr_cycle:
-                    extra["host_monthly_tx_bytes"] = 0
-                    extra["host_monthly_rx_bytes"] = 0
+                extra["host_monthly_tx_bytes"] = 0
+                extra["host_monthly_rx_bytes"] = 0
                 extra.pop("host_last_tx_bytes", None)
                 extra.pop("host_last_rx_bytes", None)
                 extra.pop("host_last_raw_bytes", None)

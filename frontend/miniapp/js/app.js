@@ -748,9 +748,20 @@ async function _reloadNodesAndRender({ skipRender = false, removeNodeId = null, 
     try {
         const res = probe ? await api.refreshNodes() : await api.listNodes();
         if (seq !== _tabSwitchSeq || appState.mode !== "admin") return false;
+        const prevNodes = appState.nodes || [];
         appState.nodes = res.nodes || [];
         appState.nodesLoaded = true;
         if (probe) {
+            const knownIds = new Set([
+                ...prevNodes.map((n) => String(n.id)),
+                ...appState.nodes.map((n) => String(n.id)),
+                ...Object.keys(appState.nodeCheckResults || {}),
+                ...Object.keys(appState.nodeCheckSeq || {}),
+            ]);
+            appState.nodeCheckResults = {};
+            for (const nid of knownIds) {
+                appState.nodeCheckSeq[nid] = (appState.nodeCheckSeq[nid] || 0) + 1;
+            }
             const probeMeta = res.probe && typeof res.probe === "object" ? res.probe : null;
             appState.nodesLastProbeSummary = probeMeta;
             appState.nodesLastProbeAt = (probeMeta && probeMeta.probed_at) || new Date().toISOString();

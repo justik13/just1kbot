@@ -444,7 +444,7 @@ async def is_eligible_for_referral_first_discount(
                     Order.status == OrderStatus.PAID,
                     Order.amount_rub > 0,
                     func.coalesce(Order.metadata_["operation"].astext, "").notin_(
-                        ("upgrade", "add_device_slot", "topup", "topup_gb")
+                        ("upgrade", "add_device_slot", "topup", "topup_or_device_slot")
                     ),
                 ),
                 and_(

@@ -62,16 +62,20 @@ def validate_yookassa_webhook_payload(payload: object) -> tuple[str, dict, str, 
 T = TypeVar("T")
 _client_session: aiohttp.ClientSession | None = None
 _client_session_factory = None
+_client_session_loop: asyncio.AbstractEventLoop | None = None
 _client_session_lock: asyncio.Lock | None = None
+_client_session_lock_loop: asyncio.AbstractEventLoop | None = None
 
 CHECK_STATUS_TIMEOUT = aiohttp.ClientTimeout(total=7.0, connect=3.0, sock_read=5.0)
 CREATE_PAYMENT_TIMEOUT = aiohttp.ClientTimeout(total=10.0, connect=5.0, sock_read=7.0)
 
 
 def _get_client_session_lock() -> asyncio.Lock:
-    global _client_session_lock
-    if _client_session_lock is None:
+    global _client_session_lock, _client_session_lock_loop
+    loop = asyncio.get_running_loop()
+    if _client_session_lock is None or _client_session_lock_loop is not loop:
         _client_session_lock = asyncio.Lock()
+        _client_session_lock_loop = loop
     return _client_session_lock
 
 
@@ -80,13 +84,15 @@ def _create_tcp_connector() -> aiohttp.TCPConnector:
 
 
 async def _get_client_session() -> aiohttp.ClientSession:
-    global _client_session, _client_session_factory
+    global _client_session, _client_session_factory, _client_session_loop
+    loop = asyncio.get_running_loop()
     session_factory = aiohttp.ClientSession
     is_closed = bool(getattr(_client_session, "closed", True))
     if (
         _client_session is None
         or is_closed
         or _client_session_factory is not session_factory
+        or _client_session_loop is not loop
     ):
         async with _get_client_session_lock():
             is_closed = bool(getattr(_client_session, "closed", True))
@@ -94,8 +100,9 @@ async def _get_client_session() -> aiohttp.ClientSession:
                 _client_session is None
                 or is_closed
                 or _client_session_factory is not session_factory
+                or _client_session_loop is not loop
             ):
-                if _client_session is not None and not is_closed:
+                if _client_session is not None and not is_closed and _client_session_loop is loop:
                     close = getattr(_client_session, "close", None)
                     if close is not None:
                         await close()
@@ -104,17 +111,28 @@ async def _get_client_session() -> aiohttp.ClientSession:
                     timeout=CREATE_PAYMENT_TIMEOUT,
                 )
                 _client_session_factory = session_factory
+                _client_session_loop = loop
     return _client_session
 
 
 async def close_yookassa_client() -> None:
-    global _client_session, _client_session_factory
-    if _client_session is not None and not getattr(_client_session, "closed", False):
+    global _client_session, _client_session_factory, _client_session_loop
+    current_loop: asyncio.AbstractEventLoop | None = None
+    try:
+        current_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+    if (
+        _client_session is not None
+        and not getattr(_client_session, "closed", False)
+        and (_client_session_loop is None or _client_session_loop is current_loop)
+    ):
         close = getattr(_client_session, "close", None)
         if close is not None:
             await close()
     _client_session = None
     _client_session_factory = None
+    _client_session_loop = None
 
 
 class YooKassaErrorKind(str, Enum):

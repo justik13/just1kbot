@@ -499,18 +499,26 @@ class WhiteInternetService:
                 )
                 if locked_sub is None:
                     return
-                if bump_ver is not None and bump_ver >= (locked_sub.desired_version or 1):
+                cur_desired = int(locked_sub.desired_version or 1)
+                if bump_ver is not None and (
+                    bump_ver > cur_desired
+                    or (bump_ver == cur_desired and cur_desired == target_version)
+                ):
                     locked_sub.desired_version = bump_ver + 1
-                    locked_sub.last_sync_error = err_summary or "already_newer_mismatch"
+                    locked_sub.last_sync_error = err_summary or (
+                        "already_newer_mismatch"
+                        if cur_desired == target_version
+                        else "already_newer_superseded"
+                    )
                 elif (
                     all_ok
-                    and (locked_sub.desired_version or 1) == target_version
+                    and cur_desired == target_version
                     and locked_sub.status == WhiteInternetStatus.ACTIVE
                 ):
                     locked_sub.last_synced_version = target_version
                     locked_sub.last_sync_error = None
                     locked_sub.last_synced_at = now_utc()
-                elif err_summary:
+                elif err_summary and cur_desired == target_version:
                     locked_sub.last_sync_error = err_summary
                 await write_sess.flush()
 
@@ -1188,15 +1196,18 @@ class WhiteInternetService:
             if locked_sub is None:
                 return False
             cur_desired = int(locked_sub.desired_version or 1)
-            if bump_ver is not None and bump_ver >= cur_desired:
+            if bump_ver is not None and (
+                bump_ver > cur_desired
+                or (bump_ver == cur_desired and cur_desired == target_version)
+            ):
                 if cur_desired == target_version:
                     retry_version = bump_ver + 1
                     locked_sub.desired_version = retry_version
                     locked_sub.last_sync_error = err_summary or "already_newer_mismatch"
                     await write_sess.flush()
                 else:
-                    # Snapshot is stale because desired_version moved concurrently; bump version
-                    # so the next reconcile pass re-reads fresh DB state before syncing.
+                    # Snapshot is stale because desired_version moved concurrently, and node
+                    # is strictly ahead of cur_desired; bump past bump_ver for next reconcile.
                     locked_sub.desired_version = bump_ver + 1
                     locked_sub.last_sync_error = err_summary or "already_newer_superseded"
                     await write_sess.flush()
@@ -1208,8 +1219,9 @@ class WhiteInternetService:
                 await write_sess.flush()
                 return True
             else:
-                locked_sub.last_sync_error = err_summary or "sync_incomplete"
-                await write_sess.flush()
+                if cur_desired == target_version:
+                    locked_sub.last_sync_error = err_summary or "sync_incomplete"
+                    await write_sess.flush()
                 return False
 
         if retry_version is None:
@@ -1227,19 +1239,28 @@ class WhiteInternetService:
             locked_sub = await white_internet_repo.get_subscription_with_lock(retry_sess, sub_id)
             if locked_sub is None:
                 return False
-            if retry_bump is not None and retry_bump >= (locked_sub.desired_version or 1):
+            cur_desired = int(locked_sub.desired_version or 1)
+            if retry_bump is not None and (
+                retry_bump > cur_desired
+                or (retry_bump == cur_desired and cur_desired == retry_version)
+            ):
                 locked_sub.desired_version = retry_bump + 1
-                locked_sub.last_sync_error = retry_err or "already_newer_mismatch"
+                locked_sub.last_sync_error = retry_err or (
+                    "already_newer_mismatch"
+                    if cur_desired == retry_version
+                    else "already_newer_superseded"
+                )
                 await retry_sess.flush()
                 return False
-            if retry_ok and (locked_sub.desired_version or 1) == retry_version:
+            if retry_ok and cur_desired == retry_version:
                 locked_sub.last_synced_version = retry_version
                 locked_sub.last_sync_error = None
                 locked_sub.last_synced_at = now_utc()
                 await retry_sess.flush()
                 return True
-            locked_sub.last_sync_error = retry_err or "sync_incomplete"
-            await retry_sess.flush()
+            if cur_desired == retry_version:
+                locked_sub.last_sync_error = retry_err or "sync_incomplete"
+                await retry_sess.flush()
             return False
 
     @classmethod
