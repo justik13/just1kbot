@@ -1169,9 +1169,11 @@ cmd_update_post() {
         disconnect_status_ingress_network
         docker compose down
         dc_up --remove-orphans
+    elif [[ "$caddy_valid" != "true" ]]; then
+        dc_up --remove-orphans db bot
     else
         dc_up --remove-orphans
-        if [[ "$need_caddy_recreate" == "true" ]] && [[ "$caddy_valid" == "true" ]]; then
+        if [[ "$need_caddy_recreate" == "true" ]]; then
             info "Обновлён Caddyfile — пересоздаю контейнер caddy для подхвата нового inode..."
             dc_up --no-deps --force-recreate caddy || warn "Не удалось пересоздать контейнер caddy; продолжаю диагностику..."
         fi
@@ -1285,8 +1287,8 @@ cmd_update_post() {
                 local rb_host_inode="" rb_ctr_inode=""
                 rb_host_inode="$(stat -c '%i' Caddyfile 2>/dev/null || true)"
                 rb_ctr_inode="$(docker exec just1kbot_caddy stat -c '%i' /etc/caddy/Caddyfile 2>/dev/null || true)"
-                if [[ -n "$rb_host_inode" ]] && [[ -n "$rb_ctr_inode" ]] && [[ "$rb_host_inode" != "$rb_ctr_inode" ]]; then
-                    info "Caddyfile изменился при откате — пересоздаю контейнер caddy..."
+                if [[ -z "$rb_ctr_inode" ]] || { [[ -n "$rb_host_inode" ]] && [[ "$rb_host_inode" != "$rb_ctr_inode" ]]; }; then
+                    info "Контейнер caddy не запущен или Caddyfile изменился при откате — пересоздаю контейнер caddy..."
                     dc_up --no-deps --force-recreate caddy || true
                 fi
             fi

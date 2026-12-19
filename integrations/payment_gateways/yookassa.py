@@ -123,13 +123,14 @@ async def close_yookassa_client() -> None:
     async with _get_client_session_lock():
         if _client_session_loop is not None and _client_session_loop is not current_loop:
             return
-        if _client_session is not None and not getattr(_client_session, "closed", False):
-            close = getattr(_client_session, "close", None)
-            if close is not None:
-                await close()
+        session_to_close = _client_session
         _client_session = None
         _client_session_factory = None
         _client_session_loop = None
+        if session_to_close is not None and not getattr(session_to_close, "closed", False):
+            close = getattr(session_to_close, "close", None)
+            if close is not None:
+                await close()
 
 
 class YooKassaErrorKind(str, Enum):

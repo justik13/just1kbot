@@ -37,7 +37,12 @@ from database.repositories.servers_repo import (
     has_server_bridge_problem,
     has_server_ingress_problem,
 )
-from services.xray_node_client import SyncResult, XrayNodeClient, is_node_wide_batch_failure
+from services.xray_node_client import (
+    SyncResult,
+    XrayNodeClient,
+    has_batch_timeout_failure,
+    is_node_wide_batch_failure,
+)
 from utils.datetime_helpers import now_utc
 from utils.security import normalize_public_domain
 
@@ -1294,9 +1299,12 @@ class VlessSubscriptionService:
                                         node_client, srv_id, api_url, api_key, expected_node_epoch
                                     )
                                 return srv_id, "unreachable", []
-                            # If the batch HTTP request itself failed at transport/5xx level,
+                            # If the batch HTTP request itself failed at transport/5xx level or hit
+                            # node-side batch_timeout (even with partial succeeded items),
                             # do not multiply timeouts or 503s by running per-UUID fallback against the node.
-                            if not succeeded and is_node_wide_batch_failure(failed):
+                            if has_batch_timeout_failure(failed) or (
+                                not succeeded and is_node_wide_batch_failure(failed)
+                            ):
                                 return srv_id, "unreachable", []
                         missing_items = [
                             item for item in sync_items if str(item[0]).lower() not in succeeded
@@ -1630,6 +1638,7 @@ class VlessSubscriptionService:
 
                 node_wide_failure = batch_supported and (
                     node_wide_aborted
+                    or has_batch_timeout_failure(batch_failed)
                     or (not batch_succeeded and is_node_wide_batch_failure(batch_failed))
                 )
                 if batch_supported and not node_wide_failure:
@@ -1853,10 +1862,14 @@ class VlessSubscriptionService:
                 break
             succeeded.update(c_ok)
             failed.update(c_failed)
-            if any(
-                str(err).startswith(EPOCH_FENCING_ERROR_PREFIXES)
-                for err in c_failed.values()
-            ) or (not c_ok and is_node_wide_batch_failure(c_failed)):
+            if (
+                any(
+                    str(err).startswith(EPOCH_FENCING_ERROR_PREFIXES)
+                    for err in c_failed.values()
+                )
+                or has_batch_timeout_failure(c_failed)
+                or (not c_ok and is_node_wide_batch_failure(c_failed))
+            ):
                 node_wide_aborted = True
                 break
         return supported, succeeded, failed, node_wide_aborted

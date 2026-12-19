@@ -1919,6 +1919,7 @@ async def _persist_server_health_and_epoch(
                 effective_role_for_caps = (
                     update_kwargs.get("role")
                     or (current_col_role if has_assigned_role else None)
+                    or get_server_role(server)
                 )
                 caps_telemetry_present = has_caps_telemetry(xray_data)
                 can_update_caps = (

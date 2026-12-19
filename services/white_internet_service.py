@@ -43,6 +43,7 @@ from services.xray_node_client import (
     SyncResult,
     XrayNodeClient,
     _sanitize_url,
+    has_batch_timeout_failure,
     is_node_wide_batch_failure,
 )
 from utils.admin import is_admin
@@ -425,7 +426,7 @@ class WhiteInternetService:
             return
         if not force and (sub.last_synced_version or 0) >= (sub.desired_version or 1):
             return
-        if reason == "feed_resync" and sub.id in _FEED_RESYNC_COOLDOWN:
+        if reason == "feed_resync" and not force and sub.id in _FEED_RESYNC_COOLDOWN:
             return
         hubs = hub_nodes if hub_nodes is not None else await cls.get_configured_hub_nodes(session)
         target_hubs = [
@@ -458,6 +459,8 @@ class WhiteInternetService:
                 target_version, desired_active, all_uuids, displaced_dev_uuids = sync_inputs
 
             if reason == "feed_resync":
+                if not force and sub_id_snap in _FEED_RESYNC_COOLDOWN:
+                    return
                 _FEED_RESYNC_COOLDOWN[sub_id_snap] = True
             idem_key = None if force else f"{reason}:{sub_id_snap}:{target_version}"
 
@@ -1401,7 +1404,9 @@ class WhiteInternetService:
                             fenced_hit = True
                             node_wide_failure = True
                             break
-                        if not c_succeeded and is_node_wide_batch_failure(c_failed):
+                        if has_batch_timeout_failure(c_failed) or (
+                            not c_succeeded and is_node_wide_batch_failure(c_failed)
+                        ):
                             node_wide_failure = True
                             break
                     if fenced_hit and node_epoch:

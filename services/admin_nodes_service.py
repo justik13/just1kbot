@@ -785,11 +785,12 @@ async def _ensure_unique_exit_location_code(
         base_code = f"exit{server_id}"
     all_srvs = await get_all_servers(session)
     taken = {
-        str((s.extra_data or {}).get("location_code") or "").strip().lower()
+        str(
+            (s.extra_data.get("location_code") if isinstance(s.extra_data, dict) else None)
+            or f"exit{s.id}"
+        ).strip().lower()
         for s in all_srvs
-        if s.id != server_id
-        and get_server_role(s) == "exit_node"
-        and isinstance(s.extra_data, dict)
+        if s.id != server_id and get_server_role(s) == "exit_node"
     }
     if base_code not in taken:
         return base_code

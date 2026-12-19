@@ -34,6 +34,7 @@ NODE_WIDE_BATCH_FAILURE_PREFIXES: tuple[str, ...] = (
     "Node epoch is unavailable",
     "No managed Xray inbounds",
     "Client store corrupted",
+    "batch_timeout:",
     *EPOCH_FENCING_ERROR_PREFIXES,
 )
 
@@ -43,6 +44,13 @@ def is_node_wide_batch_failure(failed: dict[str, Any] | None) -> bool:
     if not failed:
         return False
     return all(str(err).startswith(NODE_WIDE_BATCH_FAILURE_PREFIXES) for err in failed.values())
+
+
+def has_batch_timeout_failure(failed: dict[str, Any] | None) -> bool:
+    """Return True when any item in a batch failed due to node-side batch_timeout."""
+    if not failed:
+        return False
+    return any(str(err).startswith("batch_timeout:") for err in failed.values())
 
 
 def _sanitize_url(url: str) -> str:
@@ -562,7 +570,10 @@ async def deprovision_stale_uuids_on_server(
             break
         batch_succeeded.update(chunk_ok)
         batch_failed.update(chunk_fail)
-        if chunk_fail and not chunk_ok and is_node_wide_batch_failure(chunk_fail):
+        if chunk_fail and (
+            has_batch_timeout_failure(chunk_fail)
+            or (not chunk_ok and is_node_wide_batch_failure(chunk_fail))
+        ):
             node_wide_aborted = True
             break
 
@@ -570,7 +581,11 @@ async def deprovision_stale_uuids_on_server(
     if batch_supported:
         healed += len(batch_succeeded)
         if batch_failed:
-            if node_wide_aborted or (not batch_succeeded and is_node_wide_batch_failure(batch_failed)):
+            if (
+                node_wide_aborted
+                or has_batch_timeout_failure(batch_failed)
+                or (not batch_succeeded and is_node_wide_batch_failure(batch_failed))
+            ):
                 logger.warning(
                     "Aborting %s stale UUID cleanup on server %d due to node-wide batch failure: %s",
                     service,

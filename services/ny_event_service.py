@@ -73,7 +73,9 @@ NY_EVENT_LAUNCH_CURSOR_KEY = "ny2026_launch_last_user_id"
 NY_EVENT_LAUNCH_RETRY_KEY = "ny2026_launch_retry_user_ids"
 _NY_EVENT_LAUNCH_IN_PROCESS_LOCK = asyncio.Lock()
 _NY_EVENT_LAUNCH_MAX_RETRY_ATTEMPTS = 5
+_NY_EVENT_LAUNCH_MAX_OUTAGE_ROLLBACKS = 24
 _NY_EVENT_LAUNCH_RETRY_ATTEMPTS: dict[int, int] = {}
+_ny_event_launch_outage_streak: int = 0
 
 _GIFT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,24}$")
 _CLUB_STATS_CACHE: TTLCache[str, tuple[float, float, float, int]] = TTLCache(
@@ -1702,6 +1704,7 @@ async def maybe_send_ny_event_launch_notifications(
             )
 
         async def _persist_launch_progress(*, finalized: bool) -> None:
+            global _ny_event_launch_outage_streak
             nonlocal pending_blocked_ids, raw_retry_str
             batch_blocked = list(pending_blocked_ids)
             pending_blocked_ids = []
@@ -1710,22 +1713,39 @@ async def maybe_send_ny_event_launch_notifications(
                 run_sent_count == 0
                 and total_blocked_count == 0
                 and transient_fail_count > 0
-                and (last_cursor_id == 0 or has_new_cursor_targets)
+                and (
+                    last_cursor_id == 0
+                    or has_new_cursor_targets
+                    or (prev_sent_count == 0 and len(targets) > 1)
+                )
             )
             if is_total_outage:
                 if finalized:
-                    for uid_snap, prior_attempts in run_attempt_snapshots.items():
-                        if prior_attempts is None:
-                            _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.pop(uid_snap, None)
-                        else:
-                            _NY_EVENT_LAUNCH_RETRY_ATTEMPTS[uid_snap] = prior_attempts
-                    run_attempt_snapshots.clear()
+                    if _ny_event_launch_outage_streak < _NY_EVENT_LAUNCH_MAX_OUTAGE_ROLLBACKS:
+                        _ny_event_launch_outage_streak += 1
+                        for uid_snap, prior_attempts in run_attempt_snapshots.items():
+                            if prior_attempts is None:
+                                _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.pop(uid_snap, None)
+                            else:
+                                _NY_EVENT_LAUNCH_RETRY_ATTEMPTS[uid_snap] = prior_attempts
+                        run_attempt_snapshots.clear()
+                        logger.warning(
+                            "NY2026 launch push had 0 delivered and %s transient failures (outage streak %s/%s); preserving cursor %s for retry",
+                            transient_fail_count,
+                            _ny_event_launch_outage_streak,
+                            _NY_EVENT_LAUNCH_MAX_OUTAGE_ROLLBACKS,
+                            last_cursor_id,
+                        )
+                        return
                     logger.warning(
-                        "NY2026 launch push had 0 delivered and %s transient failures; preserving cursor %s for retry",
+                        "NY2026 launch push exceeded %s consecutive total-outage rollbacks; advancing retry attempts for %s failed targets",
+                        _NY_EVENT_LAUNCH_MAX_OUTAGE_ROLLBACKS,
                         transient_fail_count,
-                        last_cursor_id,
                     )
-                return
+                elif _ny_event_launch_outage_streak < _NY_EVENT_LAUNCH_MAX_OUTAGE_ROLLBACKS:
+                    return
+            else:
+                _ny_event_launch_outage_streak = 0
 
             total_transient_only = (
                 run_sent_count == 0
@@ -1828,6 +1848,7 @@ async def maybe_send_ny_event_launch_notifications(
             if all_done:
                 prev_retry_ids.clear()
                 _NY_EVENT_LAUNCH_RETRY_ATTEMPTS.clear()
+                _ny_event_launch_outage_streak = 0
             else:
                 prev_retry_ids.clear()
                 prev_retry_ids.update(remaining_retry_ids)
