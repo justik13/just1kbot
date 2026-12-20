@@ -508,7 +508,14 @@ async def _reconcile_service_inventory_drift(
                 missing_uuids = expected_active_uuids - node_healthy_uuids
                 if missing_uuids:
                     try:
-                        total_healed += await repair_missing_fn(server_id, missing_uuids)
+                        repair_res = await repair_missing_fn(server_id, missing_uuids)
+                        if isinstance(repair_res, tuple):
+                            repaired_cnt, repair_all_ok = repair_res
+                            total_healed += int(repaired_cnt)
+                            if not repair_all_ok:
+                                sweep_ok = False
+                        else:
+                            total_healed += int(repair_res)
                     except Exception as exc:
                         logger.warning(
                             "Failed repairing missing %s UUIDs on server %d: %s",
@@ -541,7 +548,7 @@ async def _reconcile_service_inventory_drift(
                             server_id,
                         )
                         try:
-                            total_healed += await _disable_orphaned_std_uuids_on_server(
+                            healed_stale = await _disable_orphaned_std_uuids_on_server(
                                 client,
                                 server_id,
                                 api_url,
@@ -551,6 +558,9 @@ async def _reconcile_service_inventory_drift(
                                 node_epoch=node_epoch_str,
                                 service=service,
                             )
+                            total_healed += healed_stale
+                            if healed_stale < len(stale_uuids):
+                                sweep_ok = False
                         except Exception as exc:
                             logger.warning(
                                 "Failed deprovisioning orphaned %s UUIDs on server %d: %s",
@@ -753,8 +763,8 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
         if targets and len(targets) == len(rev_hubs) and sub_items:
             from services.white_internet_service import (
                 is_wi_subscription_effectively_active,
-                refresh_hub_epoch_if_fenced,
             )
+            from services.xray_node_client import refresh_hub_epoch_if_fenced
 
             def _is_revoke_applied_ok(resp_obj: Any, expected_ep: str | None) -> bool:
                 v_ep = getattr(resp_obj, "verified_epoch", None)
@@ -816,6 +826,9 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
                                             if isinstance(raw_v, int) and not isinstance(raw_v, bool)
                                             else 0
                                         )
+                                        if not (inv_ok or raw_v_int > 0):
+                                            hub_ok_all = False
+                                            continue
                                         retry_ver: int | None = None
                                         async with session_scope() as chk_sess:
                                             locked_sub = await white_internet_repo.get_subscription_with_lock(
@@ -887,7 +900,13 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
                                     resp, target_epoch
                                 ):
                                     hub_ok_all = False
-                            except Exception:
+                            except Exception as exc:
+                                logger.warning(
+                                    "WI pending revoke failed for sub %s on hub %s: %s",
+                                    sub_id,
+                                    sid,
+                                    exc,
+                                )
                                 hub_ok_all = False
                         if sub_deleted:
                             break
@@ -1058,16 +1077,19 @@ async def _reconcile_wi_inventory_drift() -> int:
             return exp_tags.issubset(present_tags)
         return any(_is_wi_inbound_tag(str(tag)) for tag in present_tags)
 
-    async def _repair_missing_wi(_server_id: int, missing_uuids: set[str]) -> int:
+    async def _repair_missing_wi(_server_id: int, missing_uuids: set[str]) -> tuple[int, bool]:
         uuid_map = await _collect_expected_active_wi_uuids_map()
         sub_ids = sorted({uuid_map[u] for u in missing_uuids if u in uuid_map})
         repaired = 0
+        all_ok = True
         for sid_sub in sub_ids:
             if await WhiteInternetService.sync_subscription_to_nodes(
                 sid_sub, bypass_idempotency=True
             ):
                 repaired += 1
-        return repaired
+            else:
+                all_ok = False
+        return repaired, all_ok
 
     return await _reconcile_service_inventory_drift(
         service="white_internet",
@@ -1341,7 +1363,7 @@ async def _retry_pending_webhooks(*, bot: Any = None) -> None:
                         if is_old_retry
                         else WebhookInboxStatus.RETRY.value
                     )
-                    if is_old_retry and event == "payment.succeeded":
+                    if is_old_retry and event in ("payment.succeeded", "refund.succeeded"):
                         logger.critical(
                             "[%s] WebhookInbox id=%s (event=%s) expired to DEAD after exception retry window",
                             request_id,
@@ -1351,7 +1373,8 @@ async def _retry_pending_webhooks(*, bot: Any = None) -> None:
                         dead_webhook_alerts.append(
                             f"WebhookInbox id={wh_id} (event={event}, req={request_id}) перешёл в DEAD после исключений (30 мин)."
                         )
-                    _pending_webhook_backoff_cache[wh_id] = time.monotonic()
+                    if not is_old_retry:
+                        _pending_webhook_backoff_cache[wh_id] = time.monotonic()
                     continue
 
                 if inbox_status == WebhookInboxStatus.SUCCEEDED.value:
@@ -1396,7 +1419,7 @@ async def _retry_pending_webhooks(*, bot: Any = None) -> None:
                     )
                     if is_old_retry:
                         row.status = WebhookInboxStatus.DEAD.value
-                        if event == "payment.succeeded" or order is None:
+                        if event in ("payment.succeeded", "refund.succeeded") or order is None:
                             logger.critical(
                                 "[%s] WebhookInbox id=%s (event=%s, order=%s) expired to DEAD after retry window",
                                 request_id,

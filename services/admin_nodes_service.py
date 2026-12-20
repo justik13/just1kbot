@@ -31,6 +31,7 @@ from database.repositories.servers_repo import (
     get_server_by_id,
     get_server_role,
     get_server_xray_api_url,
+    has_caps_telemetry,
     is_eu_hub_enabled,
     merge_v2_extra_data,
     prune_ru_hub_bridge_state,
@@ -423,6 +424,7 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
 
     changed_eu_ids: list[int] = []
     role_changed_ids: list[int] = []
+    exit_loc_changed_ids: list[int] = []
     async with session_scope() as session:
         for server_id, probe_ok, health_data, status_data in sorted(results, key=lambda r: r[0]):
             payload = health_data if isinstance(health_data, dict) else status_data
@@ -447,9 +449,7 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
             role_mismatch_blocked = False
             if probe_ok and (
                 payload.get("role")
-                or payload.get("capabilities")
-                or payload.get("services")
-                or payload.get("modules")
+                or has_caps_telemetry(payload)
             ):
                 reported_role = extract_reported_v2_role(payload)
                 current_role = str(srv.role or "").strip().lower()
@@ -481,36 +481,41 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                             current_role or "none",
                             reported_role,
                         )
-                    can_update_caps = not has_assigned_role or reported_role == current_role
+                    can_update_caps = (
+                        (not has_assigned_role or reported_role == current_role)
+                        and reported_role in V2_NODE_ROLES
+                    )
                     effective_role_for_caps = (
                         update_kwargs.get("role")
                         or (current_role if has_assigned_role else None)
                         or get_server_role(srv)
                     )
-                    has_caps_telemetry = any(
-                        k in payload for k in ("capabilities", "services", "modules")
-                    )
+                    caps_telemetry_present = has_caps_telemetry(payload)
                     derived_caps = derive_v2_capabilities(
                         None, payload, role=effective_role_for_caps
                     )
                     norm_derived_caps = sorted(
                         {str(c).strip().lower() for c in derived_caps if isinstance(c, str) and c.strip()}
                     )
-                    if norm_derived_caps and norm_derived_caps != norm_existing_caps:
+                    if (
+                        norm_derived_caps
+                        and norm_derived_caps != norm_existing_caps
+                        and (
+                            caps_telemetry_present
+                            or not norm_existing_caps
+                            or effective_role_for_caps != "ru_hub"
+                        )
+                    ):
                         if not can_update_caps:
                             logger.warning(
                                 "Live refresh blocked capabilities overwrite for server %d (%s): reported role missing/unknown for assigned role %s (reported caps %s vs assigned %s)",
                                 server_id,
                                 srv.name,
-                                current_role,
+                                current_role or "none",
                                 norm_derived_caps,
                                 norm_existing_caps,
                             )
-                        elif (
-                            has_caps_telemetry
-                            or not norm_existing_caps
-                            or effective_role_for_caps != "ru_hub"
-                        ):
+                        else:
                             update_kwargs["capabilities"] = derived_caps
                             logger.info(
                                 "Live refresh updated DB capabilities for server %d (%s): %s -> %s",
@@ -520,12 +525,18 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                                 norm_derived_caps,
                             )
             prev_extra = srv.extra_data
+            prev_loc_code = (
+                str(prev_extra.get("location_code") or "").strip().lower()
+                if isinstance(prev_extra, dict)
+                else ""
+            )
             extra_patch = _build_v2_extra_patch(prev_extra, status_data, health_data)
             if not probe_ok or role_mismatch_blocked:
                 extra_patch.pop("role", None)
             if extra_patch:
                 next_extra = apply_v2_extra_patch(prev_extra, extra_patch)
-                update_kwargs["extra_data"] = next_extra
+                if next_extra != prev_extra:
+                    update_kwargs["extra_data"] = next_extra
                 if (
                     get_server_role(srv) == "eu_hub"
                     and _has_effective_eu_bridge_cfg_change(prev_extra, next_extra)
@@ -546,6 +557,14 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
                 if exit_extra.get("location_code") != unique_loc:
                     exit_extra["location_code"] = unique_loc
                     update_kwargs["extra_data"] = exit_extra
+            next_extra_final = update_kwargs.get("extra_data")
+            next_loc_code = (
+                str(next_extra_final.get("location_code") or "").strip().lower()
+                if isinstance(next_extra_final, dict)
+                else prev_loc_code
+            )
+            if effective_role == "exit_node" and next_loc_code != prev_loc_code:
+                exit_loc_changed_ids.append(server_id)
             if probe_ok:
                 update_kwargs["last_successful_check"] = now_utc()
 
@@ -561,7 +580,7 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
 
         nodes = await list_nodes(session)
 
-    if changed_eu_ids or role_changed_ids:
+    if changed_eu_ids or role_changed_ids or exit_loc_changed_ids:
         from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
 
         try:
@@ -710,9 +729,19 @@ async def check_single_node(server_id: int) -> dict[str, Any]:
                         if key not in telemetry_payload:
                             continue
                         val = telemetry_payload[key]
+                        if val is None and key in ("last_apply", "ssl_cert"):
+                            if key in extra:
+                                extra.pop(key, None)
+                                changed = True
+                            continue
                         if not isinstance(val, dict):
                             continue
-                        if key != "module_errors" and not val:
+                        if key == "module_errors" and not val:
+                            if extra.get(key):
+                                extra[key] = {}
+                                changed = True
+                            continue
+                        if not val:
                             continue
                         if extra.get(key) != val:
                             extra[key] = val
@@ -756,18 +785,28 @@ async def _ensure_unique_exit_location_code(
         base_code = f"exit{server_id}"
     all_srvs = await get_all_servers(session)
     taken = {
-        str((s.extra_data or {}).get("location_code") or "").strip().lower()
+        str(
+            (s.extra_data.get("location_code") if isinstance(s.extra_data, dict) else None)
+            or f"exit{s.id}"
+        ).strip().lower()
         for s in all_srvs
-        if s.id != server_id
-        and get_server_role(s) == "exit_node"
-        and isinstance(s.extra_data, dict)
+        if s.id != server_id and get_server_role(s) == "exit_node"
     }
     if base_code not in taken:
         return base_code
     candidate = f"{base_code}{server_id}"[:32]
     if candidate not in taken:
         return candidate
-    return f"exit{server_id}"
+    fallback = f"exit{server_id}"[:32]
+    if fallback not in taken:
+        return fallback
+    suffix = 2
+    while True:
+        suffix_str = f"_{suffix}"
+        candidate = f"exit{server_id}"[: 32 - len(suffix_str)] + suffix_str
+        if candidate not in taken:
+            return candidate
+        suffix += 1
 
 
 async def discover_and_add_node(
@@ -1145,6 +1184,21 @@ async def update_node_settings(
                     extra.pop("hosting_alert_cycle", None)
                 else:
                     extra["hosting_limit_gb"] = int(hosting_limit_gb)
+            def _safe_int(raw_val: Any, default: int = 0) -> int:
+                if raw_val is None or isinstance(raw_val, bool):
+                    return default
+                try:
+                    return int(raw_val)
+                except (TypeError, ValueError):
+                    return default
+
+            def _raw_for_mode(tx_val: int, rx_val: int, mode_val: str) -> int:
+                if mode_val == "tx":
+                    return tx_val
+                if mode_val == "rx":
+                    return rx_val
+                return tx_val + rx_val
+
             if (
                 hosting_traffic_mode is not None
                 and extra.get("hosting_traffic_mode") != prev_mode
@@ -1156,28 +1210,56 @@ async def update_node_settings(
                     extra.get("host_monthly_tx_bytes") is not None
                     or extra.get("host_monthly_rx_bytes") is not None
                 ):
-                    tx_b = max(0, int(extra.get("host_monthly_tx_bytes", 0) or 0))
-                    rx_b = max(0, int(extra.get("host_monthly_rx_bytes", 0) or 0))
-                    cur_monthly = extra.get("host_monthly_traffic_bytes")
-                    expected_prev = tx_b if prev_mode == "tx" else (rx_b if prev_mode == "rx" else tx_b + rx_b)
-                    # Preserve manually calibrated offset when stored monthly bytes deviate from raw counters.
-                    if cur_monthly is None or int(cur_monthly or 0) == expected_prev:
-                        norm_m = extra["hosting_traffic_mode"]
-                        extra["host_monthly_traffic_bytes"] = (
-                            tx_b if norm_m == "tx" else (rx_b if norm_m == "rx" else tx_b + rx_b)
-                        )
+                    tx_b = max(0, _safe_int(extra.get("host_monthly_tx_bytes"), 0))
+                    rx_b = max(0, _safe_int(extra.get("host_monthly_rx_bytes"), 0))
+                    expected_prev = _raw_for_mode(tx_b, rx_b, prev_mode)
+                    norm_m = extra["hosting_traffic_mode"]
+                    new_raw = _raw_for_mode(tx_b, rx_b, norm_m)
+                    raw_offset = extra.get("host_traffic_offset_bytes")
+                    if raw_offset is not None:
+                        offset_b = _safe_int(raw_offset, 0)
+                        extra["host_monthly_traffic_bytes"] = max(0, new_raw + offset_b)
+                    else:
+                        cur_monthly = extra.get("host_monthly_traffic_bytes")
+                        if cur_monthly is None:
+                            extra["host_monthly_traffic_bytes"] = new_raw
+                        else:
+                            cur_monthly_int = max(0, _safe_int(cur_monthly, expected_prev))
+                            if cur_monthly_int != expected_prev:
+                                # One-time migration from legacy implicit calibration offset (e.g. prod id=26).
+                                offset_b = cur_monthly_int - expected_prev
+                                extra["host_traffic_offset_bytes"] = offset_b
+                                extra["host_monthly_traffic_bytes"] = max(0, new_raw + offset_b)
+                            else:
+                                extra["host_monthly_traffic_bytes"] = new_raw
             if host_used_gb is not None:
                 eff_reset_day = get_server_hosting_reset_day(extra)
                 curr_cycle = get_hosting_billing_cycle(now_utc(), eff_reset_day)
                 unit_bytes = get_server_hosting_unit_bytes(extra)
                 used_bytes = max(0, int(round(float(host_used_gb) * unit_bytes)))
+                same_cycle = prev_cycle == curr_cycle
                 extra["host_traffic_cycle"] = curr_cycle
                 extra["host_monthly_traffic_bytes"] = used_bytes
-                extra["host_monthly_tx_bytes"] = 0
-                extra["host_monthly_rx_bytes"] = 0
-                extra.pop("host_last_tx_bytes", None)
-                extra.pop("host_last_rx_bytes", None)
-                extra.pop("host_last_raw_bytes", None)
+                if used_bytes == 0 or not same_cycle:
+                    extra["host_monthly_tx_bytes"] = 0
+                    extra["host_monthly_rx_bytes"] = 0
+                    extra["host_traffic_offset_bytes"] = used_bytes
+                    extra.pop("host_last_tx_bytes", None)
+                    extra.pop("host_last_rx_bytes", None)
+                    extra.pop("host_last_raw_bytes", None)
+                else:
+                    tx_b = max(0, _safe_int(extra.get("host_monthly_tx_bytes"), 0))
+                    rx_b = max(0, _safe_int(extra.get("host_monthly_rx_bytes"), 0))
+                    norm_m = get_server_hosting_traffic_mode(extra)
+                    raw_for_mode = _raw_for_mode(tx_b, rx_b, norm_m)
+                    extra["host_monthly_tx_bytes"] = tx_b
+                    extra["host_monthly_rx_bytes"] = rx_b
+                    extra["host_traffic_offset_bytes"] = used_bytes - raw_for_mode
+                    if not server.is_active:
+                        # Drop host_last_* baselines on inactive nodes so re-enabling later doesn't jump with downtime traffic.
+                        extra.pop("host_last_tx_bytes", None)
+                        extra.pop("host_last_rx_bytes", None)
+                        extra.pop("host_last_raw_bytes", None)
             if any(
                 v is not None
                 for v in (

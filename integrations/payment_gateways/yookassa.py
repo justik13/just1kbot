@@ -117,22 +117,20 @@ async def _get_client_session() -> aiohttp.ClientSession:
 
 async def close_yookassa_client() -> None:
     global _client_session, _client_session_factory, _client_session_loop
-    current_loop: asyncio.AbstractEventLoop | None = None
-    try:
-        current_loop = asyncio.get_running_loop()
-    except RuntimeError:
-        current_loop = None
-    if (
-        _client_session is not None
-        and not getattr(_client_session, "closed", False)
-        and (_client_session_loop is None or _client_session_loop is current_loop)
-    ):
-        close = getattr(_client_session, "close", None)
-        if close is not None:
-            await close()
-    _client_session = None
-    _client_session_factory = None
-    _client_session_loop = None
+    current_loop = asyncio.get_running_loop()
+    if _client_session_loop is not None and _client_session_loop is not current_loop:
+        return
+    async with _get_client_session_lock():
+        if _client_session_loop is not None and _client_session_loop is not current_loop:
+            return
+        session_to_close = _client_session
+        _client_session = None
+        _client_session_factory = None
+        _client_session_loop = None
+        if session_to_close is not None and not getattr(session_to_close, "closed", False):
+            close = getattr(session_to_close, "close", None)
+            if close is not None:
+                await close()
 
 
 class YooKassaErrorKind(str, Enum):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 import enum
 import json
@@ -20,15 +19,23 @@ from utils.security import SafeResolver, allow_local_networks
 
 logger = logging.getLogger(__name__)
 
+EPOCH_FENCING_ERROR_PREFIXES: tuple[str, ...] = (
+    "Epoch fencing failed",
+    "epoch_drift_during_mutation",
+)
+
 NODE_WIDE_BATCH_FAILURE_PREFIXES: tuple[str, ...] = (
     "Network failure:",
     "Unexpected failure:",
+    "HTTP 401",
+    "HTTP 403",
+    "HTTP 429",
     "HTTP 5",
     "Node epoch is unavailable",
     "No managed Xray inbounds",
     "Client store corrupted",
-    "Epoch fencing failed",
-    "epoch_drift_during_mutation",
+    "batch_timeout:",
+    *EPOCH_FENCING_ERROR_PREFIXES,
 )
 
 
@@ -37,6 +44,13 @@ def is_node_wide_batch_failure(failed: dict[str, Any] | None) -> bool:
     if not failed:
         return False
     return all(str(err).startswith(NODE_WIDE_BATCH_FAILURE_PREFIXES) for err in failed.values())
+
+
+def has_batch_timeout_failure(failed: dict[str, Any] | None) -> bool:
+    """Return True when any item in a batch failed due to node-side batch_timeout."""
+    if not failed:
+        return False
+    return any(str(err).startswith("batch_timeout:") for err in failed.values())
 
 
 def _sanitize_url(url: str) -> str:
@@ -479,9 +493,35 @@ class XrayNodeClient:
         return False, None, err or f"Node links update failed with HTTP {status_code}"
 
 
-def get_xray_node_client(timeout: float = 10.0) -> XrayNodeClient:
+def get_xray_node_client(timeout: float = 10.0, max_retries: int = 2) -> XrayNodeClient:
     """Return a fresh XrayNodeClient instance."""
-    return XrayNodeClient(timeout=timeout)
+    return XrayNodeClient(timeout=timeout, max_retries=max_retries)
+
+
+async def refresh_hub_epoch_if_fenced(
+    xray_client: XrayNodeClient,
+    srv_id: int,
+    api_url: str,
+    api_key: str,
+    expected_epoch: str | None,
+) -> None:
+    """Refresh stored server epoch after a FENCED response if DB still holds expected_epoch."""
+    try:
+        is_h, fresh_ep, h_data = await xray_client.check_health(api_url, api_key)
+        if is_h and fresh_ep and fresh_ep != expected_epoch:
+            from database.connection import session_scope
+            from database.models import Server
+
+            async with session_scope() as ep_sess:
+                srv_obj = await ep_sess.get(Server, srv_id, with_for_update=True)
+                if srv_obj is not None and srv_obj.xray_instance_epoch == expected_epoch:
+                    srv_obj.xray_instance_epoch = fresh_ep
+                    if h_data:
+                        srv_obj.xray_instance_boot_id = h_data.get("boot_id")
+                        srv_obj.xray_instance_starttime = h_data.get("starttime")
+                    await ep_sess.flush()
+    except Exception as ep_exc:
+        logger.debug("Epoch refresh after FENCED failed for hub %s: %s", srv_id, ep_exc)
 
 
 async def deprovision_stale_uuids_on_server(
@@ -496,7 +536,6 @@ async def deprovision_stale_uuids_on_server(
     node_epoch: str | None = None,
     semaphore: asyncio.Semaphore | None = None,
     lookup_inventory_on_missing_version: bool = False,
-    on_fenced: Callable[[], Awaitable[Any]] | None = None,
 ) -> int:
     """Deprovision stale active UUIDs on a single ru_hub with safe monotonic versioning and epoch guards."""
     version_by_uuid: dict[str, int] = {
@@ -531,7 +570,10 @@ async def deprovision_stale_uuids_on_server(
             break
         batch_succeeded.update(chunk_ok)
         batch_failed.update(chunk_fail)
-        if chunk_fail and not chunk_ok and is_node_wide_batch_failure(chunk_fail):
+        if chunk_fail and (
+            has_batch_timeout_failure(chunk_fail)
+            or (not chunk_ok and is_node_wide_batch_failure(chunk_fail))
+        ):
             node_wide_aborted = True
             break
 
@@ -539,14 +581,11 @@ async def deprovision_stale_uuids_on_server(
     if batch_supported:
         healed += len(batch_succeeded)
         if batch_failed:
-            if on_fenced is not None and any(
-                ("fenced" in str(err).lower() or "epoch" in str(err).lower())
-                and not str(err).startswith("Node epoch is unavailable")
-                for err in batch_failed.values()
+            if (
+                node_wide_aborted
+                or has_batch_timeout_failure(batch_failed)
+                or (not batch_succeeded and is_node_wide_batch_failure(batch_failed))
             ):
-                await on_fenced()
-                return healed
-            if node_wide_aborted or (not batch_succeeded and is_node_wide_batch_failure(batch_failed)):
                 logger.warning(
                     "Aborting %s stale UUID cleanup on server %d due to node-wide batch failure: %s",
                     service,
@@ -581,8 +620,6 @@ async def deprovision_stale_uuids_on_server(
                 )
                 res = resp.result if hasattr(resp, "result") else resp[0]
                 if res == SyncResult.FENCED:
-                    if on_fenced is not None:
-                        await on_fenced()
                     break
                 if res == SyncResult.ALREADY_NEWER:
                     raw_data = getattr(resp, "raw_data", None) or {}
@@ -616,8 +653,6 @@ async def deprovision_stale_uuids_on_server(
                             )
                             res = retry_resp.result if hasattr(retry_resp, "result") else retry_resp[0]
                             if res == SyncResult.FENCED:
-                                if on_fenced is not None:
-                                    await on_fenced()
                                 break
                 if res == SyncResult.APPLIED:
                     healed += 1

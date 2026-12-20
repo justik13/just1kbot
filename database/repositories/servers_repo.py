@@ -161,6 +161,13 @@ _ALLOWED_CAPS_BY_ROLE: dict[str, set[str]] = {
 }
 
 
+def has_caps_telemetry(payload: dict | None) -> bool:
+    """Return True when a node telemetry payload contains non-empty capability/service/module data."""
+    if not isinstance(payload, dict):
+        return False
+    return any(bool(payload.get(k)) for k in ("capabilities", "services", "modules"))
+
+
 def derive_v2_capabilities(
     status_data: dict | None = None,
     health_data: dict | None = None,
@@ -172,13 +179,19 @@ def derive_v2_capabilities(
 
     status_d = status_data if isinstance(status_data, dict) else {}
     health_d = health_data if isinstance(health_data, dict) else {}
-    resolved_role = str(role or status_d.get("role") or health_d.get("role") or "").strip().lower()
+    resolved_role = (
+        str(role or "").strip().lower()
+        or str(status_d.get("role") or "").strip().lower()
+        or str(health_d.get("role") or "").strip().lower()
+    )
     allowed_for_role = _ALLOWED_CAPS_BY_ROLE.get(resolved_role)
+    if allowed_for_role is None:
+        return []
 
     def _add(cap: str) -> None:
         if not cap or cap in caps:
             return
-        if allowed_for_role is not None and cap not in allowed_for_role:
+        if cap not in allowed_for_role:
             return
         caps.append(cap)
 

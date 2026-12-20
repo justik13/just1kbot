@@ -43,6 +43,7 @@ from services.xray_node_client import (
     SyncResult,
     XrayNodeClient,
     _sanitize_url,
+    has_batch_timeout_failure,
     is_node_wide_batch_failure,
 )
 from utils.admin import is_admin
@@ -78,35 +79,13 @@ def expected_wi_inbound_tags(xhttp_locations: list | None) -> set[str]:
     return tags
 
 
+MAX_BOOTSTRAP_FENCED_HEAL = 20
+
+
 def _wi_inbounds_match(tags: set[str], exp_inbounds: set[str]) -> bool:
     if exp_inbounds:
         return exp_inbounds.issubset(tags)
     return any(t.startswith("just1k-wl-") or t == "just1k-wl-default" for t in tags)
-
-
-async def refresh_hub_epoch_if_fenced(
-    xray_client: XrayNodeClient,
-    srv_id: int,
-    api_url: str,
-    api_key: str,
-    expected_epoch: str | None,
-) -> None:
-    """Refresh stored server epoch after a FENCED response if DB still holds expected_epoch."""
-    try:
-        is_h, fresh_ep, h_data = await xray_client.check_health(api_url, api_key)
-        if is_h and fresh_ep and fresh_ep != expected_epoch:
-            from database.connection import session_scope
-
-            async with session_scope() as ep_sess:
-                srv_obj = await ep_sess.get(Server, srv_id, with_for_update=True)
-                if srv_obj is not None and srv_obj.xray_instance_epoch == expected_epoch:
-                    srv_obj.xray_instance_epoch = fresh_ep
-                    if h_data:
-                        srv_obj.xray_instance_boot_id = h_data.get("boot_id")
-                        srv_obj.xray_instance_starttime = h_data.get("starttime")
-                    await ep_sess.flush()
-    except Exception as ep_exc:
-        logger.debug("WI epoch refresh after FENCED failed for hub %s: %s", srv_id, ep_exc)
 
 
 def is_wi_subscription_effectively_active(
@@ -463,14 +442,9 @@ class WhiteInternetService:
         ]
         if not target_hubs:
             return
-        if reason == "feed_resync":
-            _FEED_RESYNC_COOLDOWN[sub.id] = True
-
         from database.connection import queue_post_commit_task, session_scope
 
         sub_id_snap = sub.id
-        ver_snap = int(sub.desired_version or 1)
-        idem_key = None if force else f"{reason}:{sub_id_snap}:{ver_snap}"
 
         async def _post_commit_sync() -> None:
             async with session_scope() as read_sess:
@@ -483,6 +457,12 @@ class WhiteInternetService:
                 if sync_inputs is None:
                     return
                 target_version, desired_active, all_uuids, displaced_dev_uuids = sync_inputs
+
+            if reason == "feed_resync":
+                if sub_id_snap in _FEED_RESYNC_COOLDOWN:
+                    return
+                _FEED_RESYNC_COOLDOWN[sub_id_snap] = True
+            idem_key = None if force else f"{reason}:{sub_id_snap}:{target_version}"
 
             all_ok, err_summary, bump_ver = await cls._sync_hubs_http(
                 target_hubs,
@@ -938,6 +918,9 @@ class WhiteInternetService:
             hub_bump: int | None = None
             exp_inbounds = expected_wi_inbound_tags(xhttp_locs)
 
+            from services.xray_node_client import refresh_hub_epoch_if_fenced
+
+            hub_fenced = False
             for c_uuid in all_uuids:
                 if not c_uuid:
                     continue
@@ -1010,9 +993,11 @@ class WhiteInternetService:
                     elif sync_res == SyncResult.FENCED:
                         hub_ok = False
                         hub_err = err_msg or "sync_fenced"
+                        hub_fenced = True
                         await refresh_hub_epoch_if_fenced(
                             xray_client, srv_id, api_url, api_key, node_epoch
                         )
+                        break
                     elif sync_res == SyncResult.APPLIED:
                         verified_epoch = getattr(resp, "verified_epoch", None)
                         if node_epoch and verified_epoch and verified_epoch != node_epoch:
@@ -1035,7 +1020,7 @@ class WhiteInternetService:
                     hub_ok = False
                     hub_err = str(exc)
 
-            if is_active:
+            if is_active and not hub_fenced:
                 for disp_uuid in displaced_dev_uuids:
                     if disp_uuid and disp_uuid not in all_uuids:
                         try:
@@ -1088,6 +1073,7 @@ class WhiteInternetService:
                                 await refresh_hub_epoch_if_fenced(
                                     xray_client, srv_id, api_url, api_key, node_epoch
                                 )
+                                break
                             elif disp_res == SyncResult.APPLIED:
                                 disp_verified_epoch = getattr(disp_resp, "verified_epoch", None)
                                 if node_epoch and disp_verified_epoch and disp_verified_epoch != node_epoch:
@@ -1201,6 +1187,19 @@ class WhiteInternetService:
                 or (bump_ver == cur_desired and cur_desired == target_version)
             ):
                 if cur_desired == target_version:
+                    if desired_active:
+                        user_obj = (
+                            await write_sess.get(User, locked_sub.user_id)
+                            if getattr(locked_sub, "user_id", None)
+                            else None
+                        )
+                        if not is_wi_subscription_effectively_active(
+                            locked_sub, user_obj, now=now_utc()
+                        ):
+                            locked_sub.desired_version = bump_ver + 1
+                            locked_sub.last_sync_error = err_summary or "state_changed_before_retry"
+                            await write_sess.flush()
+                            return False
                     retry_version = bump_ver + 1
                     locked_sub.desired_version = retry_version
                     locked_sub.last_sync_error = err_summary or "already_newer_mismatch"
@@ -1227,8 +1226,22 @@ class WhiteInternetService:
         if retry_version is None:
             return False
 
+        async with session_scope() as ep_sess:
+            ep_rows = (
+                await ep_sess.execute(
+                    select(Server.id, Server.xray_instance_epoch).where(
+                        Server.id.in_([h[0] for h in target_hubs])
+                    )
+                )
+            ).all()
+            fresh_epochs = {int(row[0]): row[1] for row in ep_rows}
+        retry_hubs = [
+            (h[0], h[1], h[2], fresh_epochs.get(h[0], h[3]), h[4])
+            for h in target_hubs
+        ]
+
         retry_ok, retry_err, retry_bump = await cls._sync_hubs_http(
-            target_hubs,
+            retry_hubs,
             all_uuids,
             displaced_dev_uuids,
             retry_version,
@@ -1360,25 +1373,46 @@ class WhiteInternetService:
                     }
                     for target_uuid, s_ver, _s_id in sub_tasks
                 ]
+                from services.xray_node_client import (
+                    EPOCH_FENCING_ERROR_PREFIXES,
+                    refresh_hub_epoch_if_fenced,
+                )
+
                 batch_supported = True
                 batch_succeeded: set[str] = set()
                 batch_failed: dict[str, Any] = {}
                 node_wide_failure = False
-                async with get_xray_node_client(timeout=60.0) as node_client:
-                    for chunk_start in range(0, len(batch_payload), 500):
-                        chunk = batch_payload[chunk_start : chunk_start + 500]
+                fenced_hit = False
+                async with get_xray_node_client(timeout=60.0, max_retries=0) as node_client:
+                    for chunk_start in range(0, len(batch_payload), 200):
+                        chunk = batch_payload[chunk_start : chunk_start + 200]
                         c_supported, c_succeeded, c_failed = await node_client.batch_sync_clients(
                             api_url, api_key, chunk
                         )
                         if not c_supported:
-                            batch_supported = False
-                            break
-                        if not c_succeeded and is_node_wide_batch_failure(c_failed):
-                            node_wide_failure = True
-                            batch_failed.update(c_failed)
+                            if chunk_start == 0:
+                                batch_supported = False
+                            else:
+                                node_wide_failure = True
                             break
                         batch_succeeded.update(c_succeeded)
                         batch_failed.update(c_failed)
+                        if any(
+                            str(err).startswith(EPOCH_FENCING_ERROR_PREFIXES)
+                            for err in c_failed.values()
+                        ):
+                            fenced_hit = True
+                            node_wide_failure = True
+                            break
+                        if has_batch_timeout_failure(c_failed) or (
+                            not c_succeeded and is_node_wide_batch_failure(c_failed)
+                        ):
+                            node_wide_failure = True
+                            break
+                    if fenced_hit and node_epoch:
+                        await refresh_hub_epoch_if_fenced(
+                            node_client, srv_id, api_url, api_key, node_epoch
+                        )
 
                 if batch_supported and not node_wide_failure:
                     for target_uuid, _s_ver, s_id in sub_tasks:
@@ -1393,6 +1427,10 @@ class WhiteInternetService:
                                 has_failures = True
                 elif node_wide_failure:
                     has_failures = True
+                    for target_uuid, _s_ver, s_id in sub_tasks:
+                        norm_uuid = target_uuid.lower()
+                        if norm_uuid in batch_succeeded and norm_uuid not in batch_failed:
+                            succeeded_by_sub.setdefault(s_id, set()).add(norm_uuid)
                 else:
                     async with get_xray_node_client(timeout=30.0) as node_client:
                         sem = asyncio.Semaphore(20)
@@ -1428,6 +1466,12 @@ class WhiteInternetService:
                                 has_failures = True
 
                 if fenced_sub_ids:
+                    fenced_items = sorted(fenced_sub_ids)
+                    if len(fenced_items) > MAX_BOOTSTRAP_FENCED_HEAL:
+                        has_failures = True
+                        fenced_batch = fenced_items[:MAX_BOOTSTRAP_FENCED_HEAL]
+                    else:
+                        fenced_batch = fenced_items
                     heal_sem = asyncio.Semaphore(5)
 
                     async def _heal_sub(f_sub_id: int) -> tuple[int, bool]:
@@ -1443,7 +1487,7 @@ class WhiteInternetService:
                                 )
                                 return f_sub_id, False
 
-                    heal_results = await asyncio.gather(*(_heal_sub(sid) for sid in sorted(fenced_sub_ids)))
+                    heal_results = await asyncio.gather(*(_heal_sub(sid) for sid in fenced_batch))
                     for f_sub_id, healed_ok in heal_results:
                         if healed_ok:
                             succeeded_by_sub[f_sub_id] = set(sub_expected_uuids.get(f_sub_id, set()))
@@ -1457,12 +1501,8 @@ class WhiteInternetService:
             if not has_failures and synced_count == total_eligible:
                 async with session_scope() as session:
                     server = await session.get(Server, srv_id, with_for_update=True)
-                    if server and (node_epoch or server.xray_instance_epoch):
-                        if (
-                            node_epoch
-                            and server.xray_instance_epoch
-                            and server.xray_instance_epoch != node_epoch
-                        ):
+                    if server and node_epoch:
+                        if server.xray_instance_epoch and server.xray_instance_epoch != node_epoch:
                             logger.warning(
                                 "WI bootstrap epoch drifted mid-sync for server %s (synced=%s current=%s); skipping wi_synced_epoch stamp",
                                 srv_id,
@@ -1470,9 +1510,8 @@ class WhiteInternetService:
                                 server.xray_instance_epoch,
                             )
                         else:
-                            target_ep = node_epoch or server.xray_instance_epoch
                             extra = dict(server.extra_data or {})
-                            extra["wi_synced_epoch"] = target_ep
+                            extra["wi_synced_epoch"] = node_epoch
                             server.extra_data = extra
                             flag_modified(server, "extra_data")
                             await session.flush()
@@ -1584,14 +1623,12 @@ class WhiteInternetService:
         except white_internet_repo.WhiteInternetError as exc:
             return False, str(exc), None
 
-        hub_nodes = await cls.get_hub_nodes(session)
-        if hub_nodes:
-            await cls.queue_inline_sync(
-                session,
-                sub,
-                reason=f"admin_extend:{days}",
-                hub_nodes=None,
-            )
+        await cls.queue_inline_sync(
+            session,
+            sub,
+            reason=f"admin_extend:{days}",
+            hub_nodes=None,
+        )
 
         return True, "ok", sub
 

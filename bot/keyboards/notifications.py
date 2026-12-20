@@ -25,9 +25,6 @@ def build_miniapp_url(
     return f"{miniapp_url}{sep}{urlencode(query_params)}"
 
 
-_build_miniapp_url = build_miniapp_url
-
-
 def get_action_notification_keyboard(
     text: str,
     tab: str = "connect",
@@ -98,7 +95,7 @@ def _get_admin_deeplink_keyboard(
     query_params: dict[str, str | int],
 ) -> InlineKeyboardMarkup:
     """Single WebApp button opening Mini App Admin mode at a specific entity/tab."""
-    target_url = _build_miniapp_url(query_params)
+    target_url = build_miniapp_url(query_params)
     builder = InlineKeyboardBuilder()
     builder.button(
         text=text,
@@ -143,7 +140,7 @@ def get_admin_refund_alert_keyboard(
         builder.button(
             text="👤 Открыть пользователя",
             web_app=WebAppInfo(
-                url=_build_miniapp_url(
+                url=build_miniapp_url(
                     {"mode": "admin", "tab": "users", "user_id": int(user_id)}
                 )
             ),
@@ -154,7 +151,7 @@ def get_admin_refund_alert_keyboard(
         params["q"] = clean_query
     builder.button(
         text="💳 Открыть заказ",
-        web_app=WebAppInfo(url=_build_miniapp_url(params)),
+        web_app=WebAppInfo(url=build_miniapp_url(params)),
     )
     builder.adjust(1)
     return builder.as_markup()

@@ -170,6 +170,7 @@ def accumulate_host_traffic_cycle(
         )
         extra["host_monthly_tx_bytes"] = delta_tx
         extra["host_monthly_rx_bytes"] = delta_rx
+        extra["host_traffic_offset_bytes"] = 0
         extra["host_last_raw_bytes"] = raw_total
         extra["host_last_tx_bytes"] = tx_val
         extra["host_last_rx_bytes"] = rx_val

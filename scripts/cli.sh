@@ -84,7 +84,7 @@ log() {
 }
 
 warn() {
-    echo -e "${YELLOW}[!]${NC} $1"
+    printf '%b[!]%b %s\n' "${YELLOW}" "${NC}" "$1"
 }
 
 error() {
@@ -1066,7 +1066,15 @@ cmd_update_post() {
     info "Применение миграций базы данных..."
     if ! docker compose run --rm migrate; then
         error "Ошибка при применении миграций базы данных! Запуск новых контейнеров отменён."
-        _rollback_services_after_db_failure "$rollback_commit" "$pre_update_backup"
+        alembic_after="$(docker compose exec -T db psql -U "$pg_user" -d "$pg_db" -Atc "SELECT version_num FROM alembic_version ORDER BY version_num;" 2>/dev/null || true)"
+        if [[ -n "$alembic_before" ]] && [[ "$alembic_before" == "$alembic_after" ]]; then
+            _rollback_services_after_db_failure "$rollback_commit" "$pre_update_backup"
+        else
+            warn "Схема БД могла измениться во время миграции (before='${alembic_before}', after='${alembic_after}') — автоматический откат кода пропущен."
+            if [ -n "${pre_update_backup:-}" ]; then
+                warn "Проверьте состояние БД и при необходимости выполните: just1kbot restore $pre_update_backup"
+            fi
+        fi
         _warn_if_stashed "$did_stash"
         return 1
     fi
@@ -1147,21 +1155,27 @@ cmd_update_post() {
 
     info "Шаг 5/6. Запуск обновлённых сервисов..."
     ensure_subscription_domains_caddy
+    local caddy_valid=true
+    if [[ "$need_caddy_recreate" == "true" ]]; then
+        local caddy_val_out=""
+        if ! caddy_val_out="$(docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile 2>&1)"; then
+            caddy_valid=false
+            warn "Валидация нового Caddyfile не прошла — пропускаю пересоздание caddy, чтобы сохранить текущий сервис."
+            printf '%s\n' "$caddy_val_out"
+        fi
+    fi
     if [[ "$need_network_recreate" == "true" ]]; then
         warn "Обновление изменило параметры docker-сетей — пересоздаю сети (краткий даунтайм ~1 мин, данные в volumes сохраняются)..."
         disconnect_status_ingress_network
         docker compose down
         dc_up --remove-orphans
+    elif [[ "$caddy_valid" != "true" ]]; then
+        dc_up --remove-orphans db bot
     else
         dc_up --remove-orphans
         if [[ "$need_caddy_recreate" == "true" ]]; then
-            local caddy_val_out=""
-            if caddy_val_out="$(docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile 2>&1)"; then
-                info "Обновлён Caddyfile — пересоздаю контейнер caddy для подхвата нового inode..."
-                dc_up --no-deps --force-recreate caddy || warn "Не удалось пересоздать контейнер caddy; продолжаю диагностику..."
-            else
-                warn "Валидация нового Caddyfile не прошла — пропускаю пересоздание caddy, чтобы сохранить текущий сервис. Детали: ${caddy_val_out}"
-            fi
+            info "Обновлён Caddyfile — пересоздаю контейнер caddy для подхвата нового inode..."
+            dc_up --no-deps --force-recreate caddy || warn "Не удалось пересоздать контейнер caddy; продолжаю диагностику..."
         fi
     fi
 
@@ -1268,7 +1282,16 @@ cmd_update_post() {
             echo ""
             warn "🚨 Выполняем возврат исходного кода к предыдущему коммиту ($rollback_commit)..."
             git reset --hard "$rollback_commit"
-            dc_up --build
+            dc_up --build || true
+            if [[ -f Caddyfile ]] && docker inspect just1kbot_caddy >/dev/null 2>&1; then
+                local rb_host_inode="" rb_ctr_inode=""
+                rb_host_inode="$(stat -c '%i' Caddyfile 2>/dev/null || true)"
+                rb_ctr_inode="$(docker exec just1kbot_caddy stat -c '%i' /etc/caddy/Caddyfile 2>/dev/null || true)"
+                if [[ -z "$rb_ctr_inode" ]] || { [[ -n "$rb_host_inode" ]] && [[ "$rb_host_inode" != "$rb_ctr_inode" ]]; }; then
+                    info "Контейнер caddy не запущен или Caddyfile изменился при откате — пересоздаю контейнер caddy..."
+                    dc_up --no-deps --force-recreate caddy || true
+                fi
+            fi
 
             info "Проверка работоспособности сервисов после отката кода..."
             local rb_timeout=60

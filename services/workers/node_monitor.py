@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 from aiogram import Bot
+from cachetools import TTLCache
 from sqlalchemy import func, select
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -55,6 +56,7 @@ from config.settings import get_settings
 from database.connection import session_scope
 from database.models import Server
 from database.repositories.servers_repo import (
+    V2_NODE_ROLES,
     derive_v2_capabilities,
     extract_extra_int_id_set,
     extract_reported_v2_role,
@@ -62,6 +64,7 @@ from database.repositories.servers_repo import (
     get_server_by_id,
     get_server_role,
     get_server_xray_api_url,
+    has_caps_telemetry,
     is_eu_hub_enabled,
     is_v2_node_server,
     is_vless_capable_server,
@@ -614,12 +617,10 @@ async def _retry_hosting_limit_critical_alert(
     usage: Any,
 ) -> None:
     """Retry critical 90% alert if a HOSTING_TRAFFIC_LIMIT server was auto-disabled before alert delivery."""
-    alert_cycle = extra.get("hosting_alert_cycle")
     if not (
         usage.limit_gb is not None
         and usage.pct >= 90.0
         and int(extra.get("hosting_alert_level", 0) or 0) < 90
-        and (alert_cycle is None or alert_cycle == usage.current_cycle)
     ):
         return
     sent_ok = False
@@ -638,12 +639,18 @@ async def _retry_hosting_limit_critical_alert(
     if sent_ok:
         async with session_scope() as session:
             fresh = await get_server_by_id(session, server.id, for_update=True)
-            if fresh and getattr(fresh, "disabled_reason", None) == "HOSTING_TRAFFIC_LIMIT":
+            if (
+                fresh
+                and not fresh.is_active
+                and getattr(fresh, "disabled_reason", None) == "HOSTING_TRAFFIC_LIMIT"
+            ):
                 fresh_extra = dict(fresh.extra_data or {})
-                fresh_extra["hosting_alert_level"] = 90
-                fresh_extra["hosting_alert_cycle"] = usage.current_cycle
-                await update_server(session, fresh, extra_data=fresh_extra)
-                server.extra_data = fresh_extra
+                fresh_usage = get_server_hosting_usage(fresh_extra)
+                if fresh_usage.limit_gb is not None and fresh_usage.pct >= 90.0:
+                    fresh_extra["hosting_alert_level"] = 90
+                    fresh_extra["hosting_alert_cycle"] = fresh_usage.current_cycle
+                    await update_server(session, fresh, extra_data=fresh_extra)
+                    server.extra_data = fresh_extra
 
 
 async def _try_reenable_hosting_limit_server(
@@ -869,6 +876,10 @@ async def _evaluate_ru_hub_bridge_health(
                         entry["fails"] = fails
                         entry["successes"] = 0
                         entry["last_error"] = err_detail
+                        entry.pop("partial_fails", None)
+                        entry.pop("partial_failed_exits", None)
+                        entry.pop("alerted_partial_exits", None)
+                        entry.pop("last_partial_alert_at", None)
                         bh_changed = True
                         next_runtime[eu_srv.id] = {
                             "probe_ts": probe_checked_at,
@@ -931,44 +942,36 @@ async def _evaluate_ru_hub_bridge_health(
                         )
                         prev_partial_fails = int(entry.get("partial_fails", 0) or 0)
                         prev_failed_exits = entry.get("partial_failed_exits")
+                        prev_alerted_exits = entry.get("alerted_partial_exits")
                         has_partial_state = (
                             prev_partial_fails > 0
                             or bool(prev_failed_exits)
+                            or bool(prev_alerted_exits)
                             or entry.get("last_partial_alert_at") is not None
                         )
+                        pending_partial_alert: list[str] | None = None
                         if failed_exits:
                             partial_fails = prev_partial_fails + 1
                             entry["partial_fails"] = partial_fails
                             entry["partial_failed_exits"] = failed_exits
                             if partial_fails >= REQUIRED_BRIDGE_FAILS:
                                 last_partial_alert = entry.get("last_partial_alert_at")
-                                prev_failed_set = (
-                                    {str(t).strip() for t in prev_failed_exits if str(t).strip()}
-                                    if isinstance(prev_failed_exits, list)
+                                alerted_set = (
+                                    {str(t).strip() for t in prev_alerted_exits if str(t).strip()}
+                                    if isinstance(prev_alerted_exits, list)
                                     else set()
                                 )
-                                has_new_failed_exit = bool(set(failed_exits) - prev_failed_set)
+                                has_new_failed_exit = bool(set(failed_exits) - alerted_set)
                                 if (
                                     has_new_failed_exit
                                     or not isinstance(last_partial_alert, (int, float))
                                     or (now_wall - float(last_partial_alert)) >= OUTAGE_REMINDER_INTERVAL_SECONDS
                                 ):
-                                    bridge_alerts_to_send.append((
-                                        "partial",
-                                        eu_key,
-                                        ALERT_BRIDGE_PARTIAL_EXIT_PROBLEM.format(
-                                            ru_name=safe(server.name),
-                                            ru_id=server.id,
-                                            eu_name=safe(eu_srv.name),
-                                            eu_id=eu_srv.id,
-                                            eu_ip=safe(eu_ip),
-                                            failed_exits=safe(", ".join(failed_exits)),
-                                        ),
-                                        now_wall,
-                                    ))
+                                    pending_partial_alert = list(failed_exits)
                         elif has_partial_state:
                             entry.pop("partial_fails", None)
                             entry.pop("partial_failed_exits", None)
+                            entry.pop("alerted_partial_exits", None)
                             entry.pop("last_partial_alert_at", None)
 
                         steady_healthy = (
@@ -1035,6 +1038,26 @@ async def _evaluate_ru_hub_bridge_health(
                                 "db_sync_ts": last_db_sync,
                                 "succs": succs,
                             }
+                        if pending_partial_alert is not None:
+                            status_note = (
+                                "Внешний шлюз сейчас исключён из рабочей топологии по результатам проверки."
+                                if entry.get("blocked")
+                                else "Внешний шлюз в целом доступен и оставлен в рабочей топологии, но часть выходных узлов за ним не отвечает."
+                            )
+                            bridge_alerts_to_send.append((
+                                "partial",
+                                eu_key,
+                                ALERT_BRIDGE_PARTIAL_EXIT_PROBLEM.format(
+                                    ru_name=safe(server.name),
+                                    ru_id=server.id,
+                                    eu_name=safe(eu_srv.name),
+                                    eu_id=eu_srv.id,
+                                    eu_ip=safe(eu_ip),
+                                    failed_exits=safe(", ".join(pending_partial_alert)),
+                                    status_note=status_note,
+                                ),
+                                (now_wall, pending_partial_alert),
+                            ))
 
                     bh_state[eu_key] = entry
 
@@ -1079,8 +1102,8 @@ async def _evaluate_ru_hub_bridge_health(
         if next_runtime_post:
             st_ru_post.bridge_runtime.update(next_runtime_post)
 
-    sent_bridge_timestamps: list[tuple[str, str, float]] = []
-    for alert_kind, eu_key, b_alert, reminder_ts in bridge_alerts_to_send:
+    sent_bridge_timestamps: list[tuple[str, str, float, list[str] | None]] = []
+    for alert_kind, eu_key, b_alert, reminder_payload in bridge_alerts_to_send:
         try:
             sent_ok = await _send_admin_alert_msg(
                 bot,
@@ -1088,8 +1111,11 @@ async def _evaluate_ru_hub_bridge_health(
                 reply_markup=get_admin_node_keyboard(server.id),
             )
             if sent_ok:
-                if alert_kind in ("problem", "reminder", "partial") and reminder_ts is not None:
-                    sent_bridge_timestamps.append((alert_kind, eu_key, reminder_ts))
+                if alert_kind == "partial" and isinstance(reminder_payload, tuple):
+                    rem_ts, partial_exits_ack = reminder_payload
+                    sent_bridge_timestamps.append((alert_kind, eu_key, rem_ts, partial_exits_ack))
+                elif alert_kind in ("problem", "reminder") and reminder_payload is not None:
+                    sent_bridge_timestamps.append((alert_kind, eu_key, reminder_payload, None))
             else:
                 logger.warning(
                     "Bridge TSPU %s alert not delivered for ru_hub %d (eu=%s); will retry.",
@@ -1108,11 +1134,17 @@ async def _evaluate_ru_hub_bridge_health(
                     ack_extra = dict(fresh_ru_ack.extra_data or {})
                     ack_bh = dict(ack_extra.get("bridge_health_state") or {})
                     ack_changed = False
-                    for alert_kind, eu_key, reminder_ts in sent_bridge_timestamps:
+                    for alert_kind, eu_key, reminder_ts, partial_exits_ack in sent_bridge_timestamps:
                         if eu_key in ack_bh and isinstance(ack_bh[eu_key], dict):
                             ack_entry = dict(ack_bh[eu_key])
                             if alert_kind == "partial":
-                                ack_entry["last_partial_alert_at"] = reminder_ts
+                                if ack_entry.get("partial_failed_exits"):
+                                    ack_entry["last_partial_alert_at"] = reminder_ts
+                                    if partial_exits_ack is not None:
+                                        ack_entry["alerted_partial_exits"] = partial_exits_ack
+                                    ack_bh[eu_key] = ack_entry
+                                    ack_changed = True
+                                continue
                             else:
                                 ack_entry["last_reminder_at"] = reminder_ts
                                 if alert_kind == "problem":
@@ -1809,8 +1841,12 @@ def _advance_server_health_state(
 
 
 _ROLE_OVERWRITE_ALERT_COOLDOWN_SECONDS = 6 * 3600.0
-_role_overwrite_alert_cache: dict[tuple[int, str], float] = {}
-_capabilities_overwrite_alert_cache: dict[tuple[int, tuple[str, ...]], float] = {}
+_role_overwrite_alert_cache: TTLCache[tuple[int, str], bool] = TTLCache(
+    maxsize=512, ttl=_ROLE_OVERWRITE_ALERT_COOLDOWN_SECONDS
+)
+_capabilities_overwrite_alert_cache: TTLCache[tuple[int, tuple[str, ...]], bool] = TTLCache(
+    maxsize=512, ttl=_ROLE_OVERWRITE_ALERT_COOLDOWN_SECONDS
+)
 
 
 def _normalize_capabilities(caps: Any) -> list[str]:
@@ -1820,7 +1856,7 @@ def _normalize_capabilities(caps: Any) -> list[str]:
 
 
 def _has_assigned_v2_role(role: str | None) -> bool:
-    return role in ("ru_hub", "eu_hub", "exit_node")
+    return role in V2_NODE_ROLES
 
 
 async def _persist_server_health_and_epoch(
@@ -1856,9 +1892,7 @@ async def _persist_server_health_and_epoch(
         and isinstance(xray_data, dict)
         and (
             xray_data.get("role")
-            or xray_data.get("capabilities")
-            or xray_data.get("services")
-            or xray_data.get("modules")
+            or has_caps_telemetry(xray_data)
         )
     )
     if has_role_or_caps_payload:
@@ -1882,10 +1916,41 @@ async def _persist_server_health_and_epoch(
             if reported_role and reported_role != current_col_role and not role_mismatch_blocked:
                 update_kwargs["role"] = reported_role
             if not role_mismatch_blocked:
-                derived_caps = derive_v2_capabilities(None, xray_data)
+                effective_role_for_caps = (
+                    update_kwargs.get("role")
+                    or (current_col_role if has_assigned_role else None)
+                    or get_server_role(server)
+                )
+                caps_telemetry_present = has_caps_telemetry(xray_data)
+                can_update_caps = (
+                    (not has_assigned_role or reported_role == current_col_role)
+                    and reported_role in V2_NODE_ROLES
+                )
+                derived_caps = derive_v2_capabilities(
+                    None,
+                    xray_data,
+                    role=effective_role_for_caps,
+                )
                 norm_derived_caps = _normalize_capabilities(derived_caps)
-                if norm_derived_caps and norm_derived_caps != norm_existing_caps:
-                    if has_assigned_role and norm_existing_caps:
+                if (
+                    norm_derived_caps
+                    and norm_derived_caps != norm_existing_caps
+                    and (
+                        caps_telemetry_present
+                        or not norm_existing_caps
+                        or effective_role_for_caps != "ru_hub"
+                    )
+                ):
+                    if not can_update_caps:
+                        logger.warning(
+                            "Node monitor blocked capabilities overwrite for server %d (%s): reported role missing/unknown for assigned role %s (reported caps %s vs assigned %s)",
+                            server.id,
+                            server.name,
+                            current_col_role or "none",
+                            norm_derived_caps,
+                            norm_existing_caps,
+                        )
+                    elif has_assigned_role and norm_existing_caps:
                         logger.warning(
                             "Node monitor blocked capabilities overwrite for server %d (%s): reported %s vs assigned %s",
                             server.id,
@@ -1894,11 +1959,7 @@ async def _persist_server_health_and_epoch(
                             norm_existing_caps,
                         )
                         cap_alert_key = (server.id, tuple(norm_derived_caps))
-                        last_cap_alert = _capabilities_overwrite_alert_cache.get(cap_alert_key)
-                        if (
-                            last_cap_alert is None
-                            or (now_m - last_cap_alert) >= _ROLE_OVERWRITE_ALERT_COOLDOWN_SECONDS
-                        ):
+                        if cap_alert_key not in _capabilities_overwrite_alert_cache:
                             cap_alert_text = (
                                 f"Node {safe(server.name)} (ID {server.id}) reported capabilities "
                                 f"{safe(', '.join(norm_derived_caps))} instead of assigned "
@@ -1911,10 +1972,10 @@ async def _persist_server_health_and_epoch(
                                     reply_markup=get_admin_node_keyboard(server.id),
                                 )
                                 if sent_ok:
-                                    _capabilities_overwrite_alert_cache[cap_alert_key] = now_m
+                                    _capabilities_overwrite_alert_cache[cap_alert_key] = True
                             except Exception as alert_exc:
                                 logger.error("Failed to deliver capabilities overwrite alert: %s", alert_exc)
-                    elif not has_assigned_role or reported_role == current_col_role:
+                    else:
                         update_kwargs["capabilities"] = derived_caps
             if role_mismatch_blocked:
                 logger.warning(
@@ -1925,8 +1986,7 @@ async def _persist_server_health_and_epoch(
                     current_col_role,
                 )
                 alert_key = (server.id, reported_role)
-                last_alert = _role_overwrite_alert_cache.get(alert_key)
-                if last_alert is None or (now_m - last_alert) >= _ROLE_OVERWRITE_ALERT_COOLDOWN_SECONDS:
+                if alert_key not in _role_overwrite_alert_cache:
                     alert_text = (
                         f"Node {safe(server.name)} (ID {server.id}) reported role {safe(reported_role)} "
                         f"instead of assigned {safe(current_col_role)}; auto-overwrite was blocked."
@@ -1938,7 +1998,7 @@ async def _persist_server_health_and_epoch(
                             reply_markup=get_admin_node_keyboard(server.id),
                         )
                         if sent_ok:
-                            _role_overwrite_alert_cache[alert_key] = now_m
+                            _role_overwrite_alert_cache[alert_key] = True
                     except Exception as alert_exc:
                         logger.error("Failed to deliver role overwrite alert: %s", alert_exc)
 
@@ -2059,7 +2119,7 @@ async def _persist_server_health_and_epoch(
             if db_server and not applied:
                 st.sync_from_db_server(db_server)
 
-        if epoch_cas_srv is not None:
+        if epoch_cas_srv is not None and not hosting_auto_disabled:
             sync_srv = db_server if (applied and db_server is not None) else epoch_cas_srv
             if is_vless_sync_target_server(sync_srv):
                 cur_synced = (dict(sync_srv.extra_data or {})).get("vless_synced_epoch")
