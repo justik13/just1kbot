@@ -426,7 +426,7 @@ class WhiteInternetService:
             return
         if not force and (sub.last_synced_version or 0) >= (sub.desired_version or 1):
             return
-        if reason == "feed_resync" and not force and sub.id in _FEED_RESYNC_COOLDOWN:
+        if reason == "feed_resync" and sub.id in _FEED_RESYNC_COOLDOWN:
             return
         hubs = hub_nodes if hub_nodes is not None else await cls.get_configured_hub_nodes(session)
         target_hubs = [
@@ -459,7 +459,7 @@ class WhiteInternetService:
                 target_version, desired_active, all_uuids, displaced_dev_uuids = sync_inputs
 
             if reason == "feed_resync":
-                if not force and sub_id_snap in _FEED_RESYNC_COOLDOWN:
+                if sub_id_snap in _FEED_RESYNC_COOLDOWN:
                     return
                 _FEED_RESYNC_COOLDOWN[sub_id_snap] = True
             idem_key = None if force else f"{reason}:{sub_id_snap}:{target_version}"

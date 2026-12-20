@@ -1841,10 +1841,10 @@ def _advance_server_health_state(
 
 
 _ROLE_OVERWRITE_ALERT_COOLDOWN_SECONDS = 6 * 3600.0
-_role_overwrite_alert_cache: TTLCache[tuple[int, str], float] = TTLCache(
+_role_overwrite_alert_cache: TTLCache[tuple[int, str], bool] = TTLCache(
     maxsize=512, ttl=_ROLE_OVERWRITE_ALERT_COOLDOWN_SECONDS
 )
-_capabilities_overwrite_alert_cache: TTLCache[tuple[int, tuple[str, ...]], float] = TTLCache(
+_capabilities_overwrite_alert_cache: TTLCache[tuple[int, tuple[str, ...]], bool] = TTLCache(
     maxsize=512, ttl=_ROLE_OVERWRITE_ALERT_COOLDOWN_SECONDS
 )
 
@@ -1959,11 +1959,7 @@ async def _persist_server_health_and_epoch(
                             norm_existing_caps,
                         )
                         cap_alert_key = (server.id, tuple(norm_derived_caps))
-                        last_cap_alert = _capabilities_overwrite_alert_cache.get(cap_alert_key)
-                        if (
-                            last_cap_alert is None
-                            or (now_m - last_cap_alert) >= _ROLE_OVERWRITE_ALERT_COOLDOWN_SECONDS
-                        ):
+                        if cap_alert_key not in _capabilities_overwrite_alert_cache:
                             cap_alert_text = (
                                 f"Node {safe(server.name)} (ID {server.id}) reported capabilities "
                                 f"{safe(', '.join(norm_derived_caps))} instead of assigned "
@@ -1976,7 +1972,7 @@ async def _persist_server_health_and_epoch(
                                     reply_markup=get_admin_node_keyboard(server.id),
                                 )
                                 if sent_ok:
-                                    _capabilities_overwrite_alert_cache[cap_alert_key] = now_m
+                                    _capabilities_overwrite_alert_cache[cap_alert_key] = True
                             except Exception as alert_exc:
                                 logger.error("Failed to deliver capabilities overwrite alert: %s", alert_exc)
                     else:
@@ -1990,8 +1986,7 @@ async def _persist_server_health_and_epoch(
                     current_col_role,
                 )
                 alert_key = (server.id, reported_role)
-                last_alert = _role_overwrite_alert_cache.get(alert_key)
-                if last_alert is None or (now_m - last_alert) >= _ROLE_OVERWRITE_ALERT_COOLDOWN_SECONDS:
+                if alert_key not in _role_overwrite_alert_cache:
                     alert_text = (
                         f"Node {safe(server.name)} (ID {server.id}) reported role {safe(reported_role)} "
                         f"instead of assigned {safe(current_col_role)}; auto-overwrite was blocked."
@@ -2003,7 +1998,7 @@ async def _persist_server_health_and_epoch(
                             reply_markup=get_admin_node_keyboard(server.id),
                         )
                         if sent_ok:
-                            _role_overwrite_alert_cache[alert_key] = now_m
+                            _role_overwrite_alert_cache[alert_key] = True
                     except Exception as alert_exc:
                         logger.error("Failed to deliver role overwrite alert: %s", alert_exc)
 
