@@ -1408,7 +1408,7 @@ class OrderService:
         allow_early_downgrade: bool = False,
         idempotency_key: str | None = None,
     ) -> dict:
-        """Unified checkout: 100% wallet in savepoint OR YooKassa topup (>=20 RUB) with auto_purchase."""
+        """Unified checkout: 100% wallet in savepoint OR YooKassa topup (>=39 RUB) with auto_purchase."""
         user = await OrderService._load_settlement_user(session, user_id)
         clean_idem_key = (idempotency_key or "").strip()[:64] or None
         if clean_idem_key:
@@ -1450,12 +1450,11 @@ class OrderService:
                 raise ValueError(
                     f"Минимальная сумма пополнения: {int(MIN_TOPUP_RUB)} ₽"
                 )
-            topup_desc = f"Пополнение баланса на {int(total_cost)} ₽"
             order, _is_new = await OrderService._create_yookassa_topup_order(
                 session,
                 user_id=user_id,
                 amount_rub=total_cost,
-                description=topup_desc,
+                description=texts.CHECKOUT_DESCRIPTION_DEFAULT,
                 return_url=return_url,
                 metadata={"operation": "topup"},
                 bot_username=bot_username,
@@ -1613,13 +1612,11 @@ class OrderService:
             "auto_purchase": auto_purchase_payload,
             "change_left_rub": int(change_left),
         }
-        topup_desc = f"Пополнение баланса на {int(to_pay)} ₽"
-
         order, _is_new_order = await OrderService._create_yookassa_topup_order(
             session,
             user_id=user_id,
             amount_rub=to_pay,
-            description=topup_desc,
+            description=texts.CHECKOUT_DESCRIPTION_DEFAULT,
             return_url=return_url,
             metadata=topup_meta,
             bot_username=bot_username,

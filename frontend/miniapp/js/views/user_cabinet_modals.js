@@ -23,9 +23,9 @@ export function calcStdPrice(source, devices, days) {
     return null;
 }
 
-export function calcBalanceSplit(priceRub, bal, useBalance, minTopupRub = 20) {
+export function calcBalanceSplit(priceRub, bal, useBalance, minTopupRub = 39) {
     const price = Math.max(0, Number(priceRub || 0));
-    const minCard = Math.max(1, Number(minTopupRub || 20));
+    const minCard = Math.max(1, Number(minTopupRub || 39));
     if (price === 0) {
         return { balUsed: 0, cardDue: 0, changeLeft: 0 };
     }
@@ -624,7 +624,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
     const balDebt = Math.max(0, Number(bal.debt || 0));
     const pricing = d.pricing || {};
     const ref = d.referrals || {};
-    const minTopup = Number(pricing.min_topup_rub || 20);
+    const minTopup = Number(pricing.min_topup_rub || 39);
     const topupBlocked = Boolean(d.topup_blocked);
     const topupDisabled = Boolean(d.financial_hold || d.payments_maintenance || topupBlocked);
     const isPermanent = isPermanentIso(std.expires_at);
@@ -967,7 +967,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
     const bal = d.balance || { real: 0, bonus: 0, total: 0, debt: 0 };
     const availBal = Math.max(0, Number(bal.total || 0));
     const balDebt = Math.max(0, Number(bal.debt || 0));
-    const minTopup = Number((d.pricing && d.pricing.min_topup_rub) || 20);
+    const minTopup = Number((d.pricing && d.pricing.min_topup_rub) || 39);
     const currentLimit = Math.max(2, Number(std.device_limit || 2));
     const pendingLimit = std.pending_device_limit ? Number(std.pending_device_limit) : null;
     const payDisabled = Boolean(d.financial_hold || d.payments_maintenance);
@@ -1265,7 +1265,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
     const balDebt = Math.max(0, Number(bal.debt || 0));
     const pricing = d.pricing || {};
     const ref = d.referrals || {};
-    const minTopup = Number(pricing.min_topup_rub || 20);
+    const minTopup = Number(pricing.min_topup_rub || 39);
     const topupBlocked = Boolean(d.topup_blocked);
     const topupDisabled = Boolean(d.financial_hold || d.payments_maintenance || topupBlocked);
     const base = Number(pricing.wi_base_price_rub || 250);
@@ -1494,7 +1494,7 @@ export function openWiManageModal(d, onReload, helpers, initialPackGb = null) {
     const availBal = Math.max(0, Number(bal.total || 0));
     const balDebt = Math.max(0, Number(bal.debt || 0));
     const pricing = d.pricing || {};
-    const minTopup = Number(pricing.min_topup_rub || 20);
+    const minTopup = Number(pricing.min_topup_rub || 39);
     const wiCurLimit = Number(wi.device_limit || 1);
     const wiMaxDevices = pricing.wi_max_devices || 3;
     const wiBaseGb = Number(pricing.wi_base_traffic_gb || 50);
