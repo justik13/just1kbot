@@ -18,7 +18,7 @@ _SUBSCRIPTION_ROUTE_KEY_RE = re.compile(
 
 
 class TopupPayload(BaseModel):
-    amount_rub: int = Field(..., ge=20, le=50000)
+    amount_rub: int = Field(..., ge=39, le=50000)
     idempotency_key: str | None = Field(default=None, max_length=64)
 
 

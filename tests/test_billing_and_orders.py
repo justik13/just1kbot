@@ -39,7 +39,7 @@ def test_payment_split_card_threshold():
     assert res == {"bonus_used": 70, "real_used": 30, "card_to_pay": 0, "change_left": 0}
 
     # Min card topup threshold enforcement (topup + auto-purchase model):
-    # missing = 10 < MIN_TOPUP_RUB (20) -> card_to_pay = 20, change_left = 10 remains on balance
+    # missing = 10 < MIN_TOPUP_RUB (39) -> card_to_pay = 39, change_left = 29 remains on balance
     res = _calc_payment_split(100, real_avail=90, bonus_avail=0, use_balance=True)
     assert res["card_to_pay"] == int(MIN_TOPUP_RUB)
     assert res["real_used"] == 90

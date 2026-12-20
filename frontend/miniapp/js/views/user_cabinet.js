@@ -1075,7 +1075,7 @@ function _renderTariffsTab(body, d, reload, root) {
     const wi = d.wi || {};
     const pricing = d.pricing || {};
     const ref = d.referrals || {};
-    const minTopup = Number(pricing.min_topup_rub || 20);
+    const minTopup = Number(pricing.min_topup_rub || 39);
     const payDisabled = Boolean(d.financial_hold || d.payments_maintenance);
     const topupBlocked = Boolean(d.topup_blocked);
     const topupDisabled = Boolean(payDisabled || topupBlocked);
@@ -2045,7 +2045,7 @@ function _renderProfileTab(body, d, reload, onBack, root) {
     const payDisabled = Boolean(d.financial_hold || d.payments_maintenance);
     const topupBlocked = Boolean(d.topup_blocked);
     const topupDisabled = Boolean(payDisabled || topupBlocked);
-    const minTopup = (d.pricing && d.pricing.min_topup_rub) || 20;
+    const minTopup = (d.pricing && d.pricing.min_topup_rub) || 39;
     const items = d.history || [];
     const meta = _getProfileMeta();
     const profileInfo = d.user_profile || {};
