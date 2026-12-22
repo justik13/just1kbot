@@ -6,6 +6,7 @@ ONLINE -> WAITING_CONFIRMATION -> PROBLEM -> ONLINE (or MANUAL_DISABLED)
 import asyncio
 import logging
 import os
+import re
 import socket
 import time
 from dataclasses import dataclass
@@ -76,6 +77,7 @@ from database.repositories.servers_repo import (
     update_server_health_snapshot,
     update_server_xray_epoch_cas,
 )
+from services.topology_sync_service import _clean_code
 from utils.datetime_helpers import now_utc
 from utils.telegram import safe, safe_send_message
 from utils.traffic_helpers import get_server_hosting_usage
@@ -738,6 +740,57 @@ async def _try_reenable_hosting_limit_server(
     return re_enabled, st, re_enabled
 
 
+_BRIDGE_TAG_PREFIXES = ("bridge-std-", "bridge-bi-")
+_BRIDGE_EU_SUFFIX_RE = re.compile(r"^(.*)-eu(\d+)$", re.IGNORECASE)
+_EXIT_ID_LOC_RE = re.compile(r"^exit(\d+)$", re.IGNORECASE)
+
+
+def _resolve_partial_exit_server(
+    tag: str,
+    eu_id: int | None,
+    exit_nodes_by_loc: dict[str, Server],
+    exit_nodes_by_id: dict[int, Server],
+) -> Server | None:
+    """Resolve a bridge outbound tag like `bridge-std-exit27-eu33` to its exit_node Server."""
+    clean = str(tag or "").strip().lower()
+    for prefix in _BRIDGE_TAG_PREFIXES:
+        if clean.startswith(prefix):
+            clean = clean[len(prefix):]
+            break
+    m_eu = _BRIDGE_EU_SUFFIX_RE.match(clean)
+    tag_eu_id = int(m_eu.group(2)) if m_eu else eu_id
+    if m_eu:
+        clean = m_eu.group(1)
+    clean = _clean_code(clean, "")
+    if not clean:
+        return None
+    if clean in exit_nodes_by_loc:
+        return exit_nodes_by_loc[clean]
+    if tag_eu_id is not None:
+        max_loc_len = max(0, 32 - len(f"-eu{tag_eu_id}"))
+        if len(clean) == max_loc_len:
+            matches = [
+                srv
+                for loc, srv in exit_nodes_by_loc.items()
+                if loc[:max_loc_len] == clean
+            ]
+            if len(matches) == 1:
+                return matches[0]
+    m = _EXIT_ID_LOC_RE.match(clean)
+    if m:
+        return exit_nodes_by_id.get(int(m.group(1)))
+    return None
+
+
+def _is_exit_node_online(server: Server) -> bool:
+    """Return True when an exit node is active and ONLINE in both DB and monitor state."""
+    return (
+        bool(server.is_active)
+        and server.health_state == ServerHealthState.ONLINE
+        and get_server_monitor_state(server.id, server).health_state == ServerHealthState.ONLINE
+    )
+
+
 async def _evaluate_ru_hub_bridge_health(
     bot: Bot,
     server: Server,
@@ -748,11 +801,21 @@ async def _evaluate_ru_hub_bridge_health(
     all_enabled_eu_ids: set[int],
     *,
     skip_eu_ids: set[int] | None = None,
+    exit_nodes: list[Server] | None = None,
 ) -> bool:
     """Persist per-bridge TSPU block/recovery state for a healthy ru_hub and dispatch alerts.
 
     Returns True if blocked_eu_ids changed and topology sync is needed.
     """
+    exit_nodes_by_id: dict[int, Server] = {}
+    exit_nodes_by_loc: dict[str, Server] = {}
+    for ex in (exit_nodes or ()):
+        exit_nodes_by_id[ex.id] = ex
+        ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
+        loc_code = _clean_code(ex_extra.get("location_code"), f"exit{ex.id}")
+        exit_nodes_by_loc.setdefault(loc_code, ex)
+        exit_nodes_by_loc.setdefault(f"exit{ex.id}", ex)
+
     topology_dirty = False
     bridge_alerts_to_send: list[tuple[str, str, str, float | None]] = []
     bridge_lock_key = 9_000_000_000 + int(server.id)
@@ -877,6 +940,7 @@ async def _evaluate_ru_hub_bridge_health(
                         entry["successes"] = 0
                         entry["last_error"] = err_detail
                         entry.pop("partial_fails", None)
+                        entry.pop("partial_fails_by_exit", None)
                         entry.pop("partial_failed_exits", None)
                         entry.pop("alerted_partial_exits", None)
                         entry.pop("last_partial_alert_at", None)
@@ -940,36 +1004,75 @@ async def _evaluate_ru_hub_bridge_health(
                             if isinstance(raw_failed_exits, list)
                             else []
                         )
+                        raw_fails_by_exit = entry.get("partial_fails_by_exit")
+                        prev_fails_by_exit = (
+                            {
+                                str(k).strip(): int(v)
+                                for k, v in raw_fails_by_exit.items()
+                                if str(k).strip() and isinstance(v, (int, float)) and int(v) > 0
+                            }
+                            if isinstance(raw_fails_by_exit, dict)
+                            else {}
+                        )
                         prev_partial_fails = int(entry.get("partial_fails", 0) or 0)
                         prev_failed_exits = entry.get("partial_failed_exits")
                         prev_alerted_exits = entry.get("alerted_partial_exits")
                         has_partial_state = (
                             prev_partial_fails > 0
+                            or bool(prev_fails_by_exit)
                             or bool(prev_failed_exits)
                             or bool(prev_alerted_exits)
                             or entry.get("last_partial_alert_at") is not None
                         )
                         pending_partial_alert: list[str] | None = None
                         if failed_exits:
-                            partial_fails = prev_partial_fails + 1
-                            entry["partial_fails"] = partial_fails
+                            entry.pop("partial_fails", None)
                             entry["partial_failed_exits"] = failed_exits
-                            if partial_fails >= REQUIRED_BRIDGE_FAILS:
-                                last_partial_alert = entry.get("last_partial_alert_at")
-                                alerted_set = (
-                                    {str(t).strip() for t in prev_alerted_exits if str(t).strip()}
-                                    if isinstance(prev_alerted_exits, list)
-                                    else set()
+                            # Count consecutive failures only for exits that are ONLINE globally
+                            # (or unresolved); already-down exits keep partial_failed_exits for
+                            # diagnostics without bypassing debounce or spamming route alerts.
+                            next_fails_by_exit: dict[str, int] = {}
+                            for tag in failed_exits:
+                                ex_srv = _resolve_partial_exit_server(
+                                    tag, eu_srv.id, exit_nodes_by_loc, exit_nodes_by_id
                                 )
-                                has_new_failed_exit = bool(set(failed_exits) - alerted_set)
+                                if ex_srv is None or _is_exit_node_online(ex_srv):
+                                    next_fails_by_exit[tag] = prev_fails_by_exit.get(tag, 0) + 1
+                            if next_fails_by_exit:
+                                entry["partial_fails_by_exit"] = next_fails_by_exit
+                            else:
+                                entry.pop("partial_fails_by_exit", None)
+
+                            active_online_set = set(next_fails_by_exit)
+                            alerted_pruned = (
+                                sorted(
+                                    {str(t).strip() for t in prev_alerted_exits if str(t).strip()}
+                                    & active_online_set
+                                )
+                                if isinstance(prev_alerted_exits, list)
+                                else []
+                            )
+                            if alerted_pruned:
+                                entry["alerted_partial_exits"] = alerted_pruned
+                            else:
+                                entry.pop("alerted_partial_exits", None)
+                                entry.pop("last_partial_alert_at", None)
+
+                            alertable_exits = [
+                                tag for tag, cnt in next_fails_by_exit.items() if cnt >= REQUIRED_BRIDGE_FAILS
+                            ]
+                            if alertable_exits:
+                                last_partial_alert = entry.get("last_partial_alert_at")
+                                has_new_failed_exit = bool(set(alertable_exits) - set(alerted_pruned))
                                 if (
                                     has_new_failed_exit
                                     or not isinstance(last_partial_alert, (int, float))
                                     or (now_wall - float(last_partial_alert)) >= OUTAGE_REMINDER_INTERVAL_SECONDS
                                 ):
-                                    pending_partial_alert = list(failed_exits)
+                                    pending_partial_alert = list(alertable_exits)
                         elif has_partial_state:
                             entry.pop("partial_fails", None)
+                            entry.pop("partial_fails_by_exit", None)
                             entry.pop("partial_failed_exits", None)
                             entry.pop("alerted_partial_exits", None)
                             entry.pop("last_partial_alert_at", None)
@@ -1039,10 +1142,18 @@ async def _evaluate_ru_hub_bridge_health(
                                 "succs": succs,
                             }
                         if pending_partial_alert is not None:
+                            failed_labels: list[str] = []
+                            for tag in pending_partial_alert:
+                                ex_srv = _resolve_partial_exit_server(
+                                    tag, eu_srv.id, exit_nodes_by_loc, exit_nodes_by_id
+                                )
+                                label = f"{ex_srv.name} (ID: {ex_srv.id})" if ex_srv is not None else tag
+                                if label not in failed_labels:
+                                    failed_labels.append(label)
                             status_note = (
-                                "Внешний шлюз сейчас исключён из рабочей топологии по результатам проверки."
+                                "Внешний шлюз исключён из рабочей топологии по результатам проверки."
                                 if entry.get("blocked")
-                                else "Внешний шлюз в целом доступен и оставлен в рабочей топологии, но часть выходных узлов за ним не отвечает."
+                                else "Связь между шлюзами работает, остальные выходы доступны."
                             )
                             bridge_alerts_to_send.append((
                                 "partial",
@@ -1053,7 +1164,7 @@ async def _evaluate_ru_hub_bridge_health(
                                     eu_name=safe(eu_srv.name),
                                     eu_id=eu_srv.id,
                                     eu_ip=safe(eu_ip),
-                                    failed_exits=safe(", ".join(pending_partial_alert)),
+                                    failed_exits=safe(", ".join(failed_labels)),
                                     status_note=status_note,
                                 ),
                                 (now_wall, pending_partial_alert),
@@ -1138,10 +1249,14 @@ async def _evaluate_ru_hub_bridge_health(
                         if eu_key in ack_bh and isinstance(ack_bh[eu_key], dict):
                             ack_entry = dict(ack_bh[eu_key])
                             if alert_kind == "partial":
-                                if ack_entry.get("partial_failed_exits"):
-                                    ack_entry["last_partial_alert_at"] = reminder_ts
+                                current_online_fails = ack_entry.get("partial_fails_by_exit")
+                                if isinstance(current_online_fails, dict) and current_online_fails:
                                     if partial_exits_ack is not None:
-                                        ack_entry["alerted_partial_exits"] = partial_exits_ack
+                                        acked = sorted(set(partial_exits_ack) & set(current_online_fails))
+                                        if not acked:
+                                            continue
+                                        ack_entry["alerted_partial_exits"] = acked
+                                    ack_entry["last_partial_alert_at"] = reminder_ts
                                     ack_bh[eu_key] = ack_entry
                                     ack_changed = True
                                 continue
@@ -2403,6 +2518,7 @@ async def _check_single_server(ctx: _MonitorCycleContext, server: Server) -> Non
             ctx.eu_hubs_by_domain,
             ctx.all_enabled_eu_ids,
             skip_eu_ids=ctx.eu_bridge_cfg_changed_ids,
+            exit_nodes=[s for s in ctx.servers if get_server_role(s) == "exit_node"],
         )
     ):
         ctx.topology_dirty = True

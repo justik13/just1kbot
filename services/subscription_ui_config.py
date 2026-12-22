@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 import json
 from typing import Any
@@ -23,6 +24,9 @@ DEFAULT_ANNOUNCE_MODE = "append"
 
 AUTO_CARDS_SETTING_KEY = "sub_auto_cards_config"
 STUB_TEXTS_SETTING_KEY = "sub_stub_texts"
+HIDDEN_CDNS_SETTING_KEY = "sub_hidden_cdns"
+
+VALID_BI_CDNS: tuple[str, ...] = ("cdn_yandex", "cdn_turboflare")
 
 AUTO_CARD_DEFAULTS: dict[str, dict[str, str]] = {
     "standard": {
@@ -356,6 +360,38 @@ def render_stub_template(
     if limit is not None:
         out = out.replace("{limit}", str(limit))
     return out
+
+
+def normalize_hidden_cdns(raw: object) -> list[str]:
+    """Normalize hidden BI CDN identifiers into canonical order."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else []
+        except ValueError:
+            return []
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return []
+    found = {item.strip().lower() for item in raw if isinstance(item, str)}
+    return [cdn for cdn in VALID_BI_CDNS if cdn in found]
+
+
+async def load_hidden_cdns(session: AsyncSession) -> list[str]:
+    """Load globally hidden BI CDN identifiers from SystemSetting."""
+    raw = await get_system_setting(session, HIDDEN_CDNS_SETTING_KEY, None)
+    return normalize_hidden_cdns(raw)
+
+
+async def save_hidden_cdns(
+    session: AsyncSession,
+    hidden_cdns: Iterable[str],
+    *,
+    updated_by: int | None = None,
+) -> list[str]:
+    """Persist globally hidden BI CDN identifiers in SystemSetting."""
+    normalized = normalize_hidden_cdns(list(hidden_cdns))
+    encoded = json.dumps(normalized, separators=(",", ":")) if normalized else None
+    await set_system_setting(session, HIDDEN_CDNS_SETTING_KEY, encoded, updated_by=updated_by)
+    return normalized
 
 
 def compose_announce_text(*, auto_summary: str, custom_text: str, mode: str) -> str:

@@ -586,7 +586,8 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
         .filter((n) => n.role === "exit_node")
         .slice()
         .sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
-    const biCdns = _detectActiveBiCdns(nodes);
+    const hiddenCdns = new Set(Array.isArray(settings.hidden_cdns) ? settings.hidden_cdns : []);
+    const biCdns = _detectActiveBiCdns(nodes).filter((c) => !hiddenCdns.has(c));
     const autoCardsMap = settings.auto_cards || {};
     const stdAuto = autoCardsMap.standard || {
         key: "auto:standard",
@@ -651,7 +652,7 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
     }
 
     if (includeBi) {
-        registerAutoCard(biAuto);
+        if (biCdns.length) registerAutoCard(biAuto);
         biCdns.forEach((cdn) => {
             exitNodes.forEach((node) => {
                 if (!node.in_white_internet) return;
@@ -719,7 +720,7 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
     const activeOrder = Array.isArray(draftList) ? normalizeOrder(draftList) : [...normalizedSaved];
     const hiddenNodes = exitNodes.filter((n) => {
         const stdVis = includeStd && n.in_standard !== false;
-        const biVis = includeBi && Boolean(n.in_white_internet);
+        const biVis = includeBi && biCdns.length > 0 && Boolean(n.in_white_internet);
         return !stdVis && !biVis;
     });
     const hiddenAutoCards = [
@@ -813,6 +814,7 @@ function _buildSubSettingsViewHtml(current, intervalOptionsHtml) {
                 </button>
             </div>
             <div id="subOrderProfileHint" class="meta-text"></div>
+            <div id="subBiCdnsRow" class="sub-order-presets-row" style="gap:12px;" role="group" aria-label="Каналы БИ в выдаче" hidden></div>
             <div id="subOrderPresetsRow" class="sub-order-presets-row" role="group" aria-label="Быстрые шаблоны сортировки"></div>
             <p id="subOrderLiveStatus" role="status" class="visually-hidden" aria-live="polite"></p>
             <div id="subOrderList" class="sub-order-list" role="list" aria-label="Порядок серверов в подписке"></div>
@@ -1551,6 +1553,7 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
     const totalChipEl = body.querySelector("#subOrderTotalChip");
     const liveStatusEl = body.querySelector("#subOrderLiveStatus");
     const profileHintEl = body.querySelector("#subOrderProfileHint");
+    const biCdnsRowEl = body.querySelector("#subBiCdnsRow");
     const presetsRowEl = body.querySelector("#subOrderPresetsRow");
     const resetAllStubsBtn = body.querySelector("#resetAllStubsBtn");
 
@@ -1586,6 +1589,26 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             btn.setAttribute("aria-selected", String(active));
         });
         if (profileHintEl) profileHintEl.textContent = _PROFILE_HINTS[prof] || "";
+        if (biCdnsRowEl) {
+            const showBiCdns = prof === "combo" || prof === "bi";
+            biCdnsRowEl.hidden = !showBiCdns;
+            if (showBiCdns) {
+                const hiddenSet = new Set(Array.isArray(current.hidden_cdns) ? current.hidden_cdns : []);
+                const cdnItems = [
+                    ["cdn_yandex", "Yandex"],
+                    ["cdn_turboflare", "Turboflare"],
+                ];
+                const allHidden = cdnItems.every(([id]) => hiddenSet.has(id));
+                const togglesHtml = cdnItems.map(([id, label]) => {
+                    const isVisible = !hiddenSet.has(id);
+                    return `<label class="checkbox-row"><input type="checkbox" data-sub-cdn-toggle="${id}" ${isVisible ? "checked" : ""}><span>${escapeHtml(label)}</span></label>`;
+                }).join("");
+                const warnHtml = allHidden
+                    ? `<span class="meta-text" style="color:var(--accent-amber);">Оба канала скрыты. Пользователям только с БИ сохранится старый список</span>`
+                    : "";
+                biCdnsRowEl.innerHTML = `<span class="meta-text">Каналы БИ:</span>${togglesHtml}${warnHtml}`;
+            }
+        }
         if (presetsRowEl) {
             const presetButtons = prof === "combo"
                 ? [["std_first", "Стандарт, затем БИ"], ["bi_first", "БИ, затем Стандарт"], ["by_country", "По странам"]]
@@ -1641,6 +1664,33 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             currentOrderProfile = nextProfile;
             renderOrderSection();
         });
+    });
+
+    biCdnsRowEl?.addEventListener("change", async (e) => {
+        const input = e.target.closest("[data-sub-cdn-toggle]");
+        if (!input || input.disabled) return;
+        const cdnId = input.dataset.subCdnToggle;
+        if (cdnId !== "cdn_yandex" && cdnId !== "cdn_turboflare") return;
+        const isVisible = Boolean(input.checked);
+        const nextSet = new Set(Array.isArray(current.hidden_cdns) ? current.hidden_cdns : []);
+        if (isVisible) nextSet.delete(cdnId);
+        else nextSet.add(cdnId);
+        const nextHidden = ["cdn_yandex", "cdn_turboflare"].filter((id) => nextSet.has(id));
+        const inputs = [...biCdnsRowEl.querySelectorAll("[data-sub-cdn-toggle]")];
+        inputs.forEach((el) => { el.disabled = true; });
+        try {
+            const res = await api.updateIncySettings({ hidden_cdns: nextHidden });
+            if (reqId !== _subSettingsReqId || !body.isConnected) return;
+            current.hidden_cdns = Array.isArray(res?.settings?.hidden_cdns)
+                ? res.settings.hidden_cdns
+                : nextHidden;
+            renderOrderSection();
+            const label = cdnId === "cdn_turboflare" ? "Turboflare" : "Yandex";
+            showToast(isVisible ? `${label} включён` : `${label} скрыт`);
+        } catch (err) {
+            showToast((err && err.message) || "Ошибка обновления каналов БИ", "error");
+            renderOrderSection();
+        }
     });
 
     presetsRowEl?.addEventListener("click", (e) => {
