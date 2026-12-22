@@ -115,6 +115,18 @@ class IncyGlobalSettingsPayload(BaseModel):
     mtproto_proxy_url: str | None = Field(default=None, max_length=500)
     auto_cards: dict[Literal["standard", "bi"], AutoCardConfigPatch] | None = None
     stub_texts: dict[str, StubItemPatch] | None = None
+    hidden_cdns: list[Literal["cdn_yandex", "cdn_turboflare"]] | None = None
+
+    @field_validator("hidden_cdns")
+    @classmethod
+    def check_hidden_cdns(
+        cls, value: list[Literal["cdn_yandex", "cdn_turboflare"]] | None
+    ) -> list[str] | None:
+        if value is None:
+            return None
+        from services.subscription_ui_config import normalize_hidden_cdns
+
+        return normalize_hidden_cdns(value)
 
     @field_validator("stub_texts")
     @classmethod

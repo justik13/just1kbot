@@ -38,6 +38,7 @@ from services.subscription_ui_config import (
     VALID_ANNOUNCE_MODES,
     compose_announce_text,
     load_auto_cards_config,
+    load_hidden_cdns,
     load_stub_texts_map,
     render_stub_template,
 )
@@ -240,6 +241,7 @@ async def _load_subscription_ui_settings(session) -> dict[str, object]:
     )
     auto_cards = await load_auto_cards_config(session)
     stubs_map = await load_stub_texts_map(session)
+    hidden_cdns = await load_hidden_cdns(session)
 
     return {
         "profile_update_interval": interval_val,
@@ -248,6 +250,7 @@ async def _load_subscription_ui_settings(session) -> dict[str, object]:
         "web_page_url": str(await get_system_setting(session, "vless_web_page_url", "") or "").strip(),
         "auto_cards": auto_cards,
         "stubs": stubs_map,
+        "hidden_cdns": hidden_cdns,
     }
 
 
@@ -760,6 +763,12 @@ async def serve_unified_subscription_feed(
         default_bot_url = f"https://t.me/{bot_username}"
         ui_settings = await _load_subscription_ui_settings(session)
         stubs_map: dict[str, dict[str, object]] = ui_settings.get("stubs") or {}  # type: ignore[assignment]
+        raw_hidden_cdns = ui_settings.get("hidden_cdns")
+        hidden_cdns: tuple[str, ...] = (
+            tuple(str(c) for c in raw_hidden_cdns if c)
+            if isinstance(raw_hidden_cdns, (list, tuple, set, frozenset))
+            else ()
+        )
         support_url = _sanitize_header_url(
             str(ui_settings.get("support_url") or ""),
             fallback=_resolve_support_url({}, default_bot_url),
@@ -1062,6 +1071,7 @@ async def serve_unified_subscription_feed(
                             exit_nodes=exit_nodes,
                             client_uuid=device_client_uuid,
                             client_type=client_type,
+                            hidden_cdns=hidden_cdns,
                         )
                         for route_key, lk in bi_entries:
                             frag = lk.split("#", 1)[-1] if "#" in lk else lk
@@ -1170,6 +1180,7 @@ async def serve_unified_subscription_feed(
                     remarks=str(bi_cfg.get("title") or "").strip() or None,
                     server_description=bi_cfg.get("badge"),
                     custom_order=custom_order,
+                    hidden_cdns=hidden_cdns,
                 )
                 if bi_auto is not None:
                     auto_entries.append(("auto:bi", bi_auto))

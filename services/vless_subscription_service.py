@@ -414,20 +414,30 @@ class VlessSubscriptionService:
         *,
         client_uuid: str | None = None,
         client_type: str = "incy",
+        hidden_cdns: Iterable[str] | None = None,
     ) -> list[tuple[str | None, str]]:
         """Generate keyed `(route_key, link)` tuples for 3-layer BI XHTTP routes."""
         from services.white_internet_service import WhiteInternetService
 
+        hidden_set = {str(c).strip().lower() for c in (hidden_cdns or ()) if c}
         extra = server.extra_data if isinstance(server.extra_data, dict) else {}
         cdn_domains = extra.get("cdn_domains") if isinstance(extra.get("cdn_domains"), dict) else {}
-        default_cdn = normalize_public_domain(
-            cdn_domains.get("cdn_yandex")
-            or extra.get("cdn_domain")
-            or os.getenv("WHITE_INTERNET_CDN_DOMAIN")
+        default_cdn = (
+            ""
+            if "cdn_yandex" in hidden_set
+            else normalize_public_domain(
+                cdn_domains.get("cdn_yandex")
+                or extra.get("cdn_domain")
+                or os.getenv("WHITE_INTERNET_CDN_DOMAIN")
+            )
         )
-        turboflare_cdn = normalize_public_domain(
-            cdn_domains.get("cdn_turboflare")
-            or extra.get("turboflare_domain")
+        turboflare_cdn = (
+            ""
+            if "cdn_turboflare" in hidden_set
+            else normalize_public_domain(
+                cdn_domains.get("cdn_turboflare")
+                or extra.get("turboflare_domain")
+            )
         )
         if not default_cdn and not turboflare_cdn:
             return []

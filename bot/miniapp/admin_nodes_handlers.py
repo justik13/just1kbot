@@ -37,8 +37,10 @@ from services.subscription_ui_config import (
     SUBSCRIPTION_ORDER_SETTING_KEYS,
     VALID_ANNOUNCE_MODES,
     load_auto_cards_config,
+    load_hidden_cdns,
     load_stub_texts_map,
     save_auto_cards_config,
+    save_hidden_cdns,
     save_stub_texts,
 )
 from services.vless_subscription_service import VlessSubscriptionService
@@ -239,6 +241,7 @@ async def _read_incy_settings_dict(session: AsyncSession) -> dict[str, Any]:
     mtproto_proxy_url = await get_system_setting(session, "mtproto_proxy_url", "")
     auto_cards = await load_auto_cards_config(session)
     stubs_map = await load_stub_texts_map(session)
+    hidden_cdns = await load_hidden_cdns(session)
 
     interval_val = int(interval_raw) if str(interval_raw or "").strip().isdigit() else int(default_interval)
     return {
@@ -253,6 +256,7 @@ async def _read_incy_settings_dict(session: AsyncSession) -> dict[str, Any]:
         "mtproto_proxy_url": str(mtproto_proxy_url or ""),
         "auto_cards": auto_cards,
         "stubs": list(stubs_map.values()),
+        "hidden_cdns": hidden_cdns,
     }
 
 
@@ -319,6 +323,12 @@ async def api_admin_incy_put_handler(request: web.Request) -> web.Response:
             }
             await save_stub_texts(session, stub_patch, updated_by=ctx.telegram_id)
             changed["stub_texts_keys"] = sorted(stub_patch.keys())
+
+        if payload.hidden_cdns is not None:
+            saved_hidden = await save_hidden_cdns(
+                session, payload.hidden_cdns, updated_by=ctx.telegram_id
+            )
+            changed["hidden_cdns"] = saved_hidden
 
         if payload.profile_update_interval is not None:
             interval_str = str(int(payload.profile_update_interval))

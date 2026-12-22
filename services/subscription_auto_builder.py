@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Iterable
 import copy
 import ipaddress
 import json
@@ -544,9 +545,13 @@ def build_bi_auto_card(
     remarks: str | None = None,
     server_description: str | None = None,
     custom_order: list[str] | None = None,
+    hidden_cdns: Iterable[str] | None = None,
 ) -> dict[str, Any] | None:
     """Build Full Xray JSON Auto card across ready BI ru_hubs x active CDNs x up to 3 exits."""
     if not ready_hubs:
+        return None
+    hidden_set = {str(c).strip().lower() for c in (hidden_cdns or ()) if c}
+    if {"cdn_yandex", "cdn_turboflare"}.issubset(hidden_set):
         return None
 
     eff_uuid = client_uuid or subscription.uuid
@@ -590,9 +595,17 @@ def build_bi_auto_card(
                 break
             extra = hub.extra_data if isinstance(hub.extra_data, dict) else {}
             cdn_domains = extra.get("cdn_domains") if isinstance(extra.get("cdn_domains"), dict) else {}
-            default_cdn = normalize_public_domain(cdn_domains.get("cdn_yandex") or extra.get("cdn_domain"))
-            turboflare_cdn = normalize_public_domain(
-                cdn_domains.get("cdn_turboflare") or extra.get("turboflare_domain")
+            default_cdn = (
+                ""
+                if "cdn_yandex" in hidden_set
+                else normalize_public_domain(cdn_domains.get("cdn_yandex") or extra.get("cdn_domain"))
+            )
+            turboflare_cdn = (
+                ""
+                if "cdn_turboflare" in hidden_set
+                else normalize_public_domain(
+                    cdn_domains.get("cdn_turboflare") or extra.get("turboflare_domain")
+                )
             )
             base_path = str(extra.get("secret_base_path") or DEFAULT_WHITE_INTERNET_PATH).rstrip("/") or "/assets/v1"
             if not base_path.startswith("/"):
