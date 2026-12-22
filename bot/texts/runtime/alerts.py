@@ -134,11 +134,11 @@ ALERT_BRIDGE_TSPU_RESTORED = """✅ <b>Связность между шлюза�
 🇪🇺 Внешний шлюз: <b>{eu_name}</b> (ID: {eu_id}, <code>{eu_ip}</code>)
 Маршрут снова стабильно пропускает трафик и возвращён в рабочую топологию."""
 
-ALERT_BRIDGE_PARTIAL_EXIT_PROBLEM = """⚠️ <b>Недоступен выходной узел на маршруте {ru_name} → {eu_name}</b>
+ALERT_BRIDGE_PARTIAL_EXIT_PROBLEM = """⚠️ <b>Сбой выходного узла на маршруте {ru_name} → {eu_name}</b>
 
-🇷🇺 Входной шлюз: <b>{ru_name}</b> (ID: {ru_id}) — работает
+🇷🇺 Входной шлюз: <b>{ru_name}</b> (ID: {ru_id}), работает
 🇪🇺 Внешний шлюз: <b>{eu_name}</b> (ID: {eu_id}, <code>{eu_ip}</code>)
-🌍 Проблемные выходы: <b>{failed_exits}</b>
+🌍 Без ответа: <b>{failed_exits}</b>
 
 ℹ️ <i>{status_note}</i>"""
 

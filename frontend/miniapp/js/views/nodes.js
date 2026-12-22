@@ -814,7 +814,7 @@ function _buildSubSettingsViewHtml(current, intervalOptionsHtml) {
                 </button>
             </div>
             <div id="subOrderProfileHint" class="meta-text"></div>
-            <div id="subBiCdnsRow" class="sub-order-presets-row" role="group" aria-label="Каналы БИ в выдаче" hidden></div>
+            <div id="subBiCdnsRow" class="sub-order-presets-row" style="gap:12px;" role="group" aria-label="Каналы БИ в выдаче" hidden></div>
             <div id="subOrderPresetsRow" class="sub-order-presets-row" role="group" aria-label="Быстрые шаблоны сортировки"></div>
             <p id="subOrderLiveStatus" role="status" class="visually-hidden" aria-live="polite"></p>
             <div id="subOrderList" class="sub-order-list" role="list" aria-label="Порядок серверов в подписке"></div>
@@ -1599,15 +1599,14 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
                     ["cdn_turboflare", "Turboflare"],
                 ];
                 const allHidden = cdnItems.every(([id]) => hiddenSet.has(id));
-                const buttonsHtml = cdnItems.map(([id, label]) => {
+                const togglesHtml = cdnItems.map(([id, label]) => {
                     const isVisible = !hiddenSet.has(id);
-                    const stateLabel = isVisible ? "вкл" : "скрыт";
-                    return `<button type="button" class="pill-btn ${isVisible ? "active" : ""}" data-sub-cdn-toggle="${id}" aria-pressed="${isVisible}">${escapeHtml(label)}: ${stateLabel}</button>`;
+                    return `<label class="checkbox-row"><input type="checkbox" data-sub-cdn-toggle="${id}" ${isVisible ? "checked" : ""}><span>${escapeHtml(label)}</span></label>`;
                 }).join("");
                 const warnHtml = allHidden
-                    ? `<span class="meta-text" style="color:var(--accent-amber);">Оба канала скрыты (для БИ без Стандарта отдаётся 503)</span>`
+                    ? `<span class="meta-text" style="color:var(--accent-amber);">Оба канала скрыты. Пользователям только с БИ сохранится старый список</span>`
                     : "";
-                biCdnsRowEl.innerHTML = `<span class="meta-text">Каналы БИ:</span>${buttonsHtml}${warnHtml}`;
+                biCdnsRowEl.innerHTML = `<span class="meta-text">Каналы БИ:</span>${togglesHtml}${warnHtml}`;
             }
         }
         if (presetsRowEl) {
@@ -1667,19 +1666,18 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         });
     });
 
-    biCdnsRowEl?.addEventListener("click", async (e) => {
-        const btn = e.target.closest("[data-sub-cdn-toggle]");
-        if (!btn || btn.disabled) return;
-        const cdnId = btn.dataset.subCdnToggle;
+    biCdnsRowEl?.addEventListener("change", async (e) => {
+        const input = e.target.closest("[data-sub-cdn-toggle]");
+        if (!input || input.disabled) return;
+        const cdnId = input.dataset.subCdnToggle;
         if (cdnId !== "cdn_yandex" && cdnId !== "cdn_turboflare") return;
-        const prevHidden = Array.isArray(current.hidden_cdns) ? [...current.hidden_cdns] : [];
-        const nextSet = new Set(prevHidden);
-        const wasHidden = nextSet.has(cdnId);
-        if (wasHidden) nextSet.delete(cdnId);
+        const isVisible = Boolean(input.checked);
+        const nextSet = new Set(Array.isArray(current.hidden_cdns) ? current.hidden_cdns : []);
+        if (isVisible) nextSet.delete(cdnId);
         else nextSet.add(cdnId);
         const nextHidden = ["cdn_yandex", "cdn_turboflare"].filter((id) => nextSet.has(id));
-        const buttons = [...biCdnsRowEl.querySelectorAll("[data-sub-cdn-toggle]")];
-        buttons.forEach((b) => { b.disabled = true; });
+        const inputs = [...biCdnsRowEl.querySelectorAll("[data-sub-cdn-toggle]")];
+        inputs.forEach((el) => { el.disabled = true; });
         try {
             const res = await api.updateIncySettings({ hidden_cdns: nextHidden });
             if (reqId !== _subSettingsReqId || !body.isConnected) return;
@@ -1688,10 +1686,10 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
                 : nextHidden;
             renderOrderSection();
             const label = cdnId === "cdn_turboflare" ? "Turboflare" : "Yandex";
-            showToast(wasHidden ? `${label} снова показывается в выдаче` : `${label} скрыт из выдачи`);
+            showToast(isVisible ? `${label} включён` : `${label} скрыт`);
         } catch (err) {
             showToast((err && err.message) || "Ошибка обновления каналов БИ", "error");
-            buttons.forEach((b) => { b.disabled = false; });
+            renderOrderSection();
         }
     });
 

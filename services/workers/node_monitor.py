@@ -77,6 +77,7 @@ from database.repositories.servers_repo import (
     update_server_health_snapshot,
     update_server_xray_epoch_cas,
 )
+from services.topology_sync_service import _clean_code
 from utils.datetime_helpers import now_utc
 from utils.telegram import safe, safe_send_message
 from utils.traffic_helpers import get_server_hosting_usage
@@ -751,8 +752,6 @@ def _resolve_partial_exit_server(
     exit_nodes_by_id: dict[int, Server],
 ) -> Server | None:
     """Resolve a bridge outbound tag like `bridge-std-exit27-eu33` to its exit_node Server."""
-    from services.topology_sync_service import _clean_code
-
     clean = str(tag or "").strip().lower()
     for prefix in _BRIDGE_TAG_PREFIXES:
         if clean.startswith(prefix):
@@ -808,8 +807,6 @@ async def _evaluate_ru_hub_bridge_health(
 
     Returns True if blocked_eu_ids changed and topology sync is needed.
     """
-    from services.topology_sync_service import _clean_code
-
     exit_nodes_by_id: dict[int, Server] = {}
     exit_nodes_by_loc: dict[str, Server] = {}
     for ex in (exit_nodes or ()):
@@ -1154,9 +1151,9 @@ async def _evaluate_ru_hub_bridge_health(
                                 if label not in failed_labels:
                                     failed_labels.append(label)
                             status_note = (
-                                "Внешний шлюз сейчас исключён из рабочей топологии по результатам проверки."
+                                "Внешний шлюз исключён из рабочей топологии по результатам проверки."
                                 if entry.get("blocked")
-                                else "Связь между шлюзами в целом работает (остальные выходы доступны). Не отвечает только указанный выходной узел на этом маршруте."
+                                else "Связь между шлюзами работает, остальные выходы доступны."
                             )
                             bridge_alerts_to_send.append((
                                 "partial",
