@@ -737,18 +737,24 @@ async def serve_unified_subscription_feed(
         )
         wi_end = getattr(wi_sub, "expires_at", None) if wi_active else None
 
+        ui_settings = await _load_subscription_ui_settings(session)
+        stubs_map: dict[str, dict[str, object]] = ui_settings.get("stubs") or {}  # type: ignore[assignment]
+        hidden_cdns: list[str] = ui_settings.get("hidden_cdns") or []  # type: ignore[assignment]
+        all_bi_cdns_hidden = set(VALID_BI_CDNS).issubset(hidden_cdns)
+        wi_feed_visible = bool(wi_active and not all_bi_cdns_hidden)
+
         std_up = max(0, int(getattr(vless_sub, "traffic_up", 0) or 0)) if vless_sub else 0
         std_down = max(0, int(getattr(vless_sub, "traffic_down", 0) or 0)) if vless_sub else 0
         wi_up = max(0, int(getattr(wi_sub, "traffic_uplink_bytes", 0) or 0)) if wi_sub else 0
         wi_down = max(0, int(getattr(wi_sub, "traffic_downlink_bytes", 0) or 0)) if wi_sub else 0
-        if wi_active and not std_active:
+        if wi_feed_visible and not std_active:
             upload_bytes = 0
             download_bytes = max(
                 0,
                 int(getattr(wi_sub, "traffic_used_bytes", 0) or 0)
                 - int(getattr(wi_sub, "traffic_overage_bytes", 0) or 0),
             )
-        elif std_active and not wi_active:
+        elif std_active and not wi_feed_visible:
             upload_bytes = std_up
             download_bytes = std_down
         else:
@@ -756,21 +762,12 @@ async def serve_unified_subscription_feed(
             download_bytes = std_down + wi_down
 
         std_ts = int(std_end.timestamp()) if std_end and hasattr(std_end, "timestamp") else 0
-        wi_ts = int(wi_end.timestamp()) if wi_end and hasattr(wi_end, "timestamp") else 0
+        wi_ts = int(wi_end.timestamp()) if (wi_feed_visible and wi_end and hasattr(wi_end, "timestamp")) else 0
         active_ts = [ts for ts in (std_ts, wi_ts) if ts > 0]
         expire_ts = min(active_ts) if active_ts else 0
 
         bot_username = await _resolve_bot_username(request)
         default_bot_url = f"https://t.me/{bot_username}"
-        ui_settings = await _load_subscription_ui_settings(session)
-        stubs_map: dict[str, dict[str, object]] = ui_settings.get("stubs") or {}  # type: ignore[assignment]
-        raw_hidden_cdns = ui_settings.get("hidden_cdns")
-        hidden_cdns: tuple[str, ...] = (
-            tuple(str(c) for c in raw_hidden_cdns if c)
-            if isinstance(raw_hidden_cdns, (list, tuple, set, frozenset))
-            else ()
-        )
-        all_bi_cdns_hidden = set(VALID_BI_CDNS).issubset(hidden_cdns)
         support_url = _sanitize_header_url(
             str(ui_settings.get("support_url") or ""),
             fallback=_resolve_support_url({}, default_bot_url),
@@ -1014,7 +1011,6 @@ async def serve_unified_subscription_feed(
         route_entries: list[tuple[str | None, str]] = []
         std_servers: list[Server] = []
         wi_hubs: list[Server] = []
-        ready_hubs: list[Server] = []
         exit_nodes: list[Server] = []
         device_client_uuid = current_dev_info.get("device_uuid") if current_dev_info else None
 
@@ -1106,12 +1102,12 @@ async def serve_unified_subscription_feed(
                         hub_nodes=None,
                         force=True,
                     )
-            elif not (is_bi_explicitly_disabled and std_active and is_std_assigned):
+            elif not all_bi_cdns_hidden and not (is_bi_explicitly_disabled and std_active and is_std_assigned):
                 s_title, s_desc, _ = _resolve_stub_entry(
                     stubs_map, "inline_wi_limit", limit=wi_limit
                 )
                 stub_links.append(_make_inline_stub(s_title, s_desc))
-        elif wi_sub is not None and std_active:
+        elif wi_sub is not None and std_active and not all_bi_cdns_hidden:
             if wi_is_exhausted and not wi_is_expired:
                 wi_stub_key = "inline_wi_exhausted"
             elif wi_is_disabled:
@@ -1170,11 +1166,11 @@ async def serve_unified_subscription_feed(
             bi_cfg = auto_cards_cfg.get("bi") or {}
             bi_mode = str(bi_cfg.get("mode") or constants.DEFAULT_SUB_AUTO_MODE)
             if bi_mode == "all" and (
-                wi_active and is_bi_assigned and wi_sub is not None and ready_hubs
+                wi_active and is_bi_assigned and wi_sub is not None and wi_hubs
             ):
                 bi_auto = build_bi_auto_card(
                     wi_sub,
-                    ready_hubs,
+                    wi_hubs,
                     exit_nodes=exit_nodes,
                     client_uuid=device_client_uuid,
                     ping_url=str(bi_cfg.get("ping_url") or constants.DEFAULT_AUTO_PING_URL),
@@ -1253,7 +1249,6 @@ async def serve_unified_subscription_feed(
         profile_title_base = str(profile_title).strip().replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
         full_title = profile_title_base[:120]
 
-        wi_feed_visible = bool(wi_active and not all_bi_cdns_hidden)
         userinfo_total = wi_total_quota if (not std_active and wi_feed_visible and wi_total_quota > 0) else 0
         b64_title = base64.b64encode(full_title.encode("utf-8")).decode("ascii")
 

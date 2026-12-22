@@ -27,7 +27,6 @@ STUB_TEXTS_SETTING_KEY = "sub_stub_texts"
 HIDDEN_CDNS_SETTING_KEY = "sub_hidden_cdns"
 
 VALID_BI_CDNS: tuple[str, ...] = ("cdn_yandex", "cdn_turboflare")
-_VALID_BI_CDNS_SET = frozenset(VALID_BI_CDNS)
 
 AUTO_CARD_DEFAULTS: dict[str, dict[str, str]] = {
     "standard": {
@@ -365,23 +364,14 @@ def render_stub_template(
 
 def normalize_hidden_cdns(raw: object) -> list[str]:
     """Normalize hidden BI CDN identifiers into canonical order."""
-    items: object = raw
     if isinstance(raw, str):
-        stripped = raw.strip()
-        if not stripped:
-            return []
         try:
-            items = json.loads(stripped)
-        except Exception:
+            raw = json.loads(raw) if raw.strip() else []
+        except ValueError:
             return []
-    if not isinstance(items, (list, tuple, set, frozenset)):
+    if not isinstance(raw, (list, tuple, set, frozenset)):
         return []
-    found = {
-        val
-        for item in items
-        if isinstance(item, str)
-        and (val := item.strip().lower()) in _VALID_BI_CDNS_SET
-    }
+    found = {item.strip().lower() for item in raw if isinstance(item, str)}
     return [cdn for cdn in VALID_BI_CDNS if cdn in found]
 
 

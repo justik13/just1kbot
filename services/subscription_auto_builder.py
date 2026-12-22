@@ -30,6 +30,7 @@ from config.enums import ServerHealthState, ServerLifecycleStatus
 from database.models import Server, VlessSubscription, WhiteInternetSubscription
 from database.repositories import servers_repo
 from database.repositories.servers_repo import get_server_role
+from services.subscription_ui_config import VALID_BI_CDNS
 from services.vless_subscription_service import VlessSubscriptionService
 from services.white_internet_service import WhiteInternetService
 from utils.security import normalize_public_domain
@@ -550,8 +551,8 @@ def build_bi_auto_card(
     """Build Full Xray JSON Auto card across ready BI ru_hubs x active CDNs x up to 3 exits."""
     if not ready_hubs:
         return None
-    hidden_set = {str(c).strip().lower() for c in (hidden_cdns or ()) if c}
-    if {"cdn_yandex", "cdn_turboflare"}.issubset(hidden_set):
+    hidden_set = set(hidden_cdns or ())
+    if set(VALID_BI_CDNS).issubset(hidden_set):
         return None
 
     eff_uuid = client_uuid or subscription.uuid

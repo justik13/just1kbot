@@ -419,7 +419,7 @@ class VlessSubscriptionService:
         """Generate keyed `(route_key, link)` tuples for 3-layer BI XHTTP routes."""
         from services.white_internet_service import WhiteInternetService
 
-        hidden_set = {str(c).strip().lower() for c in (hidden_cdns or ()) if c}
+        hidden_set = set(hidden_cdns or ())
         extra = server.extra_data if isinstance(server.extra_data, dict) else {}
         cdn_domains = extra.get("cdn_domains") if isinstance(extra.get("cdn_domains"), dict) else {}
         default_cdn = (
