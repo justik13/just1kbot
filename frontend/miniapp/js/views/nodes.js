@@ -740,6 +740,32 @@ function _moveNodeAtomically(container, node, referenceNode) {
     }
 }
 
+function _mergeHiddenCdnOrderKeys(visibleOrder, savedOrder, hiddenCdns) {
+    if (!hiddenCdns || !hiddenCdns.size || !Array.isArray(savedOrder) || !savedOrder.length) {
+        return [...visibleOrder];
+    }
+    const isHiddenKey = (k) =>
+        (hiddenCdns.has("cdn_yandex") && k.endsWith(":cdn_yandex")) ||
+        (hiddenCdns.has("cdn_turboflare") && k.endsWith(":cdn_turboflare"));
+    const merged = [...visibleOrder];
+    const present = new Set(merged);
+    for (let i = 0; i < savedOrder.length; i++) {
+        const key = savedOrder[i];
+        if (!isHiddenKey(key) || present.has(key)) continue;
+        let insertIdx = 0;
+        for (let j = i - 1; j >= 0; j--) {
+            const prevPos = merged.indexOf(savedOrder[j]);
+            if (prevPos >= 0) {
+                insertIdx = prevPos + 1;
+                break;
+            }
+        }
+        merged.splice(insertIdx, 0, key);
+        present.add(key);
+    }
+    return merged;
+}
+
 function _buildSubSettingsViewHtml(current, intervalOptionsHtml) {
     return `
         <section class="card">
@@ -1729,8 +1755,16 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
     });
 
     saveOrderBtn.addEventListener("click", async () => {
-        const orderToSave = sortable.getCurrentKeys();
         const targetProfile = currentOrderProfile || "combo";
+        const hiddenCdns = new Set(Array.isArray(current.hidden_cdns) ? current.hidden_cdns : []);
+        const allowHiddenBiKeys = targetProfile === "combo" || targetProfile === "bi";
+        const savedList = savedOrders[targetProfile];
+        const fallbackSaved = Array.isArray(savedList) && savedList.length
+            ? savedList
+            : (targetProfile !== "combo" && Array.isArray(savedOrders.combo) ? savedOrders.combo : []);
+        const orderToSave = allowHiddenBiKeys
+            ? _mergeHiddenCdnOrderKeys(sortable.getCurrentKeys(), fallbackSaved, hiddenCdns)
+            : sortable.getCurrentKeys();
         await withButtonLoading(saveOrderBtn, "Сохранение...", async () => {
             try {
                 const res = await api.updateSubscriptionOrder(orderToSave, targetProfile);

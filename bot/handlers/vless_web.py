@@ -36,6 +36,7 @@ from services.subscription_ui_config import (
     DEFAULT_ANNOUNCE_MODE,
     SUBSCRIPTION_ORDER_SETTING_KEYS,
     VALID_ANNOUNCE_MODES,
+    VALID_BI_CDNS,
     compose_announce_text,
     load_auto_cards_config,
     load_hidden_cdns,
@@ -769,6 +770,7 @@ async def serve_unified_subscription_feed(
             if isinstance(raw_hidden_cdns, (list, tuple, set, frozenset))
             else ()
         )
+        all_bi_cdns_hidden = set(VALID_BI_CDNS).issubset(hidden_cdns)
         support_url = _sanitize_header_url(
             str(ui_settings.get("support_url") or ""),
             fallback=_resolve_support_url({}, default_bot_url),
@@ -1251,7 +1253,8 @@ async def serve_unified_subscription_feed(
         profile_title_base = str(profile_title).strip().replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
         full_title = profile_title_base[:120]
 
-        userinfo_total = wi_total_quota if (not std_active and wi_active and wi_total_quota > 0) else 0
+        wi_feed_visible = bool(wi_active and not all_bi_cdns_hidden)
+        userinfo_total = wi_total_quota if (not std_active and wi_feed_visible and wi_total_quota > 0) else 0
         b64_title = base64.b64encode(full_title.encode("utf-8")).decode("ascii")
 
         response_headers = {
@@ -1290,11 +1293,11 @@ async def serve_unified_subscription_feed(
 
         raw_announce = await get_system_setting(session, "vless_announce", None)
         std_devices_active = sum(1 for d in devices_list if d.get("is_std_assigned")) if std_active else 0
-        wi_devices_active = sum(1 for d in devices_list if d.get("is_bi_assigned")) if wi_active else 0
+        wi_devices_active = sum(1 for d in devices_list if d.get("is_bi_assigned")) if wi_feed_visible else 0
         auto_summary = _format_announce_summary(
             std_active=std_active,
             std_end=std_end,
-            wi_active=wi_active,
+            wi_active=wi_feed_visible,
             wi_end=wi_end,
             wi_available_bytes=wi_available_bytes,
             wi_total_bytes=wi_total_quota,
