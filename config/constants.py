@@ -240,7 +240,6 @@ CANONICAL_XHTTP_PROFILE: dict[str, Any] = {
     "uplinkDataKey": "data",
     # Tuned post bytes and interval for fast upload without exceeding CDN edge header limits:
     "scMaxEachPostBytes": _validate_xhttp_post_bytes(os.getenv("WHITE_INTERNET_SC_MAX_EACH_POST_BYTES")),
-    "scMaxConcurrentPosts": 1,
     "scMinPostsIntervalMs": _validate_xhttp_min_posts_interval(
         os.getenv("WHITE_INTERNET_SC_MIN_POSTS_INTERVAL_MS")
     ),
@@ -267,7 +266,6 @@ CANONICAL_XHTTP_TURBOFLARE_PROFILE: dict[str, Any] = {
     "uplinkDataPlacement": "body",
     "uplinkDataKey": "",
     "scMaxEachPostBytes": 65536,
-    "scMaxConcurrentPosts": 2,
     "scMinPostsIntervalMs": 10,
     "xPaddingPlacement": "header",
 }

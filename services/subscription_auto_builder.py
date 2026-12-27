@@ -137,9 +137,14 @@ def _build_tcp_tls_outbound(
     security: str = "tls",
     frag_cfg: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    user_obj: dict[str, Any] = {"id": uuid_str, "encryption": "none"}
+    settings_obj: dict[str, Any] = {
+        "address": address,
+        "port": int(port),
+        "id": uuid_str,
+        "encryption": "none",
+    }
     if flow:
-        user_obj["flow"] = flow
+        settings_obj["flow"] = flow
     stream: dict[str, Any] = {
         "network": "tcp",
         "security": security,
@@ -158,15 +163,7 @@ def _build_tcp_tls_outbound(
     return {
         "tag": tag,
         "protocol": VLESS_PROTOCOL,
-        "settings": {
-            "vnext": [
-                {
-                    "address": address,
-                    "port": int(port),
-                    "users": [user_obj],
-                }
-            ]
-        },
+        "settings": settings_obj,
         "streamSettings": stream,
     }
 
@@ -203,13 +200,10 @@ def _build_xhttp_tls_outbound(
         "tag": tag,
         "protocol": VLESS_PROTOCOL,
         "settings": {
-            "vnext": [
-                {
-                    "address": address,
-                    "port": int(port),
-                    "users": [{"id": uuid_str, "encryption": "none"}],
-                }
-            ]
+            "address": address,
+            "port": int(port),
+            "id": uuid_str,
+            "encryption": "none",
         },
         "streamSettings": stream,
     }
@@ -277,13 +271,19 @@ def _extract_proxy_domain_matchers(outbounds: list[dict[str, Any]]) -> list[str]
     seen: set[str] = set()
     domains: list[str] = []
     for ob in outbounds:
-        vnext = (ob.get("settings") or {}).get("vnext")
-        if not isinstance(vnext, list):
+        settings = ob.get("settings") or {}
+        if not isinstance(settings, dict):
             continue
-        for node in vnext:
-            if not isinstance(node, dict):
-                continue
-            addr = _extract_domain_hostname(node.get("address"))
+        raw_addrs: list[Any] = []
+        if settings.get("address"):
+            raw_addrs.append(settings.get("address"))
+        vnext = settings.get("vnext")
+        if isinstance(vnext, list):
+            for node in vnext:
+                if isinstance(node, dict) and node.get("address"):
+                    raw_addrs.append(node.get("address"))
+        for raw_addr in raw_addrs:
+            addr = _extract_domain_hostname(raw_addr)
             if addr and addr not in seen:
                 seen.add(addr)
                 domains.append(f"full:{addr}")

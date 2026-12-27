@@ -380,6 +380,8 @@ def test_build_bi_auto_card_and_subscription_json_array_plus_b64():
         cdn_type="cdn_yandex", node_extra=hubs[0].extra_data, client_type="incy"
     )
     assert any(ob["streamSettings"]["xhttpSettings"]["extra"] == ya_extra for ob in bi_proxy_obs)
+    assert all("vnext" not in ob["settings"] for ob in bi_proxy_obs)
+    assert all("scMaxConcurrentPosts" not in ob["streamSettings"]["xhttpSettings"]["extra"] for ob in bi_proxy_obs)
 
     desc_text = "ab>"
     desc_b64 = base64.b64encode(desc_text.encode("utf-8")).decode("ascii")
@@ -409,5 +411,10 @@ def test_build_bi_auto_card_and_subscription_json_array_plus_b64():
     stub_ob = stub_payload[0]["outbounds"][0]
     assert stub_ob["streamSettings"]["security"] == "none"
     assert "tlsSettings" not in stub_ob["streamSettings"]
-    assert "flow" not in stub_ob["settings"]["vnext"][0]["users"][0]
+    assert "vnext" not in stub_ob["settings"]
+    assert "flow" not in stub_ob["settings"]
+    assert stub_ob["settings"]["encryption"] == "none"
+    assert stub_ob["settings"]["address"]
+    assert stub_ob["settings"]["port"]
+    assert stub_ob["settings"]["id"]
     assert stub_payload[0]["meta"] == {"serverDescription": "Продлите пакет"}
