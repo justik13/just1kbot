@@ -334,10 +334,9 @@ function _formatCascadeLinks(links) {
 function _renderTopologyCard(node) {
     const cdnDomains = node.cdn_domains && typeof node.cdn_domains === "object" ? Object.entries(node.cdn_domains) : [];
     const xhttpLocs = Array.isArray(node.xhttp_locations) ? node.xhttp_locations : [];
-    const sniRoutes = Array.isArray(node.sni_routes) ? node.sni_routes : [];
     const linksHtml = _formatCascadeLinks(node.links);
 
-    if (!cdnDomains.length && !xhttpLocs.length && !sniRoutes.length && !linksHtml) {
+    if (!cdnDomains.length && !xhttpLocs.length && !linksHtml) {
         return "";
     }
 
@@ -356,14 +355,6 @@ function _renderTopologyCard(node) {
                         <span class="detail-label" title="XHTTP Locations">Пути XHTTP</span>
                         <div class="filter-pills">
                             ${xhttpLocs.map((loc) => `<span class="chip chip-muted">${escapeHtml(typeof loc === "object" && loc !== null ? (loc.path || loc.location || JSON.stringify(loc)) : String(loc))}</span>`).join("")}
-                        </div>
-                    </div>
-                ` : ""}
-                ${sniRoutes.length ? `
-                    <div class="detail-item">
-                        <span class="detail-label" title="SNI Routes">Маршруты SNI</span>
-                        <div class="filter-pills">
-                            ${sniRoutes.map((r) => `<span class="chip chip-muted">${escapeHtml(typeof r === "object" && r !== null ? (r.sni || r.domain || JSON.stringify(r)) : String(r))}</span>`).join("")}
                         </div>
                     </div>
                 ` : ""}

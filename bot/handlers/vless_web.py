@@ -1004,8 +1004,6 @@ async def serve_unified_subscription_feed(
         # 4. Generate links for active options (with independent per-option stubs)
         stub_links: list[str] = []
         route_entries: list[tuple[str | None, str]] = []
-        std_servers: list[Server] = []
-        wi_hubs: list[Server] = []
         exit_nodes: list[Server] = []
         device_client_uuid = current_dev_info.get("device_uuid") if current_dev_info else None
 
@@ -1158,11 +1156,8 @@ async def serve_unified_subscription_feed(
             custom_order = VlessSubscriptionService.parse_subscription_server_order(raw_combo_order)
 
         no_servers_mode = bool((has_std_feed or has_bi_feed) and not route_entries)
-        std_routes = [item for item in route_entries if item[0] and item[0].endswith(":standard")]
-        bi_routes = [item for item in route_entries if not (item[0] and item[0].endswith(":standard"))]
-        combined_entries: list[tuple[str | None, Any]] = [*std_routes, *bi_routes]
         sorted_items = VlessSubscriptionService.sort_subscription_entries(
-            combined_entries,
+            route_entries,
             custom_order,
         )
         ordered_items: list[Any] = [*stub_links, *sorted_items]

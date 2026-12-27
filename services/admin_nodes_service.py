@@ -279,7 +279,6 @@ def serialize_server_node(server: Server) -> dict[str, Any]:
         "module_errors": module_errors,
         "module_errors_count": len(module_errors),
         "links": extra.get("links") if isinstance(extra.get("links"), dict) else {},
-        "sni_routes": extra.get("sni_routes") if isinstance(extra.get("sni_routes"), list) else [],
         "xhttp_locations": extra.get("xhttp_locations") if isinstance(extra.get("xhttp_locations"), list) else [],
         "inbounds": extra.get("inbounds") if isinstance(extra.get("inbounds"), list) else [],
         "traffic_limit": (

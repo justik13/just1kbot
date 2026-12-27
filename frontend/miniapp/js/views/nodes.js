@@ -502,13 +502,23 @@ function _normalizeBiPresets(raw) {
     }
     const cards = _BI_PRESET_DEFAULT_CARDS.map((def) => {
         const src = bySlot.get(def.slot) || {};
+        const defaultEnabled = src.default_enabled !== undefined ? Boolean(src.default_enabled) : def.default_enabled;
+        const defaultTitle = String(src.default_title || "").trim() || def.default_title;
+        const defaultBadge = src.default_badge !== undefined && src.default_badge !== null ? String(src.default_badge).trim() : def.default_badge;
+        const defaultAddress = src.default_address !== undefined && src.default_address !== null ? String(src.default_address).trim() : def.default_address;
+        const defaultProfile = src.default_profile === "fast" ? "fast" : (src.default_profile === "prod" ? "prod" : def.default_profile);
         return {
             ...def,
-            enabled: src.enabled !== undefined ? Boolean(src.enabled) : def.default_enabled,
-            title: String(src.title || "").trim() || def.default_title,
-            badge: src.badge !== undefined && src.badge !== null ? String(src.badge).trim() : def.default_badge,
-            address: src.address !== undefined && src.address !== null ? String(src.address).trim() : def.default_address,
-            profile: src.profile === "fast" ? "fast" : (src.profile === "prod" ? "prod" : def.default_profile),
+            default_enabled: defaultEnabled,
+            default_title: defaultTitle,
+            default_badge: defaultBadge,
+            default_address: defaultAddress,
+            default_profile: defaultProfile,
+            enabled: src.enabled !== undefined ? Boolean(src.enabled) : defaultEnabled,
+            title: String(src.title || "").trim() || defaultTitle,
+            badge: src.badge !== undefined && src.badge !== null ? String(src.badge).trim() : defaultBadge,
+            address: src.address !== undefined && src.address !== null ? String(src.address).trim() : defaultAddress,
+            profile: src.profile === "fast" ? "fast" : (src.profile === "prod" ? "prod" : defaultProfile),
         };
     });
     return { enabled, cards };
@@ -517,7 +527,7 @@ function _normalizeBiPresets(raw) {
 function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {}, onDone) {
     const cur = _normalizeBiPresets(settingsState.bi_presets);
     const yandexCdnDomain = _detectYandexCdnDomain(nodes);
-    const yandexCdnPlaceholder = yandexCdnDomain || "cdn.just1k.pro";
+    const yandexCdnPlaceholder = yandexCdnDomain || "CNAME-домен CDN";
     const box = document.createElement("form");
     box.className = "field";
     box.style.gap = "12px";

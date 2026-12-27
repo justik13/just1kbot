@@ -88,7 +88,7 @@
 - **Ретраи и ошибки:** экспоненциальный backoff на HTTP `502/503/504`, сетевые ошибки и таймауты. UUID в URL маскируются в логах.
 - **Эндпоинты `just1knode`, вызываемые со стороны бота:**
   - `GET /v1/health` — fail-closed проверка (`status == "ok"`, `xray_running is True`, `grpc_ok is True`), отдаёт `node_epoch`, `boot_id`, `starttime`, `capabilities`/`services`, `system_load`.
-  - `GET /v1/node/status` — auto-discovery v2 (`role`: `ru_hub`/`eu_hub`/`exit_node`, `country_code`, домены, CDN-домены, `bridge_uuid`, `relay_port`, `bridge_transport`, `bridge_xhttp_path`, `bridge_fp`, `xhttp_locations`, `sni_routes`, `last_apply`, `ssl_cert`; опциональный `location_code` подхватывается при наличии, иначе для `exit_node` назначается ботом).
+  - `GET /v1/node/status` — auto-discovery v2 (`role`: `ru_hub`/`eu_hub`/`exit_node`, `country_code`, домены, CDN-домены, `bridge_uuid`, `relay_port`, `bridge_transport`, `bridge_xhttp_path`, `bridge_fp`, `xhttp_locations`, `last_apply`, `ssl_cert`; опциональный `location_code` подхватывается при наличии, иначе для `exit_node` назначается ботом).
   - `PUT /v1/node/links` — пуш вычисленной топологии (SSOT = бот):
     - `exit_node`: `allowed_hub_ips`, `incoming_hubs`;
     - `eu_hub`: `allowed_ru_ips`, `exit_nodes`, `routes` (с детерминированным UUIDv5 по `(eu_id, exit_id, eu_bridge_uuid)`);
