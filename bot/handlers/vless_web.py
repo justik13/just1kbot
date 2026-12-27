@@ -263,8 +263,10 @@ async def _load_subscription_ui_settings(session) -> dict[str, object]:
 def _build_wi_test_card_entry(
     route_entries: list[tuple[str | None, Any]],
     raw_config: str,
+    *,
+    client_type: str = "incy",
 ) -> tuple[str, str] | None:
-    """Clone an existing BI XHTTP link with overridden extra/fp/title from system_settings.
+    """Clone an existing BI XHTTP link with overridden extra/fp/mode/title from system_settings.
 
     Controlled dynamically via ``wi_test_card_config`` JSON without code deploys or restarts:
     ``{"enabled": true, "source_key": "exit:34:cdn_yandex", "title": "...", "extra_overrides": {...}}``.
@@ -303,9 +305,28 @@ def _build_wi_test_card_entry(
             return None
         params = [part for part in qs.split("&") if part]
 
-        extra_overrides = cfg.get("extra_overrides")
-        fp_override = str(cfg.get("fp") or "").strip().lower()
-        mode_override = str(cfg.get("mode") or "").strip().lower()
+        raw_extra_overrides = cfg.get("extra_overrides")
+        extra_overrides = (
+            dict(raw_extra_overrides) if isinstance(raw_extra_overrides, dict) else {}
+        )
+        raw_fp_override = str(cfg.get("fp") or "").strip().lower()
+        fp_override = (
+            constants.resolve_client_fingerprint(
+                raw_fp_override,
+                client_type=client_type,
+            )
+            if raw_fp_override in constants.VALID_VLESS_TLS_FINGERPRINTS
+            else ""
+        )
+        raw_mode_override = str(cfg.get("mode") or "").strip().lower()
+        if not raw_mode_override and "mode" in extra_overrides:
+            raw_mode_override = str(extra_overrides.get("mode") or "").strip().lower()
+        mode_override = (
+            raw_mode_override if re.fullmatch(r"[a-z-]+", raw_mode_override) else ""
+        )
+        if mode_override:
+            extra_overrides["mode"] = mode_override
+
         new_parts: list[str] = []
         found_extra = False
         found_fp = False
@@ -313,7 +334,7 @@ def _build_wi_test_card_entry(
         for part in params:
             raw_k, sep_eq, raw_v = part.partition("=")
             k = urllib.parse.unquote(raw_k)
-            if k == "extra" and isinstance(extra_overrides, dict):
+            if k == "extra" and extra_overrides:
                 found_extra = True
                 decoded_v = urllib.parse.unquote(raw_v) if sep_eq else ""
                 extra_obj = json.loads(decoded_v) if decoded_v else {}
@@ -334,7 +355,7 @@ def _build_wi_test_card_entry(
                 new_parts.append(f"mode={urllib.parse.quote(mode_override, safe='')}")
             else:
                 new_parts.append(part)
-        if not found_extra and isinstance(extra_overrides, dict) and extra_overrides:
+        if not found_extra and extra_overrides:
             encoded_extra = urllib.parse.quote(json.dumps(extra_overrides, separators=(",", ":")))
             new_parts.append(f"extra={encoded_extra}")
         if not found_fp and fp_override:
@@ -342,7 +363,14 @@ def _build_wi_test_card_entry(
         if not found_mode and mode_override:
             new_parts.append(f"mode={urllib.parse.quote(mode_override, safe='')}")
 
-        title = str(cfg.get("title") or "").strip() or "Швеция БС-Yandex (Тест)"
+        raw_title = str(cfg.get("title") or "")
+        for ch in ("?", "&", "\r", "\n"):
+            raw_title = raw_title.replace(ch, " ")
+        title = raw_title.strip() or (
+            "🇸🇪 Швеция БС-Yandex (Тест)"
+            if matched_key == "exit:34:cdn_yandex"
+            else "🌐 БС-Yandex (Тест)"
+        )
         badge = str(cfg.get("badge") or "").strip() or None
         new_qs = "&".join(new_parts)
         new_frag = WhiteInternetService._format_vless_tag(title, badge)
@@ -1179,6 +1207,7 @@ async def serve_unified_subscription_feed(
                     test_card_entry = _build_wi_test_card_entry(
                         route_entries,
                         str(ui_settings.get("wi_test_card_config") or ""),
+                        client_type=client_type,
                     )
                     if test_card_entry is not None:
                         test_frag = test_card_entry[1].split("#", 1)[-1]
