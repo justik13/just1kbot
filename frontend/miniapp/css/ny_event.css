@@ -178,8 +178,25 @@ body.ny-theme .channels-split-strip,
 body.ny-theme .guides-trigger-card,
 body.ny-theme .troubleshoot-box,
 body.ny-theme .plan-card,
-body.ny-theme .stat-box {
+body.ny-theme .stat-box,
+body.ny-theme .profile-summary-card {
     background-color: var(--ny-card-surface);
+}
+
+body.ny-theme .detail-header-nav {
+    background: var(--ny-oled-canvas);
+}
+
+body.ny-theme .profile-summary-sub.is-warn {
+    color: var(--ny-warn-amber);
+}
+
+body.ny-theme .history-filter-chip.active {
+    background: var(--ny-btn-sec-hover-bg);
+}
+
+body.ny-theme .history-bucket-tag.is-bonus {
+    color: var(--ny-text-ruby-bright);
 }
 
 body.ny-theme .bottom-nav {
@@ -193,7 +210,7 @@ body.ny-theme .bottom-nav .nav-item.active {
 }
 
 body.ny-theme .bottom-nav .nav-item.active::after {
-    background: var(--ny-ruby-fill-solid);
+    border-block-end-color: var(--ny-ruby-fill-solid);
 }
 
 /* Primary CTA: Crisp Ice Quartz + clear visible frosted hover */
@@ -308,7 +325,7 @@ body.ny-theme .progress-fill.wi {
 }
 
 .ny-end-note {
-    font-size: 11px;
+    font-size: var(--text-xs);
     color: var(--text-muted);
 }
 
@@ -317,7 +334,7 @@ body.ny-theme .progress-fill.wi {
     align-items: center;
     padding: 2px 10px;
     border-radius: var(--radius-pill);
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-weight: 600;
     background: var(--ny-ruby-chip-bg);
     border: 1px solid var(--ny-ruby-chip-border);
@@ -959,15 +976,23 @@ body.ny-theme .progress-fill.wi {
         border-color: var(--border-strong);
         color: var(--text-primary);
     }
-    .mono-badge-btn:hover {
+    body.ny-theme .mono-badge-btn:hover {
         background: var(--ny-profile-hover);
         border-color: var(--border-subtle);
         color: var(--text-primary);
     }
-    .history-filter-chip:hover:not(.active) {
+    body.ny-theme .history-filter-chip:hover:not(.active) {
         border-color: var(--border-strong);
         color: var(--text-primary);
         background: var(--ny-profile-hover);
+    }
+}
+
+@media (pointer: coarse) {
+    .ny-snow-toggle,
+    .ny-modal-close-x {
+        width: 44px;
+        height: 44px;
     }
 }
 

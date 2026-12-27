@@ -798,14 +798,7 @@ label:not(.switch):has(> input[type="checkbox"]) > input[type="checkbox"] {
 }
 
 .nodes-filter-pills {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-}
-
-.nodes-filter-pills::-webkit-scrollbar {
-    display: none;
+    flex-wrap: wrap;
 }
 
 .nodes-filter-pills > .pill-btn {
@@ -1422,7 +1415,7 @@ dialog.modal-dialog::backdrop {
 }
 
 .balance-sub {
-    font-size: 12px;
+    font-size: var(--text-sm);
     color: var(--text-secondary);
     margin-top: 4px;
 }
@@ -1610,25 +1603,6 @@ dialog.modal-dialog::backdrop {
     border-radius: var(--radius-control);
     background: var(--bg-elevated);
     overflow: hidden;
-}
-
-.wi-onboarding-details::details-content {
-    interpolate-size: allow-keywords;
-    overflow: clip;
-    contain: layout;
-}
-
-.wi-onboarding-details:not([open])::details-content {
-    block-size: 0;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-    .wi-onboarding-details::details-content {
-        transition: block-size, content-visibility, display;
-        transition-duration: var(--dur-mid);
-        transition-timing-function: var(--ease-out);
-        transition-behavior: allow-discrete;
-    }
 }
 
 .wi-guide-list {
@@ -1923,8 +1897,8 @@ details[open] > summary .disclosure-pill svg {
 }
 
 .plan-card.plan-wi {
-    border-color: rgba(255, 255, 255, 0.24);
-    background: var(--bg-elevated);
+    background: var(--bg-surface);
+    border-color: var(--border-strong);
 }
 
 .plan-wi .progress-fill {
@@ -1937,10 +1911,12 @@ details[open] > summary .disclosure-pill svg {
 }
 
 .plan-meta-row {
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 12px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 12px;
     flex-wrap: wrap;
 }
 
@@ -2062,7 +2038,7 @@ details[open] > summary .disclosure-pill svg {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 500;
     color: var(--accent-emerald);
 }
@@ -2136,7 +2112,7 @@ details[open] > summary .disclosure-pill svg {
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 4px 8px;
-    font-size: 12px;
+    font-size: var(--text-sm);
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
 }
@@ -2151,8 +2127,7 @@ details[open] > summary .disclosure-pill svg {
     gap: 12px;
 }
 
-.connect-dock > .btn,
-.connect-dock > .sub-links-group {
+.connect-dock > .btn {
     border-radius: var(--radius-control);
 }
 
@@ -2161,6 +2136,14 @@ details[open] > summary .disclosure-pill svg {
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-control);
     overflow: hidden;
+}
+
+.connect-dock > .sub-links-group {
+    background: transparent;
+    border: none;
+    border-top: 1px solid var(--border-subtle);
+    border-radius: 0;
+    margin: 0 -12px;
 }
 
 .sub-link-row {
@@ -2204,7 +2187,7 @@ details[open] > summary .disclosure-pill svg {
 }
 
 .sub-link-label {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 500;
     color: var(--text-primary);
     line-height: 1.25;
@@ -2384,8 +2367,10 @@ details[open] > summary .disclosure-pill svg {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding-left: 36px;
-    font-size: 12px;
+    min-height: 44px;
+    padding: 4px 0 4px 36px;
+    border-top: 1px solid rgba(255, 255, 255, 0.045);
+    font-size: var(--text-sm);
     color: var(--text-secondary);
     cursor: pointer;
 }
@@ -2450,6 +2435,10 @@ details[open] > summary .disclosure-pill svg {
         margin: 16px auto 0;
         border-radius: 16px;
         border: 1px solid var(--border-strong);
+        background: rgba(13, 13, 17, 0.94);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.04);
         padding: 8px;
     }
 
@@ -2766,6 +2755,9 @@ button.pulse-card {
     .mode-btn,
     .seg-btn,
     .mono-copy,
+    .mono-badge-btn,
+    .history-filter-chip,
+    .sub-url-box.clickable,
     .profile-pill,
     .sub-link-row,
     .stepper-btn,
@@ -2774,6 +2766,11 @@ button.pulse-card {
     .checkbox-row,
     label:not(.switch):has(input[type="checkbox"]) {
         min-height: 44px;
+    }
+
+    .sub-url-box.clickable {
+        display: flex;
+        align-items: center;
     }
 
     .stepper-btn {
@@ -2850,6 +2847,18 @@ button.pulse-card {
     .mono-copy:hover {
         border-color: var(--border-strong);
         color: var(--text-primary);
+    }
+
+    .mono-badge-btn:hover {
+        background: var(--bg-hover);
+        border-color: var(--border-subtle);
+        color: var(--text-primary);
+    }
+
+    .history-filter-chip:hover:not(.active) {
+        border-color: var(--border-strong);
+        color: var(--text-primary);
+        background: var(--bg-hover);
     }
 
     .sub-link-row:hover {
@@ -3496,7 +3505,7 @@ body.is-reordering * {
 }
 
 .channel-purpose {
-    font-size: 12px;
+    font-size: var(--text-sm);
     color: var(--text-muted);
     margin-top: 2px;
     line-height: 1.3;
@@ -3531,7 +3540,7 @@ body.is-reordering * {
 }
 
 .connect-dock-note {
-    font-size: 12px;
+    font-size: var(--text-sm);
     color: var(--text-secondary);
     line-height: 1.4;
     margin-top: -4px;
@@ -3547,7 +3556,6 @@ body.is-reordering * {
 .platform-pills-grid {
     display: flex;
     flex-wrap: wrap;
-    flex-wrap: balance;
     gap: 8px;
 }
 
@@ -3570,7 +3578,7 @@ body.is-reordering * {
 }
 
 .plan-card-sub {
-    font-size: 12px;
+    font-size: var(--text-sm);
     color: var(--text-muted);
     line-height: 1.35;
 }
@@ -3603,9 +3611,25 @@ body.is-reordering * {
     min-width: 0;
 }
 
+.devices-head-block {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.devices-head-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: nowrap;
+    padding: 0 4px;
+}
+
 .devices-sub-meta {
-    font-size: 12px;
+    font-size: var(--text-sm);
     color: var(--text-muted);
+    padding: 0 4px;
 }
 
 .btn-ghost-action {
@@ -3627,13 +3651,6 @@ body.is-reordering * {
 
 .btn-ghost-action.is-danger {
     color: var(--accent-red);
-}
-
-.device-bi-bar {
-    min-height: 44px;
-    padding: 4px 0 4px 36px;
-    border-top: 1px solid rgba(255, 255, 255, 0.045);
-    font-size: 13px;
 }
 
 .slot-switch-wrap {
@@ -3661,11 +3678,6 @@ body.is-reordering * {
     font-size: 12px;
     color: var(--text-muted);
     padding: 0 4px;
-}
-
-.plan-card.plan-wi {
-    background: var(--bg-surface);
-    border-color: var(--border-strong);
 }
 
 .promo-inline-text {
@@ -3697,15 +3709,6 @@ body.is-reordering * {
     position: absolute;
     left: 0;
     color: var(--text-muted);
-}
-
-.plan-meta-row {
-    border-top: 1px solid var(--border-subtle);
-    padding-top: 12px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
 }
 
 .plan-price-col {
@@ -3843,7 +3846,7 @@ body.is-reordering * {
 }
 
 .profile-since {
-    font-size: 12px;
+    font-size: var(--text-sm);
     color: var(--text-secondary);
 }
 
@@ -3868,7 +3871,7 @@ body.is-reordering * {
 }
 
 .profile-summary-card {
-    background: var(--ny-profile-glass, var(--bg-card));
+    background: var(--bg-card);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-card);
     padding: 12px;
@@ -3879,7 +3882,7 @@ body.is-reordering * {
 }
 
 .profile-summary-label {
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-weight: 500;
     color: var(--text-muted);
 }
@@ -3894,7 +3897,7 @@ body.is-reordering * {
 }
 
 .profile-summary-sub {
-    font-size: 12px;
+    font-size: var(--text-sm);
     color: var(--text-secondary);
     line-height: 1.35;
 }
@@ -3904,7 +3907,7 @@ body.is-reordering * {
 }
 
 .profile-summary-sub.is-warn {
-    color: var(--ny-warn-amber, var(--accent-amber));
+    color: var(--accent-amber);
 }
 
 .history-filter-row {
@@ -3928,7 +3931,7 @@ body.is-reordering * {
 }
 
 .history-filter-chip.active {
-    background: var(--ny-btn-sec-hover-bg, var(--bg-hover));
+    background: var(--bg-hover);
     border-color: var(--border-strong);
     color: var(--text-primary);
 }
@@ -3953,11 +3956,74 @@ body.is-reordering * {
 }
 
 .history-bucket-tag {
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-weight: 500;
     color: var(--text-muted);
 }
 
 .history-bucket-tag.is-bonus {
-    color: var(--ny-text-ruby-bright, var(--accent-emerald));
+    color: var(--accent-emerald);
+}
+
+/* Referrals section: flat tiers line & disclosures without nested borders */
+.ref-tiers-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+    line-height: 1.4;
+}
+
+.ref-tier-item.is-current {
+    color: var(--accent-emerald);
+    font-weight: 600;
+}
+
+.ref-tier-sep {
+    color: var(--border-strong);
+    user-select: none;
+}
+
+.card > .guide-details.ref-disclosure {
+    border: none;
+    border-top: 1px solid var(--border-subtle);
+    border-radius: 0;
+    background: transparent;
+    margin: 0 -16px;
+}
+
+.card > .guide-details.ref-disclosure:last-child {
+    margin-bottom: -4px;
+}
+
+.ref-disclosure .guide-summary {
+    padding: 12px 16px;
+}
+
+.ref-disclosure .guide-body {
+    border-top: none;
+    padding: 0 16px 12px;
+    gap: 0;
+}
+
+.ref-list-row {
+    padding: 10px 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.ref-list-row:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+}
+
+.ref-list-row.is-current-user {
+    background: rgba(255, 255, 255, 0.035);
+    margin: 0 -8px;
+    padding: 10px 8px;
+    border-radius: var(--radius-sm);
 }

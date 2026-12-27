@@ -856,7 +856,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
         </div>
         ${availBal > 0 ? `
         <label class="toggle-row" for="modalStdBalChk">
-            <span class="toggle-label">Списать с баланса (доступно ${availBal} ₽)</span>
+            <span class="toggle-label">Списать с баланса (доступно ${availBal}&nbsp;₽)</span>
             <span class="switch">
                 <input id="modalStdBalChk" type="checkbox" ${useBalance ? "checked" : ""}>
                 <span class="switch-track"></span>
@@ -1013,7 +1013,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
             </div>
         </div>
         <label class="toggle-row" id="devBalWrap" for="devBalChk" hidden>
-            <span class="toggle-label">Списать с баланса (доступно ${availBal} ₽)</span>
+            <span class="toggle-label">Списать с баланса (доступно ${availBal}&nbsp;₽)</span>
             <span class="switch">
                 <input id="devBalChk" type="checkbox" ${useBalance ? "checked" : ""}>
                 <span class="switch-track"></span>
@@ -1350,7 +1350,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
         </div>
         ${availBal > 0 ? `
         <label class="toggle-row" for="modalWiBalChk">
-            <span class="toggle-label">Списать с баланса (доступно ${availBal} ₽)</span>
+            <span class="toggle-label">Списать с баланса (доступно ${availBal}&nbsp;₽)</span>
             <span class="switch switch-wi">
                 <input id="modalWiBalChk" type="checkbox" ${useBalance ? "checked" : ""}>
                 <span class="switch-track"></span>
@@ -1573,7 +1573,7 @@ export function openWiManageModal(d, onReload, helpers, initialPackGb = null) {
             ${payDisabled ? `<div class="notice-box notice-warn" style="font-size:12px;">${escapeHtml(payBlockMsg)}</div>` : ""}
             ${!payDisabled && availBal > 0 ? `
             <label class="toggle-row" for="modalWiManageBalChk">
-                <span class="toggle-label">Списать с баланса (доступно ${availBal} ₽)</span>
+                <span class="toggle-label">Списать с баланса (доступно ${availBal}&nbsp;₽)</span>
                 <span class="switch switch-wi">
                     <input id="modalWiManageBalChk" type="checkbox" ${useBalance ? "checked" : ""}>
                     <span class="switch-track"></span>

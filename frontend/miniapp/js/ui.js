@@ -521,7 +521,7 @@ function _focusFirstInModal(card) {
     const focusables = _getModalFocusable(card);
     const preferred =
         focusables.find((el) => el.hasAttribute("autofocus") || el.autofocus) ||
-        focusables[0];
+        focusables.find((el) => !el.classList.contains("modal-close-x"));
     if (preferred && typeof preferred.focus === "function") {
         preferred.focus({ preventScroll: true });
     } else if (typeof card.focus === "function") {
