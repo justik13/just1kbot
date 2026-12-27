@@ -633,7 +633,7 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
             warnEl.hidden = warnings.length === 0;
             warnEl.innerHTML = warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join("");
         }
-        _BI_PRESET_DEFAULT_CARDS.forEach((def) => {
+        cur.cards.forEach((def) => {
             const s = def.slot;
             const cardEl = box.querySelector(`[data-bp-card="${s}"]`);
             const cb = box.querySelector(`input[name="${s}_enabled"]`);
@@ -670,7 +670,7 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
     syncBiPresetsVisualState();
 
     wireTwoTapReset(box.querySelector("#resetBiPresetsBtn"), "↺ Сбросить до дефолта", () => {
-        _BI_PRESET_DEFAULT_CARDS.forEach((def) => {
+        cur.cards.forEach((def) => {
             const cb = box.querySelector(`input[name="${def.slot}_enabled"]`);
             if (cb) cb.checked = def.default_enabled;
             const t = box.querySelector(`#bp_${def.slot}_title`);
@@ -696,7 +696,7 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
         const cardsPatch = {};
         const seenLabels = new Set();
         let enabledCount = 0;
-        for (const def of _BI_PRESET_DEFAULT_CARDS) {
+        for (const def of cur.cards) {
             const cEn = Boolean(fd.get(`${def.slot}_enabled`));
             const cTitle = sanitizePresetText(fd.get(`${def.slot}_title`), 60) || def.default_title;
             const cBadge = sanitizePresetText(fd.get(`${def.slot}_badge`), 30);
@@ -737,7 +737,7 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
             };
         }
         if (nextEnabled && enabledCount === 0) {
-            box.querySelector(`input[name="${_BI_PRESET_DEFAULT_CARDS[0].slot}_enabled"]`)?.focus();
+            box.querySelector(`input[name="${cur.cards[0].slot}_enabled"]`)?.focus();
             showToast("При включённом авто-режиме выберите хотя бы 1 карточку", "error");
             return null;
         }
