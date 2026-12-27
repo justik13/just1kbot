@@ -486,7 +486,11 @@ def _sanitize_bi_preset_icon(value: object) -> str:
     clean = str(value or "")
     for ch in ("?", "&", "\r", "\n"):
         clean = clean.replace(ch, "")
-    return clean.strip()[:16]
+    clean = clean.strip()[:16]
+    if len(clean) == 2 and clean.isascii() and clean.isalpha():
+        code = clean.upper()
+        return chr(0x1F1E6 + ord(code[0]) - ord("A")) + chr(0x1F1E6 + ord(code[1]) - ord("A"))
+    return clean
 
 
 def compose_bi_preset_display_title(icon: object, title: object) -> str:

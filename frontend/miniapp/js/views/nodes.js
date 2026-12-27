@@ -710,8 +710,11 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
     };
     const sanitizePresetText = (val, maxLen) =>
         String(val || "").replace(/[?&\r\n]/g, " ").trim().slice(0, maxLen);
-    const sanitizePresetIcon = (val) =>
-        String(val || "").replace(/[?&\r\n]/g, "").trim().slice(0, 16);
+    const sanitizePresetIcon = (val) => {
+        const clean = String(val || "").replace(/[?&\r\n]/g, "").trim().slice(0, 16);
+        if (/^[A-Za-z]{2}$/.test(clean)) return countryCodeToEmoji(clean);
+        return clean;
+    };
     const composeDisplayTitle = (iconVal, titleVal) => {
         const ci = sanitizePresetIcon(iconVal);
         const ct = sanitizePresetText(titleVal, 60);
@@ -1003,6 +1006,7 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
         let saved = false;
         showConfirmModal({
             ...confirmOpts,
+            restoreFocusSelector: "[data-sub-bi-presets-open]",
             onConfirm: async () => {
                 await persistBiPresets(biPresetsPayload);
                 saved = true;
