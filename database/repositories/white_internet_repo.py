@@ -655,6 +655,7 @@ async def record_wi_traffic_atomic(
 
     eff_now = now or now_utc()
     if not isinstance(prev, dict) or any_delta > 0 or str(prev.get("epoch") or "") != str_epoch:
+        snapshots.pop("_fresh", None)
         snapshots[snap_key] = {
             "epoch": str_epoch,
             "up": current_up,

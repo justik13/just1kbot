@@ -395,6 +395,10 @@ async def _prune_device_traffic_snapshots(
                 )
             }
             if len(pruned) != len(raw_snaps):
+                # Keep _fresh sentinel when emptying snapshots so the next device's
+                # first delta is not mistaken for a legacy untracked subscription.
+                if not pruned:
+                    pruned["_fresh"] = True
                 sub.node_traffic_snapshots = pruned
                 flag_modified(sub, "node_traffic_snapshots")
 
