@@ -10,11 +10,10 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from config import constants
+from services.subscription_ui_config import SUBSCRIPTION_ROUTE_KEY_RE
 
 _TG_FILE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,256}$")
-_SUBSCRIPTION_ROUTE_KEY_RE = re.compile(
-    r"^(?:auto:(?:standard|bi)|exit:[1-9]\d*:(?:standard|cdn_yandex|cdn_turboflare))$"
-)
+_SUBSCRIPTION_ROUTE_KEY_RE = SUBSCRIPTION_ROUTE_KEY_RE
 
 
 class TopupPayload(BaseModel):
@@ -97,6 +96,34 @@ class AutoCardConfigPatch(BaseModel):
         return _validate_http_url_ascii(value)
 
 
+class BiPresetCardPatch(BaseModel):
+    enabled: bool | None = None
+    icon: str | None = Field(default=None, max_length=16)
+    title: str | None = Field(default=None, max_length=60)
+    badge: str | None = Field(default=None, max_length=30)
+    address: str | None = Field(default=None, max_length=253)
+    profile: Literal["prod", "fast"] | None = None
+
+    @field_validator("address")
+    @classmethod
+    def check_address(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = value.strip()
+        if not clean:
+            return ""
+        from services.subscription_ui_config import is_valid_bi_preset_address
+
+        if not is_valid_bi_preset_address(clean):
+            raise ValueError("Некорректный адрес: допустимо пусто, IPv4 или домен")
+        return clean
+
+
+class BiPresetsConfigPatch(BaseModel):
+    enabled: bool | None = None
+    cards: dict[Literal["primary", "backup", "backup2"], BiPresetCardPatch] | None = None
+
+
 class StubItemPatch(BaseModel):
     title: str | None = Field(default=None, max_length=100)
     desc: str | None = Field(default=None, max_length=30)
@@ -114,6 +141,7 @@ class IncyGlobalSettingsPayload(BaseModel):
     web_page_url: str | None = Field(default=None, max_length=500)
     mtproto_proxy_url: str | None = Field(default=None, max_length=500)
     auto_cards: dict[Literal["standard", "bi"], AutoCardConfigPatch] | None = None
+    bi_presets: BiPresetsConfigPatch | None = None
     stub_texts: dict[str, StubItemPatch] | None = None
     hidden_cdns: list[Literal["cdn_yandex", "cdn_turboflare"]] | None = None
 

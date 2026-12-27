@@ -864,7 +864,7 @@ export function healthChipInfo(node) {
     return { text: "Проблема", cls: "chip-err" };
 }
 
-const COUNTRY_OPTIONS = [
+export const COUNTRY_OPTIONS = [
     { code: "AT", name: "Австрия" },
     { code: "GB", name: "Великобритания" },
     { code: "DE", name: "Германия" },
@@ -895,7 +895,7 @@ const COUNTRY_OPTIONS = [
 
 const _COUNTRY_CODE_SET = new Set(COUNTRY_OPTIONS.map((c) => c.code));
 
-function countryCodeToEmoji(code) {
+export function countryCodeToEmoji(code) {
     const clean = String(code || "").trim().toUpperCase();
     if (!/^[A-Z]{2}$/.test(clean)) return "";
     return String.fromCodePoint(

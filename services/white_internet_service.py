@@ -19,6 +19,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from bot import texts
 from config.constants import (
+    CANONICAL_XHTTP_FAST_PROFILE,
     CANONICAL_XHTTP_PROFILE,
     CANONICAL_XHTTP_TURBOFLARE_PROFILE,
     DEFAULT_WHITE_INTERNET_PATH,
@@ -1829,13 +1830,17 @@ class WhiteInternetService:
         node_extra: dict[str, Any] | None = None,
         *,
         client_type: str = "incy",
+        profile_override: str | None = None,
     ) -> tuple[dict[str, Any], str, list[str]]:
         """Build XHTTP extra dict, TLS fingerprint, and ALPN list with per-node client overrides."""
-        profile = (
-            CANONICAL_XHTTP_TURBOFLARE_PROFILE
-            if str(cdn_type or "").strip().lower() == "cdn_turboflare"
-            else CANONICAL_XHTTP_PROFILE
-        )
+        clean_cdn = str(cdn_type or "").strip().lower()
+        clean_profile = str(profile_override or "").strip().lower()
+        if clean_cdn == "cdn_turboflare":
+            profile = CANONICAL_XHTTP_TURBOFLARE_PROFILE
+        elif clean_profile == "fast":
+            profile = CANONICAL_XHTTP_FAST_PROFILE
+        else:
+            profile = CANONICAL_XHTTP_PROFILE
         xmux_cfg: dict[str, Any] = dict(profile["xmux"])
         extra_dict: dict[str, Any] = {
             "mode": profile["mode"],
@@ -1952,3 +1957,60 @@ class WhiteInternetService:
                 links.append(link)
 
         return links
+
+    @staticmethod
+    def generate_bi_preset_link(
+        subscription: WhiteInternetSubscription,
+        *,
+        cdn_domain: str,
+        path: str = DEFAULT_WHITE_INTERNET_PATH,
+        default_path: str | None = None,
+        title: str,
+        badge: str | None = None,
+        address_override: str = "",
+        profile: str = "prod",
+        port: int = 443,
+        client_uuid: str | None = None,
+        node_extra: dict[str, Any] | None = None,
+        client_type: str = "incy",
+    ) -> str:
+        """Build a server-side auto BI VLESS XHTTP URI targeting `/default` with optional edge IP & profile."""
+        extra_dict, fp, alpn_list = WhiteInternetService.resolve_xhttp_client_params(
+            cdn_type="cdn_yandex",
+            node_extra=node_extra,
+            client_type=client_type,
+            profile_override=profile,
+        )
+        extra_param = urllib.parse.quote(json.dumps(extra_dict, separators=(",", ":")))
+        alpn_param = ",".join(alpn_list) or "h2,http/1.1"
+        base = _normalize_base_path(path)
+        clean_default_path = str(default_path or "").strip()
+        if clean_default_path:
+            standalone_path = (
+                clean_default_path
+                if clean_default_path.startswith("/")
+                else f"/{clean_default_path}"
+            )
+        else:
+            standalone_path = f"{base}/default"
+        eff_uuid = client_uuid or subscription.uuid
+
+        from services.subscription_ui_config import is_valid_bi_preset_address
+
+        raw_override = str(address_override or "").strip()
+        clean_override = raw_override if is_valid_bi_preset_address(raw_override) else ""
+        target_addr = clean_override or cdn_domain
+        host_param = (
+            f"&host={urllib.parse.quote(cdn_domain, safe='')}"
+            if clean_override and clean_override.lower() != cdn_domain.lower()
+            else ""
+        )
+        eff_badge = str(badge).strip()[:30] if badge and str(badge).strip() else None
+        tag_formatted = WhiteInternetService._format_vless_tag(title.strip(), eff_badge)
+        return (
+            f"vless://{eff_uuid}@{target_addr}:{port}"
+            f"?encryption=none&security=tls&sni={cdn_domain}{host_param}"
+            f"&alpn={alpn_param}&fp={fp}&type=xhttp"
+            f"&path={urllib.parse.quote(standalone_path, safe='')}"
+            f"&mode=packet-up&mux=false&extra={extra_param}#{tag_formatted}"
+        )

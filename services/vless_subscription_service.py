@@ -38,6 +38,7 @@ from database.repositories.servers_repo import (
     has_server_bridge_problem,
     has_server_ingress_problem,
 )
+from services.subscription_ui_config import SUBSCRIPTION_ROUTE_KEY_RE
 from services.xray_node_client import (
     SyncResult,
     XrayNodeClient,
@@ -80,9 +81,7 @@ class VlessSubscriptionService:
 
     _ACTIVE_SERVER_SYNCS: set[int] = set()
     SUBSCRIPTION_ORDER_SETTING_KEY = "subscription_server_order"
-    _SUBSCRIPTION_ROUTE_KEY_RE = re.compile(
-        r"^(?:auto:(?:standard|bi)|exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare))$"
-    )
+    _SUBSCRIPTION_ROUTE_KEY_RE = SUBSCRIPTION_ROUTE_KEY_RE
 
     @classmethod
     def parse_subscription_server_order(cls, raw: str | list | None) -> list[str]:
@@ -155,7 +154,11 @@ class VlessSubscriptionService:
                     (
                         i
                         for i, (k, _) in enumerate(ordered)
-                        if k and k.endswith((":cdn_yandex", ":cdn_turboflare"))
+                        if k
+                        and (
+                            k.startswith("bi:preset:")
+                            or k.endswith((":cdn_yandex", ":cdn_turboflare"))
+                        )
                     ),
                     None,
                 )
@@ -417,6 +420,7 @@ class VlessSubscriptionService:
         client_uuid: str | None = None,
         client_type: str = "incy",
         hidden_cdns: Iterable[str] | None = None,
+        bi_presets_cfg: dict[str, Any] | None = None,
     ) -> list[tuple[str | None, str]]:
         """Generate keyed `(route_key, link)` tuples for 3-layer BI XHTTP routes."""
         from services.white_internet_service import WhiteInternetService
@@ -492,8 +496,76 @@ class VlessSubscriptionService:
                     }
 
         xhttp_locations = extra.get("xhttp_locations")
+        has_explicit_yandex_cdn = bool(
+            normalize_public_domain(cdn_domains.get("cdn_yandex") or extra.get("cdn_domain"))
+        )
+        yandex_default_path: str | None = None
+        has_yandex_xhttp_loc = False
         if isinstance(xhttp_locations, list) and xhttp_locations:
-            entries: list[tuple[str | None, str]] = []
+            for loc in xhttp_locations:
+                if not isinstance(loc, dict) or not loc.get("path"):
+                    continue
+                cdn_hint = str(loc.get("cdn") or "").strip().lower()
+                cdn_type = "cdn_turboflare" if cdn_hint == "cdn_turboflare" else "cdn_yandex"
+                if cdn_type == "cdn_yandex":
+                    has_yandex_xhttp_loc = True
+                    ib_tag = str(loc.get("inbound_tag") or "").strip().lower()
+                    loc_code_raw = str(loc.get("location_code") or "").strip().lower()
+                    if ib_tag == "just1k-wl-default" or (
+                        not loc_code_raw and yandex_default_path is None
+                    ):
+                        yandex_default_path = str(loc["path"]).strip() or None
+
+        hub_supports_yandex = (
+            has_explicit_yandex_cdn
+            or has_yandex_xhttp_loc
+            or not (isinstance(xhttp_locations, list) and xhttp_locations)
+        )
+        wants_yandex_presets = bool(
+            isinstance(bi_presets_cfg, dict)
+            and bi_presets_cfg.get("enabled")
+            and default_cdn
+            and "cdn_yandex" not in hidden_set
+            and hub_supports_yandex
+        )
+
+        if has_exit_filter and not wi_exit_meta:
+            return []
+
+        preset_entries: list[tuple[str | None, str]] = []
+        if wants_yandex_presets:
+            from services.subscription_ui_config import compose_bi_preset_display_title
+
+            raw_cards = bi_presets_cfg.get("cards") if isinstance(bi_presets_cfg, dict) else []
+            for card in raw_cards or []:
+                if not isinstance(card, dict) or not card.get("enabled"):
+                    continue
+                route_key = str(card.get("key") or "").strip() or None
+                display_title = compose_bi_preset_display_title(
+                    card.get("icon"),
+                    card.get("title"),
+                )
+                if not display_title:
+                    continue
+                lk = WhiteInternetService.generate_bi_preset_link(
+                    subscription,
+                    cdn_domain=default_cdn,
+                    path=base_path,
+                    default_path=yandex_default_path,
+                    title=display_title,
+                    badge=card.get("badge"),
+                    address_override=str(card.get("address") or "").strip(),
+                    profile=str(card.get("profile") or "prod").strip().lower(),
+                    client_uuid=client_uuid,
+                    node_extra=extra,
+                    client_type=client_type,
+                )
+                preset_entries.append((route_key, lk))
+
+        use_yandex_presets = bool(preset_entries)
+
+        if isinstance(xhttp_locations, list) and xhttp_locations:
+            entries: list[tuple[str | None, str]] = list(preset_entries)
             by_cdn: dict[tuple[str, str], list[dict]] = {}
             direct_hub_entries: list[tuple[str, str, str]] = []
             seen_direct_hubs: set[tuple[str, str, str]] = set()
@@ -505,6 +577,8 @@ class VlessSubscriptionService:
                     continue
                 cdn_hint = str(loc.get("cdn") or "").strip().lower()
                 cdn_type = "cdn_turboflare" if cdn_hint == "cdn_turboflare" else "cdn_yandex"
+                if use_yandex_presets and cdn_type == "cdn_yandex":
+                    continue
                 loc_cdn = turboflare_cdn if cdn_type == "cdn_turboflare" else default_cdn
                 if not loc_cdn:
                     continue
@@ -596,6 +670,8 @@ class VlessSubscriptionService:
                     (default_cdn, "cdn_yandex"),
                     (turboflare_cdn, "cdn_turboflare"),
                 ):
+                    if use_yandex_presets and fallback_type == "cdn_yandex":
+                        continue
                     if fallback_cdn:
                         for lk in WhiteInternetService.generate_xhttp_links(
                             subscription,
@@ -610,14 +686,13 @@ class VlessSubscriptionService:
                             entries.append((None, lk))
             return entries
 
-        if has_exit_filter and not wi_exit_meta:
-            return []
-
-        entries = []
+        entries = list(preset_entries)
         for fallback_cdn, fallback_type in (
             (default_cdn, "cdn_yandex"),
             (turboflare_cdn, "cdn_turboflare"),
         ):
+            if use_yandex_presets and fallback_type == "cdn_yandex":
+                continue
             if fallback_cdn:
                 for lk in WhiteInternetService.generate_xhttp_links(
                     subscription,

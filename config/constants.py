@@ -260,6 +260,21 @@ CANONICAL_XHTTP_PROFILE: dict[str, Any] = {
     "fp": WHITE_INTERNET_TLS_FINGERPRINT,
 }
 
+CANONICAL_XHTTP_FAST_PROFILE: dict[str, Any] = {
+    **CANONICAL_XHTTP_PROFILE,
+    "scMaxEachPostBytes": 32768,
+    "scMinPostsIntervalMs": 20,
+    "xmux": {
+        "maxConnections": 8,
+        "cMaxReuseTimes": "32-64",
+        "hMaxRequestTimes": "400-600",
+        "hMaxReusableSecs": "300-600",
+    },
+}
+
+VALID_BI_PRESET_PROFILES = frozenset({"prod", "fast"})
+BI_PRESET_SLOTS: tuple[str, ...] = ("primary", "backup", "backup2")
+
 CANONICAL_XHTTP_TURBOFLARE_PROFILE: dict[str, Any] = {
     **CANONICAL_XHTTP_PROFILE,
     "uplinkHTTPMethod": "POST",
@@ -301,8 +316,11 @@ __all__ = [
     "AccountLedgerEntryType",
     "AdminAuditAction",
     "AUTO_MAX_OUTBOUNDS",
+    "BI_PRESET_SLOTS",
+    "CANONICAL_XHTTP_FAST_PROFILE",
     "CANONICAL_XHTTP_PROFILE",
     "CANONICAL_XHTTP_TURBOFLARE_PROFILE",
+    "VALID_BI_PRESET_PROFILES",
     "DEFAULT_AUTO_PING_URL",
     "DEFAULT_FALLBACK_BOT_USERNAME",
     "DEFAULT_FRAGMENT_INTERVAL",
