@@ -332,6 +332,7 @@ async def api_admin_incy_put_handler(request: web.Request) -> web.Response:
                     session, raw_bp, updated_by=ctx.telegram_id
                 )
             except ValueError as exc:
+                await session.rollback()
                 return web.json_response({"ok": False, "error": str(exc)}, status=400)
             changed["bi_presets"] = {
                 "enabled": saved_bp["enabled"],

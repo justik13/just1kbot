@@ -633,6 +633,8 @@ class VlessSubscriptionService:
                     (default_cdn, "cdn_yandex"),
                     (turboflare_cdn, "cdn_turboflare"),
                 ):
+                    if use_yandex_presets and fallback_type == "cdn_yandex":
+                        continue
                     if fallback_cdn:
                         for lk in WhiteInternetService.generate_xhttp_links(
                             subscription,

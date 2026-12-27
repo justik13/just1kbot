@@ -723,31 +723,48 @@ function _openBiPresetsModal(settingsState, { focusSlot = null } = {}, onDone) {
 
     const close = openModal("Авто-режим БИ (без JSON)", box);
 
-    const saveBiPresetsRequest = async () => {
+    const collectAndValidateBiPresets = () => {
         const fd = new FormData(box);
         const nextEnabled = String(fd.get("enabled") || "off") === "on";
         const cardsPatch = {};
+        const seenLabels = new Set();
         let enabledCount = 0;
-        _BI_PRESET_DEFAULT_CARDS.forEach((def) => {
+        for (const def of _BI_PRESET_DEFAULT_CARDS) {
             const cEn = Boolean(fd.get(`${def.slot}_enabled`));
-            if (cEn) enabledCount += 1;
+            const cTitle = String(fd.get(`${def.slot}_title`) || "").trim() || def.default_title;
+            const cBadge = String(fd.get(`${def.slot}_badge`) || "").trim();
+            const cAddr = String(fd.get(`${def.slot}_address`) || "").trim();
+            const cProf = String(fd.get(`${def.slot}_profile`) || def.default_profile) === "fast" ? "fast" : "prod";
+            if (cEn) {
+                enabledCount += 1;
+                const lk = `${cTitle.toLowerCase()}\u0000${cBadge.toLowerCase()}`;
+                if (seenLabels.has(lk)) {
+                    showToast(`Дублируется название и бейдж: «${cTitle}»`, "error");
+                    return null;
+                }
+                seenLabels.add(lk);
+            }
             cardsPatch[def.slot] = {
                 enabled: cEn,
-                title: String(fd.get(`${def.slot}_title`) || "").trim() || def.default_title,
-                badge: String(fd.get(`${def.slot}_badge`) || "").trim(),
-                address: String(fd.get(`${def.slot}_address`) || "").trim(),
-                profile: String(fd.get(`${def.slot}_profile`) || def.default_profile) === "fast" ? "fast" : "prod",
+                title: cTitle,
+                badge: cBadge,
+                address: cAddr,
+                profile: cProf,
             };
-        });
+        }
         if (nextEnabled && enabledCount === 0) {
             showToast("При включённом авто-режиме выберите хотя бы 1 карточку", "error");
-            return;
+            return null;
         }
+        return { enabled: nextEnabled, cards: cardsPatch };
+    };
+
+    const saveBiPresetsRequest = async (biPresetsPayload) => {
         const btn = box.querySelector("button[type='submit']");
         await withButtonLoading(btn, "Сохранение...", async () => {
             try {
                 const res = await api.updateIncySettings({
-                    bi_presets: { enabled: nextEnabled, cards: cardsPatch },
+                    bi_presets: biPresetsPayload,
                 });
                 if (res && res.settings) {
                     Object.assign(settingsState, res.settings);
@@ -763,14 +780,16 @@ function _openBiPresetsModal(settingsState, { focusSlot = null } = {}, onDone) {
 
     box.addEventListener("submit", async (e) => {
         e.preventDefault();
-        const nextEnabled = String(box.querySelector("#bpEnabledMode")?.value || "off") === "on";
+        const biPresetsPayload = collectAndValidateBiPresets();
+        if (!biPresetsPayload) return;
+        const nextEnabled = biPresetsPayload.enabled;
         if (!cur.enabled && nextEnabled) {
             showConfirmModal({
                 title: "Включить Авто-режим БИ для всех?",
                 message: "Вместо карточек стран БИ пользователи получат настроенные авто-карточки (обычные ссылки без JSON).",
                 confirmText: "Включить",
                 cancelText: "Отмена",
-                onConfirm: saveBiPresetsRequest,
+                onConfirm: () => saveBiPresetsRequest(biPresetsPayload),
             });
             return;
         }
@@ -780,11 +799,11 @@ function _openBiPresetsModal(settingsState, { focusSlot = null } = {}, onDone) {
                 message: "Авто-карточки БИ скроются, в подписку вернутся отдельные карточки стран.",
                 confirmText: "Вернуть страны",
                 cancelText: "Отмена",
-                onConfirm: saveBiPresetsRequest,
+                onConfirm: () => saveBiPresetsRequest(biPresetsPayload),
             });
             return;
         }
-        await saveBiPresetsRequest();
+        await saveBiPresetsRequest(biPresetsPayload);
     });
 }
 
