@@ -1885,12 +1885,27 @@ function _openAddNodeModal(onReload, onSelectNode) {
     });
 }
 
-function _nodeDiagnosticBadges(node) {
+function _nodeAlertBadges(node) {
     const badges = [];
     const errCount = Number(node.module_errors_count || 0);
     if (errCount > 0) {
         badges.push(`<span class="chip chip-err">Ошибки: ${errCount}</span>`);
     }
+    const ssl = node.ssl_cert && typeof node.ssl_cert === "object" ? node.ssl_cert : null;
+    if (ssl && ssl.days_left != null && Number.isFinite(Number(ssl.days_left)) && Number(ssl.days_left) < 14) {
+        const rawDays = Math.floor(Number(ssl.days_left));
+        const sslLabel = rawDays <= 0 ? "SSL: истёк" : `SSL: ${rawDays} дн.`;
+        badges.push(`<span class="chip ${rawDays < 7 ? "chip-err" : "chip-warn"}">${sslLabel}</span>`);
+    }
+    if (_isLastApplyFailed(node)) {
+        badges.push(`<span class="chip chip-err">Ошибка apply</span>`);
+    }
+    return badges.join("");
+}
+
+function _nodeMetricsLine(node) {
+    const items = [];
+    const sep = `<span class="node-metric-sep">·</span>`;
     const sys = node.system_load && typeof node.system_load === "object" ? node.system_load : null;
     if (sys && (sys.cpu_percent != null || sys.ram_percent != null)) {
         const formatPct = (val) => {
@@ -1900,18 +1915,23 @@ function _nodeDiagnosticBadges(node) {
         };
         const cpu = sys.cpu_percent != null ? Number(sys.cpu_percent) : null;
         const ram = sys.ram_percent != null ? Number(sys.ram_percent) : null;
-        const maxLoad = Math.max(cpu ?? 0, ram ?? 0);
-        const cls = maxLoad >= 95 ? "chip-err" : maxLoad >= 85 ? "chip-warn" : "chip-muted";
+        const maxLoad = Math.max(
+            cpu !== null && Number.isFinite(cpu) ? cpu : 0,
+            ram !== null && Number.isFinite(ram) ? ram : 0
+        );
+        const cls = maxLoad >= 95 ? " is-err" : maxLoad >= 85 ? " is-warn" : "";
         const parts = [];
         if (cpu !== null) parts.push(`CPU ${formatPct(cpu)}%`);
         if (ram !== null) parts.push(`RAM ${formatPct(ram)}%`);
-        badges.push(`<span class="chip ${cls}">${parts.join(" · ")}</span>`);
         if (sys.load_1m != null && Number.isFinite(Number(sys.load_1m))) {
             const la = Number(sys.load_1m);
             const cores = Math.max(1, Number(sys.cpu_cores || 1));
             if (la >= cores * 0.85) {
-                badges.push(`<span class="chip chip-muted">LA ${la.toFixed(2)}</span>`);
+                parts.push(`LA ${la.toFixed(2)}`);
             }
+        }
+        if (parts.length) {
+            items.push(`<span class="node-metric-item${cls}">${parts.join(sep)}</span>`);
         }
     }
     const tl = node.traffic_limit && typeof node.traffic_limit === "object" ? node.traffic_limit : null;
@@ -1924,22 +1944,15 @@ function _nodeDiagnosticBadges(node) {
             const limitNum = Math.round(Number(tl.limit_bytes) / unitBytes);
             const pctNum = Number(tl.pct || 0);
             const pctStr = pctNum.toFixed(pctNum < 10 ? 1 : 0).replace(/\.0$/, "");
-            const cls = tl.exceeded || pctNum >= 90 ? "chip-err" : pctNum >= 80 ? "chip-warn" : "chip-muted";
-            badges.push(`<span class="chip ${cls}">Трафик ${usedStr}/${limitNum} ${unitLabel} (${pctStr}%)</span>`);
+            const cls = tl.exceeded || pctNum >= 90 ? " is-err" : pctNum >= 80 ? " is-warn" : "";
+            items.push(
+                `<span class="node-metric-item${cls}">Трафик ${usedStr} / ${limitNum} ${unitLabel}${sep}<span class="node-metric-pct">${pctStr}%</span></span>`
+            );
         } else {
-            badges.push(`<span class="chip chip-muted">Трафик ${usedStr} ${unitLabel}</span>`);
+            items.push(`<span class="node-metric-item">Трафик ${usedStr} ${unitLabel}</span>`);
         }
     }
-    const ssl = node.ssl_cert && typeof node.ssl_cert === "object" ? node.ssl_cert : null;
-    if (ssl && ssl.days_left != null && Number.isFinite(Number(ssl.days_left)) && Number(ssl.days_left) < 14) {
-        const rawDays = Math.floor(Number(ssl.days_left));
-        const sslLabel = rawDays <= 0 ? "SSL: истёк" : `SSL: ${rawDays} дн.`;
-        badges.push(`<span class="chip ${rawDays < 7 ? "chip-err" : "chip-warn"}">${sslLabel}</span>`);
-    }
-    if (_isLastApplyFailed(node)) {
-        badges.push(`<span class="chip chip-err">Ошибка apply</span>`);
-    }
-    return badges.join("");
+    return items.length ? `<span class="node-metrics-line">${items.join("")}</span>` : "";
 }
 
 export function renderNodesView(root, state, onReload, onSelectNode) {
@@ -2101,7 +2114,8 @@ export function renderNodesView(root, state, onReload, onSelectNode) {
     filtered.forEach((node) => {
         const health = healthChipInfo(node);
         const scopeBadges = _nodeScopeBadges(node);
-        const diagBadges = _nodeDiagnosticBadges(node);
+        const alertBadges = _nodeAlertBadges(node);
+        const metricsLine = _nodeMetricsLine(node);
         const checkText = formatRelativeTime(node.last_successful_check);
         const card = document.createElement("button");
         card.type = "button";
@@ -2122,12 +2136,13 @@ export function renderNodesView(root, state, onReload, onSelectNode) {
                 <span class="node-domain-line"><span class="node-role-inline">${escapeHtml(roleLabel(node.role))}</span> · <span class="mono">${escapeHtml(node.domain || node.api_url)}</span></span>
                 <span title="Последняя успешная проверка">${!node.is_active ? escapeHtml(checkText) : `● ${escapeHtml(checkText)}`}</span>
             </span>
-            ${scopeBadges || diagBadges ? `
+            ${scopeBadges || alertBadges ? `
                 <span class="nodes-badges-row">
                     ${scopeBadges ? `<span class="nodes-badges-group">${scopeBadges}</span>` : ""}
-                    ${diagBadges ? `<span class="nodes-badges-group">${diagBadges}</span>` : ""}
+                    ${alertBadges ? `<span class="nodes-badges-group">${alertBadges}</span>` : ""}
                 </span>
             ` : ""}
+            ${metricsLine}
         `;
 
         card.addEventListener("click", () => {

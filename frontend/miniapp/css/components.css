@@ -838,6 +838,53 @@ label:not(.switch):has(> input[type="checkbox"]) > input[type="checkbox"] {
     gap: 6px;
 }
 
+.node-metrics-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    width: 100%;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle);
+    font-size: 12px;
+    line-height: 1.35;
+    color: var(--text-muted);
+}
+
+.node-metric-item {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.node-metric-item.is-warn {
+    color: var(--accent-amber);
+    font-weight: 500;
+}
+
+.node-metric-item.is-err {
+    color: var(--accent-red);
+    font-weight: 600;
+}
+
+.node-metric-sep {
+    opacity: 0.45;
+    margin: 0 3px;
+}
+
+.node-metric-pct {
+    color: var(--text-primary);
+    font-weight: 500;
+}
+
+.node-metric-item.is-warn .node-metric-pct {
+    color: var(--accent-amber);
+}
+
+.node-metric-item.is-err .node-metric-pct {
+    color: var(--accent-red);
+}
+
 .node-chevron {
     font-size: 18px;
     color: var(--text-muted);
