@@ -1843,7 +1843,6 @@ class WhiteInternetService:
             "uplinkDataPlacement": profile["uplinkDataPlacement"],
             "uplinkDataKey": profile["uplinkDataKey"],
             "scMaxEachPostBytes": profile["scMaxEachPostBytes"],
-            "scMaxConcurrentPosts": profile["scMaxConcurrentPosts"],
             "scMinPostsIntervalMs": profile["scMinPostsIntervalMs"],
             "xPaddingObfsMode": profile["xPaddingObfsMode"],
             "xPaddingKey": profile["xPaddingKey"],
