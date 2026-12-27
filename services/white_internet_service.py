@@ -1986,7 +1986,10 @@ class WhiteInternetService:
         standalone_path = f"{base}/default"
         eff_uuid = client_uuid or subscription.uuid
 
-        clean_override = str(address_override or "").strip()
+        from services.subscription_ui_config import is_valid_bi_preset_address
+
+        raw_override = str(address_override or "").strip()
+        clean_override = raw_override if is_valid_bi_preset_address(raw_override) else ""
         target_addr = clean_override or cdn_domain
         host_param = (
             f"&host={urllib.parse.quote(cdn_domain, safe='')}"

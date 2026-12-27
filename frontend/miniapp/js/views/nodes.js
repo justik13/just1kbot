@@ -636,11 +636,18 @@ function _openBiPresetsModal(settingsState, { focusSlot = null } = {}, onDone) {
     box.style.gap = "12px";
     box.setAttribute("autocomplete", "off");
 
+    const _IPV4_RE = /^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+    const _FQDN_RE = /^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/;
+    const isValidEdgeAddress = (val) => {
+        const clean = String(val || "").trim();
+        return !clean || _IPV4_RE.test(clean) || _FQDN_RE.test(clean);
+    };
+
     const renderCardEditorHtml = (card) => {
         const s = card.slot;
         const isFocused = focusSlot === s;
         return `
-            <div class="notice-box" data-bp-card="${s}" style="flex-direction:column; align-items:stretch; gap:8px; ${isFocused ? "border-color:var(--border-focus);" : ""}">
+            <div class="notice-box" data-bp-card="${s}" style="flex-direction:column; align-items:stretch; gap:8px; transition:opacity 150ms ease; ${isFocused ? "border-color:var(--border-focus);" : ""}">
                 <div class="row" style="gap:8px;">
                     <label class="checkbox-row" style="margin:0;">
                         <input type="checkbox" name="${s}_enabled" ${card.enabled ? "checked" : ""}>
@@ -651,17 +658,17 @@ function _openBiPresetsModal(settingsState, { focusSlot = null } = {}, onDone) {
                 <div class="grid-2">
                     <div class="field">
                         <label for="bp_${s}_title">Название</label>
-                        <input id="bp_${s}_title" name="${s}_title" class="input" maxlength="60" value="${escapeHtml(card.title)}" placeholder="${escapeHtml(card.default_title)}" autocomplete="off">
+                        <input id="bp_${s}_title" name="${s}_title" class="input" maxlength="60" value="${escapeHtml(card.title)}" placeholder="${escapeHtml(card.default_title)}" autocomplete="off" enterkeyhint="next" aria-invalid="false">
                     </div>
                     <div class="field">
                         <label for="bp_${s}_badge">Бейдж (до 30 симв.)</label>
-                        <input id="bp_${s}_badge" name="${s}_badge" class="input" maxlength="30" value="${escapeHtml(card.badge)}" placeholder="Пусто = без бейджа" autocomplete="off">
+                        <input id="bp_${s}_badge" name="${s}_badge" class="input" maxlength="30" value="${escapeHtml(card.badge)}" placeholder="Пусто = без бейджа" autocomplete="off" enterkeyhint="next" aria-invalid="false">
                     </div>
                 </div>
                 <div class="grid-2">
                     <div class="field">
                         <label for="bp_${s}_address">Адрес / Edge IP</label>
-                        <input id="bp_${s}_address" name="${s}_address" class="input mono" maxlength="253" value="${escapeHtml(card.address)}" placeholder="Пусто = cdn.just1k.pro" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+                        <input id="bp_${s}_address" name="${s}_address" class="input mono" maxlength="253" value="${escapeHtml(card.address)}" placeholder="Пусто = cdn.just1k.pro" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" aria-invalid="false">
                         <div class="sub-order-presets-row" style="gap:6px; margin-top:4px;">
                             <button type="button" class="pill-btn" data-bp-quick-addr="" data-bp-slot="${s}">CNAME</button>
                             <button type="button" class="pill-btn" data-bp-quick-addr="188.72.112.2" data-bp-slot="${s}">.2</button>
@@ -694,30 +701,63 @@ function _openBiPresetsModal(settingsState, { focusSlot = null } = {}, onDone) {
         <div id="bpCardsWrap" class="field" style="gap:10px;">
             ${cur.cards.map(renderCardEditorHtml).join("")}
         </div>
-        <button type="submit" class="btn btn-primary">Сохранить</button>
+        <button type="submit" class="btn btn-primary">Сохранить настройки</button>
     `;
+
+    const syncBiPresetsVisualState = () => {
+        const modeOn = String(box.querySelector("#bpEnabledMode")?.value || "off") === "on";
+        const wrap = box.querySelector("#bpCardsWrap");
+        if (wrap) wrap.style.opacity = modeOn ? "1" : "0.62";
+        _BI_PRESET_DEFAULT_CARDS.forEach((def) => {
+            const s = def.slot;
+            const cardEl = box.querySelector(`[data-bp-card="${s}"]`);
+            const cb = box.querySelector(`input[name="${s}_enabled"]`);
+            if (cardEl && cb) {
+                cardEl.style.opacity = cb.checked ? "1" : "0.52";
+            }
+            const addrVal = String(box.querySelector(`#bp_${s}_address`)?.value || "").trim();
+            box.querySelectorAll(`[data-bp-quick-addr][data-bp-slot="${s}"]`).forEach((btn) => {
+                btn.classList.toggle("active", (btn.dataset.bpQuickAddr || "") === addrVal);
+            });
+        });
+    };
 
     box.querySelectorAll("[data-bp-quick-addr]").forEach((btn) => {
         btn.addEventListener("click", () => {
             const slot = btn.dataset.bpSlot;
             const inp = box.querySelector(`#bp_${slot}_address`);
-            if (inp) inp.value = btn.dataset.bpQuickAddr || "";
+            if (inp) {
+                inp.value = btn.dataset.bpQuickAddr || "";
+                inp.setAttribute("aria-invalid", "false");
+            }
+            syncBiPresetsVisualState();
         });
     });
+
+    box.addEventListener("input", (e) => {
+        const el = e.target;
+        if (el && el.matches && el.matches("input")) {
+            el.setAttribute("aria-invalid", "false");
+        }
+        syncBiPresetsVisualState();
+    });
+    box.addEventListener("change", syncBiPresetsVisualState);
+    syncBiPresetsVisualState();
 
     wireTwoTapReset(box.querySelector("#resetBiPresetsBtn"), "↺ Сбросить до дефолта", () => {
         _BI_PRESET_DEFAULT_CARDS.forEach((def) => {
             const cb = box.querySelector(`input[name="${def.slot}_enabled"]`);
             if (cb) cb.checked = def.default_enabled;
             const t = box.querySelector(`#bp_${def.slot}_title`);
-            if (t) t.value = def.default_title;
+            if (t) { t.value = def.default_title; t.setAttribute("aria-invalid", "false"); }
             const b = box.querySelector(`#bp_${def.slot}_badge`);
-            if (b) b.value = def.default_badge;
+            if (b) { b.value = def.default_badge; b.setAttribute("aria-invalid", "false"); }
             const a = box.querySelector(`#bp_${def.slot}_address`);
-            if (a) a.value = def.default_address;
+            if (a) { a.value = def.default_address; a.setAttribute("aria-invalid", "false"); }
             const p = box.querySelector(`#bp_${def.slot}_profile`);
             if (p) p.value = def.default_profile;
         });
+        syncBiPresetsVisualState();
         showToast("Параметры карточек сброшены до дефолта");
     });
 
@@ -735,11 +775,25 @@ function _openBiPresetsModal(settingsState, { focusSlot = null } = {}, onDone) {
             const cBadge = String(fd.get(`${def.slot}_badge`) || "").trim();
             const cAddr = String(fd.get(`${def.slot}_address`) || "").trim();
             const cProf = String(fd.get(`${def.slot}_profile`) || def.default_profile) === "fast" ? "fast" : "prod";
+            const addrEl = box.querySelector(`#bp_${def.slot}_address`);
+            const titleEl = box.querySelector(`#bp_${def.slot}_title`);
+            if (cAddr && !isValidEdgeAddress(cAddr)) {
+                if (addrEl) {
+                    addrEl.setAttribute("aria-invalid", "true");
+                    addrEl.focus();
+                }
+                showToast(`Некорректный адрес в «${def.label}»: укажите IPv4, домен или оставьте пустым`, "error");
+                return null;
+            }
             if (cEn) {
                 enabledCount += 1;
                 const lk = `${cTitle.toLowerCase()}\u0000${cBadge.toLowerCase()}`;
                 if (seenLabels.has(lk)) {
-                    showToast(`Дублируется название и бейдж: «${cTitle}»`, "error");
+                    if (titleEl) {
+                        titleEl.setAttribute("aria-invalid", "true");
+                        titleEl.focus();
+                    }
+                    showToast(`Дублируется название и бейдж: «${cTitle}» — сделайте их разными`, "error");
                     return null;
                 }
                 seenLabels.add(lk);
@@ -753,6 +807,7 @@ function _openBiPresetsModal(settingsState, { focusSlot = null } = {}, onDone) {
             };
         }
         if (nextEnabled && enabledCount === 0) {
+            box.querySelector(`input[name="${_BI_PRESET_DEFAULT_CARDS[0].slot}_enabled"]`)?.focus();
             showToast("При включённом авто-режиме выберите хотя бы 1 карточку", "error");
             return null;
         }
