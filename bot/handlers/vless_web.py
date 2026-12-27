@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import functools
 import html
-import ipaddress
 import json
 import logging
 import os
@@ -40,7 +39,9 @@ from services.subscription_ui_config import (
     VALID_ANNOUNCE_MODES,
     VALID_BI_CDNS,
     compose_announce_text,
+    is_valid_bi_preset_address,
     load_auto_cards_config,
+    load_bi_presets_config,
     load_hidden_cdns,
     load_stub_texts_map,
     render_stub_template,
@@ -243,6 +244,7 @@ async def _load_subscription_ui_settings(session) -> dict[str, object]:
         announce_mode_raw if announce_mode_raw in VALID_ANNOUNCE_MODES else DEFAULT_ANNOUNCE_MODE
     )
     auto_cards = await load_auto_cards_config(session)
+    bi_presets = await load_bi_presets_config(session)
     stubs_map = await load_stub_texts_map(session)
     hidden_cdns = await load_hidden_cdns(session)
     wi_test_card_raw = str(
@@ -255,6 +257,7 @@ async def _load_subscription_ui_settings(session) -> dict[str, object]:
         "support_url": str(await get_system_setting(session, "vless_support_url", "") or "").strip(),
         "web_page_url": str(await get_system_setting(session, "vless_web_page_url", "") or "").strip(),
         "auto_cards": auto_cards,
+        "bi_presets": bi_presets,
         "stubs": stubs_map,
         "hidden_cdns": hidden_cdns,
         "wi_test_card_config": wi_test_card_raw,
@@ -263,22 +266,7 @@ async def _load_subscription_ui_settings(session) -> dict[str, object]:
 
 def _is_valid_test_card_address(value: str) -> bool:
     """Validate an IPv4 address or strict FQDN for wi_test_card_config.address."""
-    if not value or len(value) > 253:
-        return False
-    try:
-        ipaddress.IPv4Address(value)
-        return True
-    except ValueError:
-        pass
-    if value.startswith(".") or value.endswith(".") or "." not in value:
-        return False
-    labels = value.split(".")
-    if labels[-1].isdigit():
-        return False
-    return all(
-        bool(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label))
-        for label in labels
-    )
+    return is_valid_bi_preset_address(value)
 
 
 def _build_wi_test_card_entry(
@@ -1228,8 +1216,10 @@ async def serve_unified_subscription_feed(
                 from database.repositories import servers_repo
 
                 wi_hubs = await servers_repo.get_wi_capable_ru_hubs(session)
+                bi_presets_cfg: dict[str, Any] = ui_settings.get("bi_presets") or {}  # type: ignore[assignment]
                 if wi_hubs:
                     seen_bi_fragments: set[str] = set()
+                    seen_bi_preset_keys: set[str] = set()
                     for wi_server in wi_hubs:
                         bi_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
                             wi_sub,
@@ -1238,8 +1228,14 @@ async def serve_unified_subscription_feed(
                             client_uuid=device_client_uuid,
                             client_type=client_type,
                             hidden_cdns=hidden_cdns,
+                            bi_presets_cfg=bi_presets_cfg,
                         )
                         for route_key, lk in bi_entries:
+                            if route_key and route_key.startswith("bi:preset:"):
+                                if route_key not in seen_bi_preset_keys:
+                                    seen_bi_preset_keys.add(route_key)
+                                    route_entries.append((route_key, lk))
+                                continue
                             frag = lk.split("#", 1)[-1] if "#" in lk else lk
                             if frag not in seen_bi_fragments:
                                 seen_bi_fragments.add(frag)

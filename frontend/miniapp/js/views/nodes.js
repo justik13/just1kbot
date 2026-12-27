@@ -559,6 +559,235 @@ function _detectActiveBiCdns(nodes) {
     return ["cdn_yandex", "cdn_turboflare"].filter((c) => cdns.has(c));
 }
 
+const _BI_PRESET_DEFAULT_CARDS = [
+    {
+        slot: "primary",
+        key: "bi:preset:primary",
+        label: "Основная",
+        enabled: true,
+        title: "🌐 Основная",
+        badge: "Автовыбор",
+        address: "",
+        profile: "prod",
+        default_enabled: true,
+        default_title: "🌐 Основная",
+        default_badge: "Автовыбор",
+        default_address: "",
+        default_profile: "prod",
+    },
+    {
+        slot: "backup",
+        key: "bi:preset:backup",
+        label: "Резерв",
+        enabled: true,
+        title: "🌐 Резерв",
+        badge: "Запасной канал",
+        address: "188.72.112.2",
+        profile: "prod",
+        default_enabled: true,
+        default_title: "🌐 Резерв",
+        default_badge: "Запасной канал",
+        default_address: "188.72.112.2",
+        default_profile: "prod",
+    },
+    {
+        slot: "backup2",
+        key: "bi:preset:backup2",
+        label: "Резерв 2",
+        enabled: true,
+        title: "🌐 Резерв 2",
+        badge: "Ускоренный",
+        address: "",
+        profile: "fast",
+        default_enabled: true,
+        default_title: "🌐 Резерв 2",
+        default_badge: "Ускоренный",
+        default_address: "",
+        default_profile: "fast",
+    },
+];
+
+function _normalizeBiPresets(raw) {
+    const enabled = Boolean(raw && raw.enabled);
+    const bySlot = new Map();
+    if (raw && Array.isArray(raw.cards)) {
+        raw.cards.forEach((c) => {
+            if (c && typeof c === "object" && c.slot) bySlot.set(String(c.slot), c);
+        });
+    }
+    const cards = _BI_PRESET_DEFAULT_CARDS.map((def) => {
+        const src = bySlot.get(def.slot) || {};
+        return {
+            ...def,
+            enabled: src.enabled !== undefined ? Boolean(src.enabled) : def.default_enabled,
+            title: String(src.title || "").trim() || def.default_title,
+            badge: src.badge !== undefined && src.badge !== null ? String(src.badge).trim() : def.default_badge,
+            address: src.address !== undefined && src.address !== null ? String(src.address).trim() : def.default_address,
+            profile: src.profile === "fast" ? "fast" : (src.profile === "prod" ? "prod" : def.default_profile),
+        };
+    });
+    return { enabled, cards };
+}
+
+function _openBiPresetsModal(settingsState, { focusSlot = null } = {}, onDone) {
+    const cur = _normalizeBiPresets(settingsState.bi_presets);
+    const box = document.createElement("form");
+    box.className = "field";
+    box.style.gap = "12px";
+    box.setAttribute("autocomplete", "off");
+
+    const renderCardEditorHtml = (card) => {
+        const s = card.slot;
+        const isFocused = focusSlot === s;
+        return `
+            <div class="notice-box" data-bp-card="${s}" style="flex-direction:column; align-items:stretch; gap:8px; ${isFocused ? "border-color:var(--border-focus);" : ""}">
+                <div class="row" style="gap:8px;">
+                    <label class="checkbox-row" style="margin:0;">
+                        <input type="checkbox" name="${s}_enabled" ${card.enabled ? "checked" : ""}>
+                        <span><b>${escapeHtml(card.label)}</b></span>
+                    </label>
+                    <span class="meta-text mono">${escapeHtml(card.key)}</span>
+                </div>
+                <div class="grid-2">
+                    <div class="field">
+                        <label for="bp_${s}_title">Название</label>
+                        <input id="bp_${s}_title" name="${s}_title" class="input" maxlength="60" value="${escapeHtml(card.title)}" placeholder="${escapeHtml(card.default_title)}" autocomplete="off">
+                    </div>
+                    <div class="field">
+                        <label for="bp_${s}_badge">Бейдж (до 30 симв.)</label>
+                        <input id="bp_${s}_badge" name="${s}_badge" class="input" maxlength="30" value="${escapeHtml(card.badge)}" placeholder="Пусто = без бейджа" autocomplete="off">
+                    </div>
+                </div>
+                <div class="grid-2">
+                    <div class="field">
+                        <label for="bp_${s}_address">Адрес / Edge IP</label>
+                        <input id="bp_${s}_address" name="${s}_address" class="input mono" maxlength="253" value="${escapeHtml(card.address)}" placeholder="Пусто = cdn.just1k.pro" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+                        <div class="sub-order-presets-row" style="gap:6px; margin-top:4px;">
+                            <button type="button" class="pill-btn" data-bp-quick-addr="" data-bp-slot="${s}">CNAME</button>
+                            <button type="button" class="pill-btn" data-bp-quick-addr="188.72.112.2" data-bp-slot="${s}">.2</button>
+                            <button type="button" class="pill-btn" data-bp-quick-addr="188.72.112.3" data-bp-slot="${s}">.3</button>
+                            <button type="button" class="pill-btn" data-bp-quick-addr="188.72.112.4" data-bp-slot="${s}">.4</button>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label for="bp_${s}_profile">Профиль</label>
+                        <select id="bp_${s}_profile" name="${s}_profile" class="input">
+                            <option value="prod" ${card.profile === "prod" ? "selected" : ""}>Прод (16 КБ · 10 мс · 2 конн.)</option>
+                            <option value="fast" ${card.profile === "fast" ? "selected" : ""}>Ускоренный · Тест-10 (32 КБ · 20 мс · 8 конн.)</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+        `;
+    };
+
+    box.innerHTML = `
+        <div class="row">
+            <label for="bpEnabledMode" style="margin:0;">Режим выдачи БИ (Yandex)</label>
+            <button id="resetBiPresetsBtn" type="button" class="btn-link-reset">↺ Сбросить до дефолта</button>
+        </div>
+        <select id="bpEnabledMode" name="enabled" class="input">
+            <option value="off" ${!cur.enabled ? "selected" : ""}>По странам (текущие карточки локаций)</option>
+            <option value="on" ${cur.enabled ? "selected" : ""}>Авто · 3 карточки (без JSON, через серверный балансировщик)</option>
+        </select>
+        <div class="meta-text">В авто-режиме клиенты получают обычные ссылки на серверный вход /default (без JSON-формата). Выходы балансируются на РУ-хабах автоматически.</div>
+        <div id="bpCardsWrap" class="field" style="gap:10px;">
+            ${cur.cards.map(renderCardEditorHtml).join("")}
+        </div>
+        <button type="submit" class="btn btn-primary">Сохранить</button>
+    `;
+
+    box.querySelectorAll("[data-bp-quick-addr]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const slot = btn.dataset.bpSlot;
+            const inp = box.querySelector(`#bp_${slot}_address`);
+            if (inp) inp.value = btn.dataset.bpQuickAddr || "";
+        });
+    });
+
+    wireTwoTapReset(box.querySelector("#resetBiPresetsBtn"), "↺ Сбросить до дефолта", () => {
+        _BI_PRESET_DEFAULT_CARDS.forEach((def) => {
+            const cb = box.querySelector(`input[name="${def.slot}_enabled"]`);
+            if (cb) cb.checked = def.default_enabled;
+            const t = box.querySelector(`#bp_${def.slot}_title`);
+            if (t) t.value = def.default_title;
+            const b = box.querySelector(`#bp_${def.slot}_badge`);
+            if (b) b.value = def.default_badge;
+            const a = box.querySelector(`#bp_${def.slot}_address`);
+            if (a) a.value = def.default_address;
+            const p = box.querySelector(`#bp_${def.slot}_profile`);
+            if (p) p.value = def.default_profile;
+        });
+        showToast("Параметры карточек сброшены до дефолта");
+    });
+
+    const close = openModal("Авто-режим БИ (без JSON)", box);
+
+    const saveBiPresetsRequest = async () => {
+        const fd = new FormData(box);
+        const nextEnabled = String(fd.get("enabled") || "off") === "on";
+        const cardsPatch = {};
+        let enabledCount = 0;
+        _BI_PRESET_DEFAULT_CARDS.forEach((def) => {
+            const cEn = Boolean(fd.get(`${def.slot}_enabled`));
+            if (cEn) enabledCount += 1;
+            cardsPatch[def.slot] = {
+                enabled: cEn,
+                title: String(fd.get(`${def.slot}_title`) || "").trim() || def.default_title,
+                badge: String(fd.get(`${def.slot}_badge`) || "").trim(),
+                address: String(fd.get(`${def.slot}_address`) || "").trim(),
+                profile: String(fd.get(`${def.slot}_profile`) || def.default_profile) === "fast" ? "fast" : "prod",
+            };
+        });
+        if (nextEnabled && enabledCount === 0) {
+            showToast("При включённом авто-режиме выберите хотя бы 1 карточку", "error");
+            return;
+        }
+        const btn = box.querySelector("button[type='submit']");
+        await withButtonLoading(btn, "Сохранение...", async () => {
+            try {
+                const res = await api.updateIncySettings({
+                    bi_presets: { enabled: nextEnabled, cards: cardsPatch },
+                });
+                if (res && res.settings) {
+                    Object.assign(settingsState, res.settings);
+                }
+                showToast("Настройки авто-режима БИ сохранены");
+                close();
+                if (typeof onDone === "function") onDone();
+            } catch (err) {
+                showToast((err && err.message) || "Ошибка сохранения", "error");
+            }
+        });
+    };
+
+    box.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const nextEnabled = String(box.querySelector("#bpEnabledMode")?.value || "off") === "on";
+        if (!cur.enabled && nextEnabled) {
+            showConfirmModal({
+                title: "Включить Авто-режим БИ для всех?",
+                message: "Вместо карточек стран БИ пользователи получат настроенные авто-карточки (обычные ссылки без JSON).",
+                confirmText: "Включить",
+                cancelText: "Отмена",
+                onConfirm: saveBiPresetsRequest,
+            });
+            return;
+        }
+        if (cur.enabled && !nextEnabled) {
+            showConfirmModal({
+                title: "Вернуть карточки БИ по странам?",
+                message: "Авто-карточки БИ скроются, в подписку вернутся отдельные карточки стран.",
+                confirmText: "Вернуть страны",
+                cancelText: "Отмена",
+                onConfirm: saveBiPresetsRequest,
+            });
+            return;
+        }
+        await saveBiPresetsRequest();
+    });
+}
+
 function _formatBiRouteMeta(node, cdnType) {
     const isTf = cdnType === "cdn_turboflare";
     const cdnLabel = isTf ? "Turboflare" : "Yandex";
@@ -651,9 +880,36 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
         });
     }
 
+    const biPresets = _normalizeBiPresets(settings.bi_presets);
+    const hasActiveBiExits = exitNodes.some((n) => Boolean(n.in_white_internet));
+    const useYandexPresets = Boolean(biPresets.enabled && biCdns.includes("cdn_yandex") && hasActiveBiExits);
+
     if (includeBi) {
         if (biCdns.length) registerAutoCard(biAuto);
+        if (useYandexPresets) {
+            biPresets.cards.forEach((card, idx) => {
+                if (!card.enabled) return;
+                const profShort = card.profile === "fast" ? "Тест-10" : "Прод";
+                itemsMap.set(card.key, {
+                    key: card.key,
+                    isAuto: false,
+                    isBiPreset: true,
+                    presetCard: card,
+                    presetIdx: idx,
+                    contour: "bi",
+                    cdn: "cdn_yandex",
+                    isActive: true,
+                    flag: "",
+                    title: card.title,
+                    badge: card.badge,
+                    tierLabel: `БИ · Авто · ${profShort}`,
+                    tierClass: "chip-wi",
+                });
+                naturalKeys.push(card.key);
+            });
+        }
         biCdns.forEach((cdn) => {
+            if (useYandexPresets && cdn === "cdn_yandex") return;
             exitNodes.forEach((node) => {
                 if (!node.in_white_internet) return;
                 const key = `exit:${node.id}:${cdn}`;
@@ -694,7 +950,7 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
             result.splice(idx >= 0 ? idx : 0, 0, "auto:standard");
         }
         if (itemsMap.has("auto:bi") && !seen.has("auto:bi")) {
-            const idx = result.findIndex((k) => k.endsWith(":cdn_yandex") || k.endsWith(":cdn_turboflare"));
+            const idx = result.findIndex((k) => k.startsWith("bi:preset:") || k.endsWith(":cdn_yandex") || k.endsWith(":cdn_turboflare"));
             if (idx >= 0) {
                 result.splice(idx, 0, "auto:bi");
             } else {
@@ -1154,13 +1410,15 @@ function _createSubOrderSortable({
         handleBtn.setAttribute("aria-pressed", "false");
         handleBtn.innerHTML = _DRAG_ICON;
 
-        const iconHtml = item.isAuto
+        const iconHtml = (item.isAuto || item.isBiPreset)
             ? `<span class="auto-bolt-badge" aria-hidden="true">${_BOLT_ICON}</span>`
             : renderFlagHtml(item.flag, 18);
         const displayTitle = item.isAuto ? item.title.replace(/^⚡\s*/, "") : item.title;
         const metaChips = item.isAuto
             ? `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span><span class="chip ${item.mode === "all" ? "chip-ok" : "chip-warn"}">${item.mode === "all" ? "Вкл" : "Выкл"}</span>`
-            : `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span>${!item.isActive ? `<span class="chip chip-warn">Выкл</span>` : ""}`;
+            : item.isBiPreset
+                ? `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span>${item.presetCard?.address ? `<span class="chip chip-muted mono">${escapeHtml(item.presetCard.address)}</span>` : ""}`
+                : `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span>${!item.isActive ? `<span class="chip chip-warn">Выкл</span>` : ""}`;
 
         const editBtn = document.createElement("button");
         editBtn.type = "button";
@@ -1603,10 +1861,13 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
                     const isVisible = !hiddenSet.has(id);
                     return `<label class="checkbox-row"><input type="checkbox" data-sub-cdn-toggle="${id}" ${isVisible ? "checked" : ""}><span>${escapeHtml(label)}</span></label>`;
                 }).join("");
+                const biPresetsCfg = _normalizeBiPresets(current.bi_presets);
+                const enabledPresetsCount = biPresetsCfg.cards.filter((c) => c.enabled).length;
+                const biAutoBtnHtml = `<button type="button" class="pill-btn" data-sub-bi-presets-open="1">⚡ Авто БИ: ${biPresetsCfg.enabled ? `Вкл (${enabledPresetsCount})` : "Выкл"}</button>`;
                 const warnHtml = allHidden
                     ? `<span class="meta-text" style="color:var(--accent-amber);">Оба канала скрыты. Пользователям только с БИ сохранится старый список</span>`
                     : "";
-                biCdnsRowEl.innerHTML = `<span class="meta-text">Каналы БИ:</span>${togglesHtml}${warnHtml}`;
+                biCdnsRowEl.innerHTML = `<span class="meta-text">Каналы БИ:</span>${togglesHtml}${biAutoBtnHtml}${warnHtml}`;
             }
         }
         if (presetsRowEl) {
@@ -1650,6 +1911,8 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         onEditItem: (item) => {
             if (item.isAuto) {
                 _openAutoCardModal(item.autoCfg, current, getAllNodes(), renderOrderSection);
+            } else if (item.isBiPreset) {
+                _openBiPresetsModal(current, { focusSlot: item.presetCard?.slot || null }, renderOrderSection);
             } else {
                 const focusRoute = item.contour === "standard" ? "standard" : item.cdn;
                 openLocationSubModal(item.node, handleLocationSaved, { focusRoute });
@@ -1664,6 +1927,12 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             currentOrderProfile = nextProfile;
             renderOrderSection();
         });
+    });
+
+    biCdnsRowEl?.addEventListener("click", (e) => {
+        const openBtn = e.target.closest("[data-sub-bi-presets-open]");
+        if (!openBtn) return;
+        _openBiPresetsModal(current, {}, renderOrderSection);
     });
 
     biCdnsRowEl?.addEventListener("change", async (e) => {
@@ -1704,9 +1973,12 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             if (preset === "by_country") {
                 if (a.isAuto !== b.isAuto) return a.isAuto ? -1 : 1;
                 if (a.isAuto && b.isAuto) return _presetSortRank(preset, a) - _presetSortRank(preset, b);
+                if (a.isBiPreset !== b.isBiPreset) return a.isBiPreset ? 1 : -1;
+                if (a.isBiPreset && b.isBiPreset) return Number(a.presetIdx || 0) - Number(b.presetIdx || 0);
                 return Number(a.node?.id || 0) - Number(b.node?.id || 0) || _presetSortRank(preset, a) - _presetSortRank(preset, b);
             }
-            return _presetSortRank(preset, a) - _presetSortRank(preset, b) || Number(a.node?.id || 0) - Number(b.node?.id || 0);
+            return _presetSortRank(preset, a) - _presetSortRank(preset, b)
+                || (a.isBiPreset && b.isBiPreset ? Number(a.presetIdx || 0) - Number(b.presetIdx || 0) : Number(a.node?.id || 0) - Number(b.node?.id || 0));
         });
         const nextKeys = sorted.map((x) => x.key);
         const unchanged = nextKeys.length === curKeys.length && nextKeys.every((k, i) => k === curKeys[i]);

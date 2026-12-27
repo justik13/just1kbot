@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+import ipaddress
 import json
+import re
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,10 +25,48 @@ VALID_ANNOUNCE_MODES = frozenset({"append", "replace"})
 DEFAULT_ANNOUNCE_MODE = "append"
 
 AUTO_CARDS_SETTING_KEY = "sub_auto_cards_config"
+BI_PRESETS_SETTING_KEY = "sub_bi_presets_config"
 STUB_TEXTS_SETTING_KEY = "sub_stub_texts"
 HIDDEN_CDNS_SETTING_KEY = "sub_hidden_cdns"
 
 VALID_BI_CDNS: tuple[str, ...] = ("cdn_yandex", "cdn_turboflare")
+
+BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
+    {
+        "slot": "primary",
+        "key": "bi:preset:primary",
+        "label": "Основная",
+        "default_enabled": True,
+        "default_title": "🌐 Основная",
+        "default_badge": "Автовыбор",
+        "default_address": "",
+        "default_profile": "prod",
+    },
+    {
+        "slot": "backup",
+        "key": "bi:preset:backup",
+        "label": "Резерв",
+        "default_enabled": True,
+        "default_title": "🌐 Резерв",
+        "default_badge": "Запасной канал",
+        "default_address": "188.72.112.2",
+        "default_profile": "prod",
+    },
+    {
+        "slot": "backup2",
+        "key": "bi:preset:backup2",
+        "label": "Резерв 2",
+        "default_enabled": True,
+        "default_title": "🌐 Резерв 2",
+        "default_badge": "Ускоренный",
+        "default_address": "",
+        "default_profile": "fast",
+    },
+)
+
+BI_PRESET_SPECS_BY_SLOT: dict[str, dict[str, Any]] = {
+    spec["slot"]: spec for spec in BI_PRESET_SPECS
+}
 
 AUTO_CARD_DEFAULTS: dict[str, dict[str, str]] = {
     "standard": {
@@ -404,3 +444,201 @@ def compose_announce_text(*, auto_summary: str, custom_text: str, mode: str) -> 
         return clean_custom[:200]
     combined = f"{clean_auto}\n{clean_custom}" if clean_auto else clean_custom
     return combined[:200]
+
+
+def is_valid_bi_preset_address(value: str) -> bool:
+    """Validate an IPv4 address or strict ASCII FQDN for CDN edge override."""
+    clean = str(value or "").strip()
+    if not clean or len(clean) > 253:
+        return False
+    try:
+        ipaddress.IPv4Address(clean)
+        return True
+    except ValueError:
+        pass
+    if clean.startswith(".") or clean.endswith(".") or "." not in clean:
+        return False
+    labels = clean.split(".")
+    if labels[-1].isdigit():
+        return False
+    return all(
+        bool(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label))
+        for label in labels
+    )
+
+
+def _sanitize_bi_preset_text(value: object, *, max_len: int) -> str:
+    clean = str(value or "")
+    for ch in ("?", "&", "\r", "\n"):
+        clean = clean.replace(ch, " ")
+    return clean.strip()[:max_len]
+
+
+def normalize_bi_presets_dict(raw_data: object) -> dict[str, Any]:
+    """Normalize stored server-side BI auto presets config with defaults."""
+    data = _parse_json_dict(raw_data)
+    enabled = bool(data.get("enabled", False))
+    raw_cards_obj = data.get("cards")
+    cards_by_slot: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_cards_obj, dict):
+        for slot, val in raw_cards_obj.items():
+            if isinstance(slot, str) and isinstance(val, dict):
+                cards_by_slot[slot.strip().lower()] = val
+    elif isinstance(raw_cards_obj, list):
+        for item in raw_cards_obj:
+            if isinstance(item, dict) and isinstance(item.get("slot"), str):
+                cards_by_slot[item["slot"].strip().lower()] = item
+
+    cards: list[dict[str, Any]] = []
+    for spec in BI_PRESET_SPECS:
+        slot = spec["slot"]
+        entry = cards_by_slot.get(slot, {})
+        card_enabled = (
+            bool(entry["enabled"])
+            if "enabled" in entry and entry["enabled"] is not None
+            else bool(spec["default_enabled"])
+        )
+        raw_title = entry.get("title")
+        title = (
+            _sanitize_bi_preset_text(raw_title, max_len=60) or spec["default_title"]
+            if raw_title is not None
+            else spec["default_title"]
+        )
+        raw_badge = entry.get("badge")
+        badge = (
+            _sanitize_bi_preset_text(raw_badge, max_len=30)
+            if raw_badge is not None
+            else spec["default_badge"]
+        )
+        raw_addr = entry.get("address")
+        if raw_addr is None:
+            address = spec["default_address"]
+        else:
+            cand_addr = str(raw_addr).strip()
+            address = cand_addr if (not cand_addr or is_valid_bi_preset_address(cand_addr)) else spec["default_address"]
+        raw_profile = str(entry.get("profile") or "").strip().lower()
+        profile = (
+            raw_profile
+            if raw_profile in constants.VALID_BI_PRESET_PROFILES
+            else spec["default_profile"]
+        )
+        cards.append(
+            {
+                "slot": slot,
+                "key": spec["key"],
+                "label": spec["label"],
+                "enabled": card_enabled,
+                "title": title,
+                "badge": badge,
+                "address": address,
+                "profile": profile,
+                "default_enabled": spec["default_enabled"],
+                "default_title": spec["default_title"],
+                "default_badge": spec["default_badge"],
+                "default_address": spec["default_address"],
+                "default_profile": spec["default_profile"],
+            }
+        )
+
+    return {
+        "enabled": enabled,
+        "cards": cards,
+    }
+
+
+async def load_bi_presets_config(session: AsyncSession) -> dict[str, Any]:
+    """Load server-side BI auto presets config from SystemSetting."""
+    raw_cfg = await get_system_setting(session, BI_PRESETS_SETTING_KEY, None)
+    return normalize_bi_presets_dict(raw_cfg)
+
+
+async def save_bi_presets_config(
+    session: AsyncSession,
+    patch: dict[str, Any],
+    *,
+    updated_by: int | None = None,
+) -> dict[str, Any]:
+    """Validate, merge, and persist server-side BI auto presets config."""
+    current = await load_bi_presets_config(session)
+    next_enabled = (
+        bool(patch["enabled"])
+        if "enabled" in patch and patch["enabled"] is not None
+        else bool(current["enabled"])
+    )
+
+    patch_cards_raw = patch.get("cards")
+    patch_by_slot: dict[str, dict[str, Any]] = {}
+    if isinstance(patch_cards_raw, dict):
+        for slot, val in patch_cards_raw.items():
+            if isinstance(slot, str) and isinstance(val, dict):
+                patch_by_slot[slot.strip().lower()] = val
+    elif isinstance(patch_cards_raw, list):
+        for item in patch_cards_raw:
+            if isinstance(item, dict) and isinstance(item.get("slot"), str):
+                patch_by_slot[item["slot"].strip().lower()] = item
+
+    cur_by_slot = {c["slot"]: c for c in current["cards"]}
+    merged_cards: dict[str, dict[str, Any]] = {}
+    seen_enabled_labels: set[tuple[str, str]] = set()
+    enabled_count = 0
+
+    for spec in BI_PRESET_SPECS:
+        slot = spec["slot"]
+        cur = cur_by_slot[slot]
+        p = patch_by_slot.get(slot, {})
+
+        c_enabled = (
+            bool(p["enabled"])
+            if "enabled" in p and p["enabled"] is not None
+            else bool(cur["enabled"])
+        )
+        c_title = (
+            _sanitize_bi_preset_text(p["title"], max_len=60) or spec["default_title"]
+            if "title" in p and p["title"] is not None
+            else cur["title"]
+        )
+        c_badge = (
+            _sanitize_bi_preset_text(p["badge"], max_len=30)
+            if "badge" in p and p["badge"] is not None
+            else cur["badge"]
+        )
+        if "address" in p and p["address"] is not None:
+            c_addr = str(p["address"]).strip()
+            if c_addr and not is_valid_bi_preset_address(c_addr):
+                raise ValueError(
+                    f"Некорректный адрес в «{spec['label']}»: допустимо пусто, IPv4 или домен"
+                )
+        else:
+            c_addr = cur["address"]
+
+        if "profile" in p and p["profile"] is not None:
+            c_profile = str(p["profile"]).strip().lower()
+            if c_profile not in constants.VALID_BI_PRESET_PROFILES:
+                raise ValueError(f"Некорректный профиль в «{spec['label']}»: {c_profile!r}")
+        else:
+            c_profile = cur["profile"]
+
+        if c_enabled:
+            enabled_count += 1
+            label_key = (c_title.lower(), c_badge.lower())
+            if label_key in seen_enabled_labels:
+                raise ValueError(
+                    f"Дублируется название и бейдж у включённых карточек: «{c_title}»"
+                )
+            seen_enabled_labels.add(label_key)
+
+        merged_cards[slot] = {
+            "enabled": c_enabled,
+            "title": c_title,
+            "badge": c_badge,
+            "address": c_addr,
+            "profile": c_profile,
+        }
+
+    if next_enabled and enabled_count == 0:
+        raise ValueError("При включённом авто-режиме должна быть активна хотя бы 1 карточка")
+
+    stored = {"enabled": next_enabled, "cards": merged_cards}
+    encoded = json.dumps(stored, ensure_ascii=False, separators=(",", ":"))
+    await set_system_setting(session, BI_PRESETS_SETTING_KEY, encoded, updated_by=updated_by)
+    return normalize_bi_presets_dict(stored)
