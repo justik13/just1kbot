@@ -447,24 +447,29 @@ def compose_announce_text(*, auto_summary: str, custom_text: str, mode: str) -> 
 
 
 def is_valid_bi_preset_address(value: str) -> bool:
-    """Validate an IPv4 address or strict ASCII FQDN for CDN edge override."""
+    """Validate a public IPv4 address or strict ASCII FQDN for CDN edge override."""
     clean = str(value or "").strip()
     if not clean or len(clean) > 253:
         return False
     try:
-        ipaddress.IPv4Address(clean)
-        return True
+        ip = ipaddress.IPv4Address(clean)
+        return ip.is_global
     except ValueError:
         pass
     if clean.startswith(".") or clean.endswith(".") or "." not in clean:
         return False
     labels = clean.split(".")
-    if labels[-1].isdigit():
+    if len(labels[-1]) < 2 or labels[-1].isdigit():
         return False
     return all(
         bool(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label))
         for label in labels
     )
+
+
+def _normalize_bi_preset_badge_for_dedup(badge: str) -> str:
+    clean = str(badge or "").strip().lower()
+    return "" if clean == "none" else clean
 
 
 def _sanitize_bi_preset_text(value: object, *, max_len: int) -> str:
@@ -620,12 +625,13 @@ async def save_bi_presets_config(
 
         if c_enabled:
             enabled_count += 1
-            label_key = (c_title.lower(), c_badge.lower())
-            if label_key in seen_enabled_labels:
-                raise ValueError(
-                    f"Дублируется название и бейдж у включённых карточек: «{c_title}»"
-                )
-            seen_enabled_labels.add(label_key)
+            if next_enabled:
+                label_key = (c_title.lower(), _normalize_bi_preset_badge_for_dedup(c_badge))
+                if label_key in seen_enabled_labels:
+                    raise ValueError(
+                        f"Дублируется название и бейдж у включённых карточек: «{c_title}»"
+                    )
+                seen_enabled_labels.add(label_key)
 
         merged_cards[slot] = {
             "enabled": c_enabled,

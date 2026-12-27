@@ -1964,6 +1964,7 @@ class WhiteInternetService:
         *,
         cdn_domain: str,
         path: str = DEFAULT_WHITE_INTERNET_PATH,
+        default_path: str | None = None,
         title: str,
         badge: str | None = None,
         address_override: str = "",
@@ -1983,7 +1984,15 @@ class WhiteInternetService:
         extra_param = urllib.parse.quote(json.dumps(extra_dict, separators=(",", ":")))
         alpn_param = ",".join(alpn_list) or "h2,http/1.1"
         base = _normalize_base_path(path)
-        standalone_path = f"{base}/default"
+        clean_default_path = str(default_path or "").strip()
+        if clean_default_path:
+            standalone_path = (
+                clean_default_path
+                if clean_default_path.startswith("/")
+                else f"/{clean_default_path}"
+            )
+        else:
+            standalone_path = f"{base}/default"
         eff_uuid = client_uuid or subscription.uuid
 
         from services.subscription_ui_config import is_valid_bi_preset_address

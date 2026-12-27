@@ -1231,12 +1231,13 @@ async def serve_unified_subscription_feed(
                             bi_presets_cfg=bi_presets_cfg,
                         )
                         for route_key, lk in bi_entries:
+                            frag = lk.split("#", 1)[-1] if "#" in lk else lk
                             if route_key and route_key.startswith("bi:preset:"):
                                 if route_key not in seen_bi_preset_keys:
                                     seen_bi_preset_keys.add(route_key)
+                                    seen_bi_fragments.add(frag)
                                     route_entries.append((route_key, lk))
                                 continue
-                            frag = lk.split("#", 1)[-1] if "#" in lk else lk
                             if frag not in seen_bi_fragments:
                                 seen_bi_fragments.add(frag)
                                 route_entries.append((route_key, lk))
@@ -1338,9 +1339,13 @@ async def serve_unified_subscription_feed(
                 if std_auto is not None:
                     auto_entries.append(("auto:standard", std_auto))
 
+            has_bi_presets = any(
+                isinstance(rk, str) and rk.startswith("bi:preset:")
+                for rk, _ in route_entries
+            )
             bi_cfg = auto_cards_cfg.get("bi") or {}
             bi_mode = str(bi_cfg.get("mode") or constants.DEFAULT_SUB_AUTO_MODE)
-            if bi_mode == "all" and (
+            if bi_mode == "all" and not has_bi_presets and (
                 wi_active and is_bi_assigned and wi_sub is not None and wi_hubs
             ):
                 bi_auto = build_bi_auto_card(

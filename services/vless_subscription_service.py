@@ -155,7 +155,11 @@ class VlessSubscriptionService:
                     (
                         i
                         for i, (k, _) in enumerate(ordered)
-                        if k and k.endswith((":cdn_yandex", ":cdn_turboflare"))
+                        if k
+                        and (
+                            k.startswith("bi:preset:")
+                            or k.endswith((":cdn_yandex", ":cdn_turboflare"))
+                        )
                     ),
                     None,
                 )
@@ -493,18 +497,44 @@ class VlessSubscriptionService:
                     }
 
         xhttp_locations = extra.get("xhttp_locations")
-        use_yandex_presets = bool(
+        has_explicit_yandex_cdn = bool(
+            normalize_public_domain(cdn_domains.get("cdn_yandex") or extra.get("cdn_domain"))
+        )
+        yandex_default_path: str | None = None
+        has_yandex_xhttp_loc = False
+        if isinstance(xhttp_locations, list) and xhttp_locations:
+            for loc in xhttp_locations:
+                if not isinstance(loc, dict) or not loc.get("path"):
+                    continue
+                cdn_hint = str(loc.get("cdn") or "").strip().lower()
+                cdn_type = "cdn_turboflare" if cdn_hint == "cdn_turboflare" else "cdn_yandex"
+                if cdn_type == "cdn_yandex":
+                    has_yandex_xhttp_loc = True
+                    ib_tag = str(loc.get("inbound_tag") or "").strip().lower()
+                    loc_code_raw = str(loc.get("location_code") or "").strip().lower()
+                    if ib_tag == "just1k-wl-default" or (
+                        not loc_code_raw and yandex_default_path is None
+                    ):
+                        yandex_default_path = str(loc["path"]).strip() or None
+
+        hub_supports_yandex = (
+            has_explicit_yandex_cdn
+            or has_yandex_xhttp_loc
+            or not (isinstance(xhttp_locations, list) and xhttp_locations)
+        )
+        wants_yandex_presets = bool(
             isinstance(bi_presets_cfg, dict)
             and bi_presets_cfg.get("enabled")
             and default_cdn
             and "cdn_yandex" not in hidden_set
+            and hub_supports_yandex
         )
 
         if has_exit_filter and not wi_exit_meta:
             return []
 
         preset_entries: list[tuple[str | None, str]] = []
-        if use_yandex_presets:
+        if wants_yandex_presets:
             raw_cards = bi_presets_cfg.get("cards") if isinstance(bi_presets_cfg, dict) else []
             for card in raw_cards or []:
                 if not isinstance(card, dict) or not card.get("enabled"):
@@ -517,6 +547,7 @@ class VlessSubscriptionService:
                     subscription,
                     cdn_domain=default_cdn,
                     path=base_path,
+                    default_path=yandex_default_path,
                     title=title,
                     badge=card.get("badge"),
                     address_override=str(card.get("address") or "").strip(),
@@ -526,6 +557,8 @@ class VlessSubscriptionService:
                     client_type=client_type,
                 )
                 preset_entries.append((route_key, lk))
+
+        use_yandex_presets = bool(preset_entries)
 
         if isinstance(xhttp_locations, list) and xhttp_locations:
             entries: list[tuple[str | None, str]] = list(preset_entries)

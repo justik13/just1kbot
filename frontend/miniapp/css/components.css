@@ -508,6 +508,13 @@
     border-color: var(--border-strong);
 }
 
+.input[aria-invalid="true"],
+.select[aria-invalid="true"],
+.textarea[aria-invalid="true"] {
+    border-color: var(--accent-red);
+    background: var(--accent-red-soft);
+}
+
 .input:focus-visible,
 .select:focus-visible,
 .textarea:focus-visible,
