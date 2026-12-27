@@ -179,7 +179,15 @@ def _build_xhttp_tls_outbound(
     fp: str,
     alpn: list[str],
     extra_dict: dict[str, Any],
+    host: str | None = None,
 ) -> dict[str, Any]:
+    xhttp_settings: dict[str, Any] = {
+        "path": path,
+        "mode": str(extra_dict.get("mode") or "packet-up"),
+        "extra": extra_dict,
+    }
+    if host:
+        xhttp_settings["host"] = host
     stream: dict[str, Any] = {
         "network": "xhttp",
         "security": "tls",
@@ -188,11 +196,7 @@ def _build_xhttp_tls_outbound(
             "fingerprint": fp or DEFAULT_VLESS_TLS_FINGERPRINT,
             "alpn": alpn or ["h2", "http/1.1"],
         },
-        "xhttpSettings": {
-            "path": path,
-            "mode": str(extra_dict.get("mode") or "packet-up"),
-            "extra": extra_dict,
-        },
+        "xhttpSettings": xhttp_settings,
     }
     if _extract_domain_hostname(address):
         stream["sockopt"] = dict(_USE_IPV4_SOCKOPT)
@@ -750,6 +754,7 @@ def _parse_vless_uri_to_entry(
                 extra_dict = {}
         except Exception:
             extra_dict = {}
+        host = urllib.parse.unquote(_q("host", "")).strip() or None
         outbound = _build_xhttp_tls_outbound(
             tag,
             uuid_str=uuid_str,
@@ -760,6 +765,7 @@ def _parse_vless_uri_to_entry(
             fp=fp,
             alpn=alpn_list,
             extra_dict=extra_dict,
+            host=host,
         )
         return remarks, server_desc, outbound
 

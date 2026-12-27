@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import functools
 import html
+import ipaddress
 import json
 import logging
 import os
@@ -260,6 +261,26 @@ async def _load_subscription_ui_settings(session) -> dict[str, object]:
     }
 
 
+def _is_valid_test_card_address(value: str) -> bool:
+    """Validate an IPv4 address or strict FQDN for wi_test_card_config.address."""
+    if not value or len(value) > 253:
+        return False
+    try:
+        ipaddress.IPv4Address(value)
+        return True
+    except ValueError:
+        pass
+    if value.startswith(".") or value.endswith(".") or "." not in value:
+        return False
+    labels = value.split(".")
+    if labels[-1].isdigit():
+        return False
+    return all(
+        bool(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label))
+        for label in labels
+    )
+
+
 def _build_wi_test_card_entry(
     route_entries: list[tuple[str | None, Any]],
     raw_config: str,
@@ -304,12 +325,15 @@ def _build_wi_test_card_entry(
         if not sep_q:
             return None
         address_override = str(cfg.get("address") or "").strip()
-        if address_override and re.fullmatch(r"[A-Za-z0-9.-]{1,253}", address_override):
+        old_host = ""
+        address_applied = False
+        if _is_valid_test_card_address(address_override):
             scheme_user, sep_at, host_port = head.partition("@")
             if sep_at:
-                _old_host, sep_col, port_part = host_port.rpartition(":")
+                old_host, sep_col, port_part = host_port.rpartition(":")
                 if sep_col and port_part.isdigit():
                     head = f"{scheme_user}@{address_override}:{port_part}"
+                    address_applied = True
         params = [part for part in qs.split("&") if part]
 
         raw_extra_overrides = cfg.get("extra_overrides")
@@ -338,9 +362,15 @@ def _build_wi_test_card_entry(
         found_extra = False
         found_fp = False
         found_mode = False
+        found_host = False
+        sni_val = ""
         for part in params:
             raw_k, sep_eq, raw_v = part.partition("=")
             k = urllib.parse.unquote(raw_k)
+            if k == "sni" and sep_eq:
+                sni_val = urllib.parse.unquote(raw_v).strip()
+            elif k == "host":
+                found_host = True
             if k == "extra" and extra_overrides:
                 found_extra = True
                 decoded_v = urllib.parse.unquote(raw_v) if sep_eq else ""
@@ -362,6 +392,10 @@ def _build_wi_test_card_entry(
                 new_parts.append(f"mode={urllib.parse.quote(mode_override, safe='')}")
             else:
                 new_parts.append(part)
+        if address_applied and not found_host:
+            host_for_cdn = sni_val or old_host.strip()
+            if host_for_cdn:
+                new_parts.append(f"host={urllib.parse.quote(host_for_cdn, safe='')}")
         if not found_extra and extra_overrides:
             encoded_extra = urllib.parse.quote(json.dumps(extra_overrides, separators=(",", ":")))
             new_parts.append(f"extra={encoded_extra}")
