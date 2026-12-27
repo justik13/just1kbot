@@ -1,7 +1,5 @@
 import { api } from "../api.js?v=2.8.0";
 import {
-    COUNTRY_OPTIONS,
-    countryCodeToEmoji,
     escapeHtml,
     formatRelativeTime,
     healthChipInfo,
@@ -575,28 +573,17 @@ function _detectYandexCdnDomain(nodes) {
     return "";
 }
 
-const _BI_PRESET_QUICK_ICONS = [
-    ["🌐", "🌐"],
-    ["⚡", "⚡"],
-    ["🚀", "🚀"],
-    ["🛡️", "🛡️"],
-    ["⭐", "⭐"],
-    ["", "Без"],
-];
-
 const _BI_PRESET_DEFAULT_CARDS = [
     {
         slot: "primary",
         key: "bi:preset:primary",
         label: "Основная",
         enabled: true,
-        icon: "🌐",
         title: "Основная",
         badge: "Автовыбор",
         address: "",
         profile: "prod",
         default_enabled: true,
-        default_icon: "🌐",
         default_title: "Основная",
         default_badge: "Автовыбор",
         default_address: "",
@@ -607,13 +594,11 @@ const _BI_PRESET_DEFAULT_CARDS = [
         key: "bi:preset:backup",
         label: "Резерв",
         enabled: true,
-        icon: "🌐",
         title: "Резерв",
         badge: "Запасной канал",
         address: "188.72.112.2",
         profile: "prod",
         default_enabled: true,
-        default_icon: "🌐",
         default_title: "Резерв",
         default_badge: "Запасной канал",
         default_address: "188.72.112.2",
@@ -624,13 +609,11 @@ const _BI_PRESET_DEFAULT_CARDS = [
         key: "bi:preset:backup2",
         label: "Резерв 2",
         enabled: true,
-        icon: "🌐",
         title: "Резерв 2",
         badge: "Ускоренный",
         address: "",
         profile: "fast",
         default_enabled: true,
-        default_icon: "🌐",
         default_title: "Резерв 2",
         default_badge: "Ускоренный",
         default_address: "",
@@ -648,29 +631,10 @@ function _normalizeBiPresets(raw) {
     }
     const cards = _BI_PRESET_DEFAULT_CARDS.map((def) => {
         const src = bySlot.get(def.slot) || {};
-        let icon = def.default_icon;
-        let title = def.default_title;
-        if (src.icon !== undefined && src.icon !== null) {
-            icon = String(src.icon).trim().slice(0, 16);
-            title = String(src.title || "").trim() || def.default_title;
-        } else if (src.title !== undefined && src.title !== null) {
-            const rawTitle = String(src.title).trim();
-            if (!rawTitle) {
-                icon = def.default_icon;
-                title = def.default_title;
-            } else if (def.default_icon && rawTitle.startsWith(`${def.default_icon} `)) {
-                icon = def.default_icon;
-                title = rawTitle.slice(def.default_icon.length).trim() || def.default_title;
-            } else {
-                icon = "";
-                title = rawTitle;
-            }
-        }
         return {
             ...def,
             enabled: src.enabled !== undefined ? Boolean(src.enabled) : def.default_enabled,
-            icon,
-            title,
+            title: String(src.title || "").trim() || def.default_title,
             badge: src.badge !== undefined && src.badge !== null ? String(src.badge).trim() : def.default_badge,
             address: src.address !== undefined && src.address !== null ? String(src.address).trim() : def.default_address,
             profile: src.profile === "fast" ? "fast" : (src.profile === "prod" ? "prod" : def.default_profile),
@@ -710,29 +674,6 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
     };
     const sanitizePresetText = (val, maxLen) =>
         String(val || "").replace(/[?&\r\n]/g, " ").trim().slice(0, maxLen);
-    const sanitizePresetIcon = (val) => {
-        const clean = String(val || "").replace(/[?&\r\n]/g, "").trim().slice(0, 16);
-        if (/^[A-Za-z]{2}$/.test(clean)) return countryCodeToEmoji(clean);
-        return clean;
-    };
-    const composeDisplayTitle = (iconVal, titleVal) => {
-        const ci = sanitizePresetIcon(iconVal);
-        const ct = sanitizePresetText(titleVal, 60);
-        if (!ct) return "";
-        if (!ci || ct.startsWith(ci)) return ct;
-        return `${ci} ${ct}`.slice(0, 60);
-    };
-    const renderIconPreviewHtml = (iconVal) => {
-        const clean = sanitizePresetIcon(iconVal);
-        if (!clean) return `<span class="meta-text">—</span>`;
-        return renderFlagHtml(clean, 20);
-    };
-    const flagOptionsHtml = COUNTRY_OPTIONS.map(
-        (c) => `<option value="${c.code}">${escapeHtml(c.name)} (${c.code})</option>`
-    ).join("");
-    const quickIconsHtml = (slot) => _BI_PRESET_QUICK_ICONS.map(
-        ([val, lbl]) => `<button type="button" class="pill-btn" data-bp-quick-icon="${escapeHtml(val)}" data-bp-slot="${slot}">${escapeHtml(lbl)}</button>`
-    ).join("");
 
     const renderCardEditorHtml = (card) => {
         const s = card.slot;
@@ -745,20 +686,6 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
                         <span><b>${escapeHtml(card.label)}</b></span>
                     </label>
                     <span class="meta-text mono">${escapeHtml(card.key)}</span>
-                </div>
-                <div class="field">
-                    <label for="bp_${s}_icon">Иконка (флаг или эмодзи)</label>
-                    <div class="flag-picker">
-                        <span class="flag-picker-preview" data-bp-icon-preview="${s}">${renderIconPreviewHtml(card.icon)}</span>
-                        <input id="bp_${s}_icon" name="${s}_icon" class="input" maxlength="16" value="${escapeHtml(card.icon)}" placeholder="Эмодзи или флаг (пусто = без)" autocomplete="off" enterkeyhint="next" aria-invalid="false">
-                        <select class="select" data-bp-icon-flag-select="${s}" aria-label="Выбрать флаг для ${escapeHtml(card.label)}" style="max-width:132px;">
-                            <option value="">Флаг…</option>
-                            ${flagOptionsHtml}
-                        </select>
-                    </div>
-                    <div class="sub-order-presets-row" style="gap:6px; margin-top:4px;">
-                        ${quickIconsHtml(s)}
-                    </div>
                 </div>
                 <div class="grid-2">
                     <div class="field">
@@ -837,45 +764,12 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
             if (cardEl && cb) {
                 cardEl.style.opacity = cb.checked ? "1" : "0.52";
             }
-            const iconVal = sanitizePresetIcon(box.querySelector(`#bp_${s}_icon`)?.value || "");
-            const iconPreviewEl = box.querySelector(`[data-bp-icon-preview="${s}"]`);
-            if (iconPreviewEl) iconPreviewEl.innerHTML = renderIconPreviewHtml(iconVal);
-            box.querySelectorAll(`[data-bp-quick-icon][data-bp-slot="${s}"]`).forEach((btn) => {
-                btn.classList.toggle("active", (btn.dataset.bpQuickIcon || "") === iconVal);
-            });
             const addrVal = String(box.querySelector(`#bp_${s}_address`)?.value || "").trim();
             box.querySelectorAll(`[data-bp-quick-addr][data-bp-slot="${s}"]`).forEach((btn) => {
                 btn.classList.toggle("active", (btn.dataset.bpQuickAddr || "") === addrVal);
             });
         });
     };
-
-    box.querySelectorAll("[data-bp-quick-icon]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            const slot = btn.dataset.bpSlot;
-            const inp = box.querySelector(`#bp_${slot}_icon`);
-            if (inp) {
-                inp.value = btn.dataset.bpQuickIcon || "";
-                inp.setAttribute("aria-invalid", "false");
-            }
-            syncBiPresetsVisualState();
-        });
-    });
-
-    box.querySelectorAll("[data-bp-icon-flag-select]").forEach((sel) => {
-        sel.addEventListener("change", () => {
-            const slot = sel.dataset.bpIconFlagSelect;
-            const code = String(sel.value || "").trim();
-            if (!code) return;
-            const inp = box.querySelector(`#bp_${slot}_icon`);
-            if (inp) {
-                inp.value = countryCodeToEmoji(code);
-                inp.setAttribute("aria-invalid", "false");
-            }
-            sel.value = "";
-            syncBiPresetsVisualState();
-        });
-    });
 
     box.querySelectorAll("[data-bp-quick-addr]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -903,8 +797,6 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
         _BI_PRESET_DEFAULT_CARDS.forEach((def) => {
             const cb = box.querySelector(`input[name="${def.slot}_enabled"]`);
             if (cb) cb.checked = def.default_enabled;
-            const ic = box.querySelector(`#bp_${def.slot}_icon`);
-            if (ic) { ic.value = def.default_icon; ic.setAttribute("aria-invalid", "false"); }
             const t = box.querySelector(`#bp_${def.slot}_title`);
             if (t) { t.value = def.default_title; t.setAttribute("aria-invalid", "false"); }
             const b = box.querySelector(`#bp_${def.slot}_badge`);
@@ -930,7 +822,6 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
         let enabledCount = 0;
         for (const def of _BI_PRESET_DEFAULT_CARDS) {
             const cEn = Boolean(fd.get(`${def.slot}_enabled`));
-            const cIcon = sanitizePresetIcon(fd.get(`${def.slot}_icon`));
             const cTitle = sanitizePresetText(fd.get(`${def.slot}_title`), 60) || def.default_title;
             const cBadge = sanitizePresetText(fd.get(`${def.slot}_badge`), 30);
             const cAddr = String(fd.get(`${def.slot}_address`) || "").trim();
@@ -948,15 +839,14 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
             if (cEn) {
                 enabledCount += 1;
                 if (nextEnabled) {
-                    const displayTitle = composeDisplayTitle(cIcon, cTitle);
                     const normBadge = cBadge.toLowerCase() === "none" ? "" : cBadge.toLowerCase();
-                    const lk = `${displayTitle.toLowerCase()}\u0000${normBadge}`;
+                    const lk = `${cTitle.toLowerCase()}\u0000${normBadge}`;
                     if (seenLabels.has(lk)) {
                         if (titleEl) {
                             titleEl.setAttribute("aria-invalid", "true");
                             titleEl.focus();
                         }
-                        showToast(`Дублируется название и бейдж: «${displayTitle}» — сделайте их разными`, "error");
+                        showToast(`Дублируется название и бейдж: «${cTitle}» — сделайте их разными`, "error");
                         return null;
                     }
                     seenLabels.add(lk);
@@ -964,7 +854,6 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
             }
             cardsPatch[def.slot] = {
                 enabled: cEn,
-                icon: cIcon,
                 title: cTitle,
                 badge: cBadge,
                 address: cAddr,
@@ -1158,7 +1047,7 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
                     contour: "bi",
                     cdn: "cdn_yandex",
                     isActive: true,
-                    flag: card.icon || "",
+                    flag: "",
                     title: card.title,
                     badge: card.badge,
                     tierLabel: `БИ · Авто · ${profShort}`,
@@ -1669,11 +1558,9 @@ function _createSubOrderSortable({
         handleBtn.setAttribute("aria-pressed", "false");
         handleBtn.innerHTML = _DRAG_ICON;
 
-        const iconHtml = item.isAuto
+        const iconHtml = (item.isAuto || item.isBiPreset)
             ? `<span class="auto-bolt-badge" aria-hidden="true">${_BOLT_ICON}</span>`
-            : item.isBiPreset
-                ? (item.flag ? renderFlagHtml(item.flag, 18) : "")
-                : renderFlagHtml(item.flag, 18);
+            : renderFlagHtml(item.flag, 18);
         const displayTitle = item.isAuto ? item.title.replace(/^⚡\s*/, "") : item.title;
         const metaChips = item.isAuto
             ? `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span><span class="chip ${item.mode === "all" ? "chip-ok" : "chip-warn"}">${item.mode === "all" ? "Вкл" : "Выкл"}</span>`

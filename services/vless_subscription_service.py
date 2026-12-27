@@ -534,25 +534,20 @@ class VlessSubscriptionService:
 
         preset_entries: list[tuple[str | None, str]] = []
         if wants_yandex_presets:
-            from services.subscription_ui_config import compose_bi_preset_display_title
-
             raw_cards = bi_presets_cfg.get("cards") if isinstance(bi_presets_cfg, dict) else []
             for card in raw_cards or []:
                 if not isinstance(card, dict) or not card.get("enabled"):
                     continue
                 route_key = str(card.get("key") or "").strip() or None
-                display_title = compose_bi_preset_display_title(
-                    card.get("icon"),
-                    card.get("title"),
-                )
-                if not display_title:
+                title = str(card.get("title") or "").strip()
+                if not title:
                     continue
                 lk = WhiteInternetService.generate_bi_preset_link(
                     subscription,
                     cdn_domain=default_cdn,
                     path=base_path,
                     default_path=yandex_default_path,
-                    title=display_title,
+                    title=title,
                     badge=card.get("badge"),
                     address_override=str(card.get("address") or "").strip(),
                     profile=str(card.get("profile") or "prod").strip().lower(),

@@ -337,7 +337,7 @@ async def api_admin_incy_put_handler(request: web.Request) -> web.Response:
             changed["bi_presets"] = {
                 "enabled": saved_bp["enabled"],
                 "cards": [
-                    {kk: c[kk] for kk in ("slot", "enabled", "icon", "title", "badge", "address", "profile")}
+                    {kk: c[kk] for kk in ("slot", "enabled", "title", "badge", "address", "profile")}
                     for c in saved_bp["cards"]
                 ],
             }

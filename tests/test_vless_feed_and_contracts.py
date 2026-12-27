@@ -422,7 +422,6 @@ def test_build_bi_auto_card_and_subscription_json_array_plus_b64():
 
 def test_bi_presets_normalize_and_address_validation():
     from services.subscription_ui_config import (
-        compose_bi_preset_display_title,
         is_valid_bi_preset_address,
         normalize_bi_presets_dict,
     )
@@ -441,19 +440,20 @@ def test_bi_presets_normalize_and_address_validation():
         {
             "enabled": True,
             "cards": {
-                "primary": {"icon": "nl", "title": "Основная", "badge": "Автовыбор", "address": ""},
-                "backup": {"icon": "", "title": "Резерв", "badge": "", "address": "127.0.0.1"},
-                "backup2": {"title": "🌐 Резерв 2", "profile": "fast"},
+                "primary": {"icon": "🛡️", "title": "Авто БС", "badge": "Автовыбор", "address": ""},
+                "backup": {"icon": "nl", "title": "Резерв", "badge": "", "address": "127.0.0.1"},
+                "backup2": {"profile": "fast"},
             },
         }
     )
     assert cfg["enabled"] is True
     by_slot = {c["slot"]: c for c in cfg["cards"]}
-    assert by_slot["primary"]["icon"] == "🇳🇱"
-    assert compose_bi_preset_display_title(by_slot["primary"]["icon"], by_slot["primary"]["title"]) == "🇳🇱 Основная"
-    assert by_slot["backup"]["icon"] == ""
+    assert "icon" not in by_slot["primary"]
+    assert "default_icon" not in by_slot["primary"]
+    assert by_slot["primary"]["title"] == "Авто БС"
+    assert "icon" not in by_slot["backup"]
     assert by_slot["backup"]["address"] == "188.72.112.2"
-    assert by_slot["backup2"]["icon"] == "🌐"
+    assert "icon" not in by_slot["backup2"]
     assert by_slot["backup2"]["title"] == "Резерв 2"
     assert by_slot["backup2"]["profile"] == "fast"
 
