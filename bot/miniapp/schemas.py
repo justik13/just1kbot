@@ -99,6 +99,7 @@ class AutoCardConfigPatch(BaseModel):
 
 class BiPresetCardPatch(BaseModel):
     enabled: bool | None = None
+    icon: str | None = Field(default=None, max_length=16)
     title: str | None = Field(default=None, max_length=60)
     badge: str | None = Field(default=None, max_length=30)
     address: str | None = Field(default=None, max_length=253)

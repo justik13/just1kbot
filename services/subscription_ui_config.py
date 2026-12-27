@@ -37,7 +37,8 @@ BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
         "key": "bi:preset:primary",
         "label": "Основная",
         "default_enabled": True,
-        "default_title": "🌐 Основная",
+        "default_icon": "🌐",
+        "default_title": "Основная",
         "default_badge": "Автовыбор",
         "default_address": "",
         "default_profile": "prod",
@@ -47,7 +48,8 @@ BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
         "key": "bi:preset:backup",
         "label": "Резерв",
         "default_enabled": True,
-        "default_title": "🌐 Резерв",
+        "default_icon": "🌐",
+        "default_title": "Резерв",
         "default_badge": "Запасной канал",
         "default_address": "188.72.112.2",
         "default_profile": "prod",
@@ -57,7 +59,8 @@ BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
         "key": "bi:preset:backup2",
         "label": "Резерв 2",
         "default_enabled": True,
-        "default_title": "🌐 Резерв 2",
+        "default_icon": "🌐",
+        "default_title": "Резерв 2",
         "default_badge": "Ускоренный",
         "default_address": "",
         "default_profile": "fast",
@@ -479,6 +482,24 @@ def _sanitize_bi_preset_text(value: object, *, max_len: int) -> str:
     return clean.strip()[:max_len]
 
 
+def _sanitize_bi_preset_icon(value: object) -> str:
+    clean = str(value or "")
+    for ch in ("?", "&", "\r", "\n"):
+        clean = clean.replace(ch, "")
+    return clean.strip()[:16]
+
+
+def compose_bi_preset_display_title(icon: object, title: object) -> str:
+    """Combine optional preset icon (emoji/flag) and title without duplicating the prefix."""
+    clean_icon = _sanitize_bi_preset_icon(icon)
+    clean_title = _sanitize_bi_preset_text(title, max_len=60)
+    if not clean_title:
+        return ""
+    if not clean_icon or clean_title.startswith(clean_icon):
+        return clean_title
+    return f"{clean_icon} {clean_title}"[:60]
+
+
 def normalize_bi_presets_dict(raw_data: object) -> dict[str, Any]:
     """Normalize stored server-side BI auto presets config with defaults."""
     data = _parse_json_dict(raw_data)
@@ -504,11 +525,28 @@ def normalize_bi_presets_dict(raw_data: object) -> dict[str, Any]:
             else bool(spec["default_enabled"])
         )
         raw_title = entry.get("title")
-        title = (
-            _sanitize_bi_preset_text(raw_title, max_len=60) or spec["default_title"]
-            if raw_title is not None
-            else spec["default_title"]
-        )
+        if "icon" in entry and entry["icon"] is not None:
+            icon = _sanitize_bi_preset_icon(entry["icon"])
+            title = (
+                _sanitize_bi_preset_text(raw_title, max_len=60) or spec["default_title"]
+                if raw_title is not None
+                else spec["default_title"]
+            )
+        elif raw_title is not None:
+            parsed_title = _sanitize_bi_preset_text(raw_title, max_len=60)
+            def_icon = str(spec["default_icon"])
+            if not parsed_title:
+                icon = def_icon
+                title = spec["default_title"]
+            elif def_icon and parsed_title.startswith(f"{def_icon} "):
+                icon = def_icon
+                title = parsed_title[len(def_icon) :].strip() or spec["default_title"]
+            else:
+                icon = ""
+                title = parsed_title
+        else:
+            icon = str(spec["default_icon"])
+            title = spec["default_title"]
         raw_badge = entry.get("badge")
         badge = (
             _sanitize_bi_preset_text(raw_badge, max_len=30)
@@ -533,11 +571,13 @@ def normalize_bi_presets_dict(raw_data: object) -> dict[str, Any]:
                 "key": spec["key"],
                 "label": spec["label"],
                 "enabled": card_enabled,
+                "icon": icon,
                 "title": title,
                 "badge": badge,
                 "address": address,
                 "profile": profile,
                 "default_enabled": spec["default_enabled"],
+                "default_icon": spec["default_icon"],
                 "default_title": spec["default_title"],
                 "default_badge": spec["default_badge"],
                 "default_address": spec["default_address"],
@@ -597,6 +637,11 @@ async def save_bi_presets_config(
             if "enabled" in p and p["enabled"] is not None
             else bool(cur["enabled"])
         )
+        c_icon = (
+            _sanitize_bi_preset_icon(p["icon"])
+            if "icon" in p and p["icon"] is not None
+            else cur["icon"]
+        )
         c_title = (
             _sanitize_bi_preset_text(p["title"], max_len=60) or spec["default_title"]
             if "title" in p and p["title"] is not None
@@ -626,15 +671,17 @@ async def save_bi_presets_config(
         if c_enabled:
             enabled_count += 1
             if next_enabled:
-                label_key = (c_title.lower(), _normalize_bi_preset_badge_for_dedup(c_badge))
+                display_title = compose_bi_preset_display_title(c_icon, c_title)
+                label_key = (display_title.lower(), _normalize_bi_preset_badge_for_dedup(c_badge))
                 if label_key in seen_enabled_labels:
                     raise ValueError(
-                        f"Дублируется название и бейдж у включённых карточек: «{c_title}»"
+                        f"Дублируется название и бейдж у включённых карточек: «{display_title}»"
                     )
                 seen_enabled_labels.add(label_key)
 
         merged_cards[slot] = {
             "enabled": c_enabled,
+            "icon": c_icon,
             "title": c_title,
             "badge": c_badge,
             "address": c_addr,
