@@ -31,6 +31,10 @@ HIDDEN_CDNS_SETTING_KEY = "sub_hidden_cdns"
 
 VALID_BI_CDNS: tuple[str, ...] = ("cdn_yandex", "cdn_turboflare")
 
+SUBSCRIPTION_ROUTE_KEY_RE = re.compile(
+    r"^(?:auto:(?:standard|bi)|bi:preset:(?:primary|backup|backup2)|exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare))$"
+)
+
 BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
     {
         "slot": "primary",

@@ -38,6 +38,7 @@ from database.repositories.servers_repo import (
     has_server_bridge_problem,
     has_server_ingress_problem,
 )
+from services.subscription_ui_config import SUBSCRIPTION_ROUTE_KEY_RE
 from services.xray_node_client import (
     SyncResult,
     XrayNodeClient,
@@ -80,9 +81,7 @@ class VlessSubscriptionService:
 
     _ACTIVE_SERVER_SYNCS: set[int] = set()
     SUBSCRIPTION_ORDER_SETTING_KEY = "subscription_server_order"
-    _SUBSCRIPTION_ROUTE_KEY_RE = re.compile(
-        r"^(?:auto:(?:standard|bi)|bi:preset:(?:primary|backup|backup2)|exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare))$"
-    )
+    _SUBSCRIPTION_ROUTE_KEY_RE = SUBSCRIPTION_ROUTE_KEY_RE
 
     @classmethod
     def parse_subscription_server_order(cls, raw: str | list | None) -> list[str]:

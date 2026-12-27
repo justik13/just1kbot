@@ -10,11 +10,10 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from config import constants
+from services.subscription_ui_config import SUBSCRIPTION_ROUTE_KEY_RE
 
 _TG_FILE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,256}$")
-_SUBSCRIPTION_ROUTE_KEY_RE = re.compile(
-    r"^(?:auto:(?:standard|bi)|bi:preset:(?:primary|backup|backup2)|exit:[1-9]\d*:(?:standard|cdn_yandex|cdn_turboflare))$"
-)
+_SUBSCRIPTION_ROUTE_KEY_RE = SUBSCRIPTION_ROUTE_KEY_RE
 
 
 class TopupPayload(BaseModel):

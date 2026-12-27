@@ -418,3 +418,205 @@ def test_build_bi_auto_card_and_subscription_json_array_plus_b64():
     assert stub_ob["settings"]["port"]
     assert stub_ob["settings"]["id"]
     assert stub_payload[0]["meta"] == {"serverDescription": "Продлите пакет"}
+
+
+def test_bi_presets_normalize_and_address_validation():
+    from services.subscription_ui_config import (
+        compose_bi_preset_display_title,
+        is_valid_bi_preset_address,
+        normalize_bi_presets_dict,
+    )
+
+    assert is_valid_bi_preset_address("188.72.112.2") is True
+    assert is_valid_bi_preset_address("cdn.just1k.pro") is True
+    assert is_valid_bi_preset_address("edge.xn--p1ai") is True
+    assert is_valid_bi_preset_address("127.0.0.1") is False
+    assert is_valid_bi_preset_address("0.0.0.0") is False
+    assert is_valid_bi_preset_address("10.0.0.1") is False
+    assert is_valid_bi_preset_address("192.168.1.1") is False
+    assert is_valid_bi_preset_address("a.b") is False
+    assert is_valid_bi_preset_address("188.72.112.2?x=1") is False
+
+    cfg = normalize_bi_presets_dict(
+        {
+            "enabled": True,
+            "cards": {
+                "primary": {"icon": "nl", "title": "Основная", "badge": "Автовыбор", "address": ""},
+                "backup": {"icon": "", "title": "Резерв", "badge": "", "address": "127.0.0.1"},
+                "backup2": {"title": "🌐 Резерв 2", "profile": "fast"},
+            },
+        }
+    )
+    assert cfg["enabled"] is True
+    by_slot = {c["slot"]: c for c in cfg["cards"]}
+    assert by_slot["primary"]["icon"] == "🇳🇱"
+    assert compose_bi_preset_display_title(by_slot["primary"]["icon"], by_slot["primary"]["title"]) == "🇳🇱 Основная"
+    assert by_slot["backup"]["icon"] == ""
+    assert by_slot["backup"]["address"] == "188.72.112.2"
+    assert by_slot["backup2"]["icon"] == "🌐"
+    assert by_slot["backup2"]["title"] == "Резерв 2"
+    assert by_slot["backup2"]["profile"] == "fast"
+
+
+def test_generate_bi_preset_link_and_json_conversion():
+    import json
+    import urllib.parse
+
+    from database.models import WhiteInternetSubscription
+    from services.subscription_auto_builder import build_subscription_json_array
+    from services.white_internet_service import WhiteInternetService
+
+    wi = WhiteInternetSubscription(uuid="44444444-5555-6666-7777-888888888888")
+
+    fast_link = WhiteInternetService.generate_bi_preset_link(
+        wi,
+        cdn_domain="cdn.just1k.pro",
+        path="/assets_test",
+        default_path="/assets_custom/default",
+        title="🚀 Резерв 2",
+        badge="Ускоренный",
+        address_override="188.72.112.2",
+        profile="fast",
+        client_type="incy",
+    )
+    parsed = urllib.parse.urlsplit(fast_link)
+    qs = urllib.parse.parse_qs(parsed.query)
+    assert parsed.hostname == "188.72.112.2"
+    assert qs["sni"] == ["cdn.just1k.pro"]
+    assert qs["host"] == ["cdn.just1k.pro"]
+    assert urllib.parse.unquote(qs["path"][0]) == "/assets_custom/default"
+    extra_obj = json.loads(urllib.parse.unquote(qs["extra"][0]))
+    assert extra_obj["scMaxEachPostBytes"] == 32768
+    assert extra_obj["scMinPostsIntervalMs"] == 20
+    assert extra_obj["xmux"]["maxConnections"] == 8
+
+    # Invalid / private address override must fall back to cdn_domain without &host
+    safe_link = WhiteInternetService.generate_bi_preset_link(
+        wi,
+        cdn_domain="cdn.just1k.pro",
+        path="/assets_test",
+        title="🌐 Основная",
+        badge="none",
+        address_override="127.0.0.1",
+        profile="prod",
+    )
+    safe_parsed = urllib.parse.urlsplit(safe_link)
+    safe_qs = urllib.parse.parse_qs(safe_parsed.query)
+    assert safe_parsed.hostname == "cdn.just1k.pro"
+    assert "host" not in safe_qs
+    assert "serverDescription=" not in safe_parsed.fragment
+
+    # JSON array conversion preserves address override and xhttpSettings.host
+    json_items = json.loads(build_subscription_json_array(ordered_items=[fast_link], is_happ=False))
+    assert len(json_items) == 1
+    ob = json_items[0]["outbounds"][0]
+    assert ob["settings"]["address"] == "188.72.112.2"
+    assert ob["streamSettings"]["tlsSettings"]["serverName"] == "cdn.just1k.pro"
+    assert ob["streamSettings"]["xhttpSettings"]["host"] == "cdn.just1k.pro"
+    assert ob["streamSettings"]["xhttpSettings"]["path"] == "/assets_custom/default"
+
+
+def test_bi_xhttp_link_entries_presets_multihub_and_failsafe(monkeypatch):
+    from config.enums import ServerHealthState, ServerLifecycleStatus
+    from database.models import Server, WhiteInternetSubscription
+    from services.subscription_ui_config import normalize_bi_presets_dict
+    from services.vless_subscription_service import VlessSubscriptionService
+
+    monkeypatch.setenv("WHITE_INTERNET_CDN_DOMAIN", "cdn.just1k.pro")
+    wi = WhiteInternetSubscription(uuid="55555555-6666-7777-8888-999999999999")
+    exits = [
+        Server(
+            id=26,
+            name="NL",
+            role="exit_node",
+            is_active=True,
+            health_state=ServerHealthState.ONLINE,
+            lifecycle_status=ServerLifecycleStatus.ACTIVE,
+            extra_data={"role": "exit_node", "location_code": "exit26", "in_white_internet": True},
+        )
+    ]
+    tf_only_hub = Server(
+        id=1,
+        name="TF-Hub",
+        role="ru_hub",
+        is_active=True,
+        health_state=ServerHealthState.ONLINE,
+        lifecycle_status=ServerLifecycleStatus.ACTIVE,
+        extra_data={
+            "role": "ru_hub",
+            "cdn_domains": {"cdn_turboflare": "tf.just1k.pro"},
+            "secret_base_path": "/assets_tf",
+            "xhttp_locations": [
+                {"cdn": "cdn_turboflare", "location_code": "exit26", "path": "/assets_tf/turboflare/exit26"}
+            ],
+        },
+    )
+    yandex_hub = Server(
+        id=2,
+        name="YA-Hub",
+        role="ru_hub",
+        is_active=True,
+        health_state=ServerHealthState.ONLINE,
+        lifecycle_status=ServerLifecycleStatus.ACTIVE,
+        extra_data={
+            "role": "ru_hub",
+            "cdn_domains": {"cdn_yandex": "cdn.just1k.pro"},
+            "secret_base_path": "/assets_ya",
+            "xhttp_locations": [
+                {"inbound_tag": "just1k-wl-default", "cdn": "cdn_yandex", "path": "/assets_ya/default"},
+                {"cdn": "cdn_yandex", "location_code": "exit26", "path": "/assets_ya/default/exit26"},
+            ],
+        },
+    )
+
+    presets_on = normalize_bi_presets_dict({"enabled": True})
+
+    # Turboflare-only hub must NOT hijack bi:preset:* even when WHITE_INTERNET_CDN_DOMAIN is set
+    tf_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
+        wi, tf_only_hub, exit_nodes=exits, bi_presets_cfg=presets_on
+    )
+    assert [k for k, _ in tf_entries] == ["exit:26:cdn_turboflare"]
+
+    # Yandex hub emits 3 bi:preset:* entries instead of exit:26:cdn_yandex
+    ya_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
+        wi, yandex_hub, exit_nodes=exits, bi_presets_cfg=presets_on
+    )
+    assert [k for k, _ in ya_entries] == [
+        "bi:preset:primary",
+        "bi:preset:backup",
+        "bi:preset:backup2",
+    ]
+
+    # Fail-safe: corrupted config with enabled=True and 0 enabled cards must fall back to regular locations
+    all_disabled_cfg = normalize_bi_presets_dict(
+        {
+            "enabled": True,
+            "cards": {
+                "primary": {"enabled": False},
+                "backup": {"enabled": False},
+                "backup2": {"enabled": False},
+            },
+        }
+    )
+    fb_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
+        wi, yandex_hub, exit_nodes=exits, bi_presets_cfg=all_disabled_cfg
+    )
+    assert [k for k, _ in fb_entries] == ["exit:26:cdn_yandex"]
+
+    # Hidden cdn_yandex disables presets cleanly
+    hidden_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
+        wi, yandex_hub, exit_nodes=exits, hidden_cdns=["cdn_yandex"], bi_presets_cfg=presets_on
+    )
+    assert hidden_entries == []
+
+    # sort_subscription_entries places unranked auto:bi before bi:preset:* when BI is above Standard
+    sorted_items = VlessSubscriptionService.sort_subscription_entries(
+        [
+            ("exit:26:standard", "std"),
+            ("bi:preset:primary", "bp1"),
+            ("auto:bi", "autobi"),
+        ],
+        ["bi:preset:primary", "exit:26:standard"],
+        fallback_first_keys={"auto:standard", "auto:bi"},
+    )
+    assert sorted_items == ["autobi", "bp1", "std"]

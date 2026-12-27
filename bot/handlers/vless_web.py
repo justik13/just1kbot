@@ -1218,9 +1218,20 @@ async def serve_unified_subscription_feed(
                 wi_hubs = await servers_repo.get_wi_capable_ru_hubs(session)
                 bi_presets_cfg: dict[str, Any] = ui_settings.get("bi_presets") or {}  # type: ignore[assignment]
                 if wi_hubs:
+                    # Keep deterministic primary hub selection among healthy hubs so shared CDN links
+                    # do not flap per-node fingerprints on transient CPU/RAM load changes.
+                    wi_hubs_for_links = sorted(
+                        wi_hubs,
+                        key=lambda srv: (
+                            servers_repo.has_server_ingress_problem(srv)
+                            or servers_repo.has_server_cdn_problem(srv)
+                            or servers_repo.has_server_bridge_problem(srv),
+                            int(srv.id or 0),
+                        ),
+                    )
                     seen_bi_fragments: set[str] = set()
                     seen_bi_preset_keys: set[str] = set()
-                    for wi_server in wi_hubs:
+                    for wi_server in wi_hubs_for_links:
                         bi_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
                             wi_sub,
                             wi_server,
