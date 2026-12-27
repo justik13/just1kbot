@@ -27,18 +27,12 @@ from database.repositories import (
 )
 from database.repositories.system_settings_repo import get_system_setting
 from services.subscription import SubscriptionService
-from services.subscription_auto_builder import (
-    build_bi_auto_card,
-    build_standard_auto_card,
-    build_subscription_json_array,
-)
 from services.subscription_ui_config import (
     DEFAULT_ANNOUNCE_MODE,
     SUBSCRIPTION_ORDER_SETTING_KEYS,
     VALID_ANNOUNCE_MODES,
     VALID_BI_CDNS,
     compose_announce_text,
-    load_auto_cards_config,
     load_bi_presets_config,
     load_hidden_cdns,
     load_stub_texts_map,
@@ -241,7 +235,6 @@ async def _load_subscription_ui_settings(session) -> dict[str, object]:
     announce_mode = (
         announce_mode_raw if announce_mode_raw in VALID_ANNOUNCE_MODES else DEFAULT_ANNOUNCE_MODE
     )
-    auto_cards = await load_auto_cards_config(session)
     bi_presets = await load_bi_presets_config(session)
     stubs_map = await load_stub_texts_map(session)
     hidden_cdns = await load_hidden_cdns(session)
@@ -251,7 +244,6 @@ async def _load_subscription_ui_settings(session) -> dict[str, object]:
         "announce_mode": announce_mode,
         "support_url": str(await get_system_setting(session, "vless_support_url", "") or "").strip(),
         "web_page_url": str(await get_system_setting(session, "vless_web_page_url", "") or "").strip(),
-        "auto_cards": auto_cards,
         "bi_presets": bi_presets,
         "stubs": stubs_map,
         "hidden_cdns": hidden_cdns,
@@ -1166,65 +1158,12 @@ async def serve_unified_subscription_feed(
             custom_order = VlessSubscriptionService.parse_subscription_server_order(raw_combo_order)
 
         no_servers_mode = bool((has_std_feed or has_bi_feed) and not route_entries)
-        auto_cards_cfg: dict[str, dict[str, str]] = ui_settings.get("auto_cards") or {}  # type: ignore[assignment]
-        auto_entries: list[tuple[str | None, dict[str, Any]]] = []
-        if not no_servers_mode:
-            std_cfg = auto_cards_cfg.get("standard") or {}
-            std_mode = str(std_cfg.get("mode") or constants.DEFAULT_SUB_AUTO_MODE)
-            if std_mode == "all" and (
-                std_active and is_std_assigned and vless_sub is not None and std_servers
-            ):
-                std_auto = build_standard_auto_card(
-                    vless_sub,
-                    std_servers,
-                    exit_nodes=exit_nodes,
-                    client_uuid=device_client_uuid,
-                    ping_url=str(std_cfg.get("ping_url") or constants.DEFAULT_AUTO_PING_URL),
-                    client_type=client_type,
-                    remarks=str(std_cfg.get("title") or "").strip() or None,
-                    server_description=std_cfg.get("badge"),
-                    custom_order=custom_order,
-                )
-                if std_auto is not None:
-                    auto_entries.append(("auto:standard", std_auto))
-
-            has_bi_presets = any(
-                isinstance(rk, str) and rk.startswith("bi:preset:")
-                for rk, _ in route_entries
-            )
-            bi_cfg = auto_cards_cfg.get("bi") or {}
-            bi_mode = str(bi_cfg.get("mode") or constants.DEFAULT_SUB_AUTO_MODE)
-            if bi_mode == "all" and not has_bi_presets and (
-                wi_active and is_bi_assigned and wi_sub is not None and wi_hubs
-            ):
-                bi_auto = build_bi_auto_card(
-                    wi_sub,
-                    wi_hubs,
-                    exit_nodes=exit_nodes,
-                    client_uuid=device_client_uuid,
-                    ping_url=str(bi_cfg.get("ping_url") or constants.DEFAULT_AUTO_PING_URL),
-                    client_type=client_type,
-                    remarks=str(bi_cfg.get("title") or "").strip() or None,
-                    server_description=bi_cfg.get("badge"),
-                    custom_order=custom_order,
-                    hidden_cdns=hidden_cdns,
-                )
-                if bi_auto is not None:
-                    auto_entries.append(("auto:bi", bi_auto))
-
-        auto_by_key = dict(auto_entries)
         std_routes = [item for item in route_entries if item[0] and item[0].endswith(":standard")]
         bi_routes = [item for item in route_entries if not (item[0] and item[0].endswith(":standard"))]
-        combined_entries: list[tuple[str | None, Any]] = [
-            *( [("auto:standard", auto_by_key["auto:standard"])] if "auto:standard" in auto_by_key else [] ),
-            *std_routes,
-            *( [("auto:bi", auto_by_key["auto:bi"])] if "auto:bi" in auto_by_key else [] ),
-            *bi_routes,
-        ]
+        combined_entries: list[tuple[str | None, Any]] = [*std_routes, *bi_routes]
         sorted_items = VlessSubscriptionService.sort_subscription_entries(
             combined_entries,
             custom_order,
-            fallback_first_keys={"auto:standard", "auto:bi"},
         )
         ordered_items: list[Any] = [*stub_links, *sorted_items]
 
@@ -1245,17 +1184,9 @@ async def serve_unified_subscription_feed(
                 },
             )
 
-        has_any_auto_card = any(isinstance(item, dict) for item in ordered_items)
-        if has_any_auto_card:
-            response_body = build_subscription_json_array(
-                ordered_items=ordered_items,
-                is_happ=is_happ,
-            )
-            feed_content_type = "application/json; charset=utf-8"
-        else:
-            payload = "\n".join(str(item) for item in ordered_items)
-            response_body = base64.b64encode(payload.encode("utf-8")).decode("utf-8")
-            feed_content_type = "text/plain; charset=utf-8"
+        payload = "\n".join(str(item) for item in ordered_items)
+        response_body = base64.b64encode(payload.encode("utf-8")).decode("utf-8")
+        feed_content_type = "text/plain; charset=utf-8"
 
         profile_title = await get_system_setting(
             session,

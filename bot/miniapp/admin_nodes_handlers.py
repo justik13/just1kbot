@@ -36,11 +36,9 @@ from services.subscription_ui_config import (
     DEFAULT_ANNOUNCE_MODE,
     SUBSCRIPTION_ORDER_SETTING_KEYS,
     VALID_ANNOUNCE_MODES,
-    load_auto_cards_config,
     load_bi_presets_config,
     load_hidden_cdns,
     load_stub_texts_map,
-    save_auto_cards_config,
     save_bi_presets_config,
     save_hidden_cdns,
     save_stub_texts,
@@ -241,7 +239,6 @@ async def _read_incy_settings_dict(session: AsyncSession) -> dict[str, Any]:
     support_url = await get_system_setting(session, "vless_support_url", "")
     web_page_url = await get_system_setting(session, "vless_web_page_url", "")
     mtproto_proxy_url = await get_system_setting(session, "mtproto_proxy_url", "")
-    auto_cards = await load_auto_cards_config(session)
     bi_presets = await load_bi_presets_config(session)
     stubs_map = await load_stub_texts_map(session)
     hidden_cdns = await load_hidden_cdns(session)
@@ -257,7 +254,6 @@ async def _read_incy_settings_dict(session: AsyncSession) -> dict[str, Any]:
         "support_url": str(support_url or ""),
         "web_page_url": str(web_page_url or ""),
         "mtproto_proxy_url": str(mtproto_proxy_url or ""),
-        "auto_cards": auto_cards,
         "bi_presets": bi_presets,
         "stubs": list(stubs_map.values()),
         "hidden_cdns": hidden_cdns,
@@ -306,19 +302,6 @@ async def api_admin_incy_put_handler(request: web.Request) -> web.Response:
                     updated_by=ctx.telegram_id,
                 )
                 changed[field_name] = clean_val or default_val
-
-        if payload.auto_cards is not None:
-            cards_patch = {
-                scope: patch.model_dump(exclude_unset=True)
-                for scope, patch in payload.auto_cards.items()
-            }
-            saved_cards = await save_auto_cards_config(
-                session, cards_patch, updated_by=ctx.telegram_id
-            )
-            changed["auto_cards"] = {
-                k: {kk: v[kk] for kk in ("mode", "title", "badge", "ping_url")}
-                for k, v in saved_cards.items()
-            }
 
         if payload.bi_presets is not None:
             raw_bp = payload.bi_presets.model_dump(exclude_unset=True)

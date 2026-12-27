@@ -329,135 +329,6 @@ export function openLocationSubModal(node, onDone, { focusRoute = null } = {}) {
     });
 }
 
-function _openAutoCardModal(autoCfg, settingsState, nodes, onDone) {
-    const scope = autoCfg.contour === "standard" ? "standard" : "bi";
-    const defTitle = autoCfg.default_title || (scope === "standard" ? "⚡ Авто · Стандарт" : "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ");
-    const defBadge = autoCfg.default_badge ?? "Автовыбор сервера";
-    const defPingUrl = autoCfg.default_ping_url || "https://www.gstatic.com/generate_204";
-
-    const box = document.createElement("form");
-    box.className = "field";
-    box.style.gap = "12px";
-    box.autocomplete = "off";
-    box.innerHTML = `
-        <div class="field">
-            <label for="autoCardMode">Кому показывать</label>
-            <select id="autoCardMode" name="mode" class="input">
-                <option value="all" ${autoCfg.mode === "all" ? "selected" : ""}>Включена (видят все)</option>
-                <option value="off" ${autoCfg.mode !== "all" ? "selected" : ""}>Выключена</option>
-            </select>
-        </div>
-        <div class="modal-subhead-row">
-            <span class="meta-text" style="font-weight:600;">Отображение и проверка пинга</span>
-            <button type="button" id="resetAutoDefaultsBtn" class="btn-link-reset">↺ Сбросить до дефолта</button>
-        </div>
-        <div class="grid-2">
-            <div class="field">
-                <label for="autoCardTitle">Название</label>
-                <input id="autoCardTitle" name="title" class="input" maxlength="120" value="${escapeHtml(autoCfg.title || defTitle)}" placeholder="${escapeHtml(defTitle)}" autocomplete="off">
-            </div>
-            <div class="field">
-                <label for="autoCardBadge">Бейдж (до 30 симв.)</label>
-                <input id="autoCardBadge" name="badge" class="input" maxlength="30" value="${escapeHtml(autoCfg.badge ?? "")}" placeholder="${escapeHtml(defBadge)}" autocomplete="off">
-            </div>
-        </div>
-        <div class="field">
-            <label for="autoCardPing">URL проверки (generate_204)</label>
-            <input id="autoCardPing" name="ping_url" class="input mono" maxlength="300" value="${escapeHtml(autoCfg.ping_url || defPingUrl)}" placeholder="${escapeHtml(defPingUrl)}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
-            <div class="meta-text">Запрос идёт внутри туннеля каждые 45с (sampling: 1) по активным RU-хабам этого тарифа.</div>
-        </div>
-        <div id="autoPreviewBox" class="notice-box" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;"></div>
-        <button type="submit" class="btn btn-primary">Сохранить</button>
-    `;
-    const previewEl = box.querySelector("#autoPreviewBox");
-    const refreshAutoPreview = () => {
-        const mode = String(box.querySelector("#autoCardMode")?.value || "off");
-        const title = String(box.querySelector("#autoCardTitle")?.value || "").trim() || defTitle;
-        const badge = String(box.querySelector("#autoCardBadge")?.value || "").trim();
-        const hasExits = (nodes || []).some(
-            (n) => n.role === "exit_node" && n.is_active && (scope === "standard" ? n.in_standard !== false : Boolean(n.in_white_internet))
-        );
-        if (mode === "off") {
-            previewEl.innerHTML = `<div class="meta-text">Как будет выглядеть в клиенте:</div><div class="muted">Карточка выключена и убрана в скрытые.</div>`;
-            return;
-        }
-        const warnLines = [];
-        if (!hasExits) {
-            warnLines.push(`<div style="color:var(--accent-amber);">Сейчас нет активных нод этого тарифа — клиентам не попадёт.</div>`);
-        }
-        if (scope === "bi" && settingsState?.bi_presets?.enabled) {
-            warnLines.push(`<div style="color:var(--accent-amber);">Включён серверный Авто-режим БИ (без JSON) — эта JSON-карточка сейчас подавлена.</div>`);
-        }
-        previewEl.innerHTML = `
-            <div class="meta-text">Как будет выглядеть в клиенте:</div>
-            <div><b>${escapeHtml(title)}</b>${badge ? ` <span class="muted">(${escapeHtml(badge)})</span>` : ""}</div>
-            ${warnLines.join("")}
-        `;
-    };
-    wireTwoTapReset(box.querySelector("#resetAutoDefaultsBtn"), "↺ Сбросить до дефолта", () => {
-        box.querySelector("#autoCardTitle").value = defTitle;
-        box.querySelector("#autoCardBadge").value = defBadge;
-        box.querySelector("#autoCardPing").value = defPingUrl;
-        refreshAutoPreview();
-        showToast("Параметры «Авто» сброшены до дефолта");
-    });
-    box.addEventListener("input", refreshAutoPreview);
-    box.addEventListener("change", refreshAutoPreview);
-    refreshAutoPreview();
-    const close = openModal(defTitle, box);
-
-    const saveAutoRequest = async () => {
-        const fd = new FormData(box);
-        const btn = box.querySelector("button[type='submit']");
-        const patch = {
-            mode: String(fd.get("mode") || "off"),
-            title: String(fd.get("title") || "").trim() || defTitle,
-            badge: String(fd.get("badge") || "").trim(),
-            ping_url: String(fd.get("ping_url") || "").trim() || defPingUrl,
-        };
-        await withButtonLoading(btn, "Сохранение...", async () => {
-            try {
-                const res = await api.updateIncySettings({ auto_cards: { [scope]: patch } });
-                if (res && res.settings) {
-                    Object.assign(settingsState, res.settings);
-                }
-                showToast("Настройки «Авто» сохранены");
-                close();
-                if (typeof onDone === "function") onDone();
-            } catch (err) {
-                showToast(err.message || "Ошибка сохранения «Авто»", "error");
-            }
-        });
-    };
-
-    box.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const nextMode = String(box.querySelector("#autoCardMode")?.value || "off");
-        if (autoCfg.mode !== "all" && nextMode === "all") {
-            showConfirmModal({
-                title: `Включить «${defTitle}» для всех?`,
-                message: "Карточка появится в подписке у всех пользователей этого тарифа.",
-                confirmText: "Включить всем",
-                cancelText: "Отмена",
-                onConfirm: saveAutoRequest,
-            });
-            return;
-        }
-        if (autoCfg.mode === "all" && nextMode === "off") {
-            showConfirmModal({
-                title: `Выключить «${defTitle}»?`,
-                message: "Карточка пропадёт из выдачи и уйдёт в список скрытых.",
-                confirmText: "Выключить",
-                cancelText: "Отмена",
-                isDestructive: true,
-                onConfirm: saveAutoRequest,
-            });
-            return;
-        }
-        await saveAutoRequest();
-    });
-}
-
 function _openStubModal(stub, settingsState, onDone) {
     const hasAnnounce = stub.default_announce != null;
     const box = document.createElement("form");
@@ -728,9 +599,9 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
         </div>
         <select id="bpEnabledMode" name="enabled" class="input">
             <option value="off" ${!cur.enabled ? "selected" : ""}>По странам (текущие карточки локаций)</option>
-            <option value="on" ${cur.enabled ? "selected" : ""}>Авто · 3 карточки (без JSON, через серверный балансировщик)</option>
+            <option value="on" ${cur.enabled ? "selected" : ""}>Авто · 3 карточки (через серверный балансировщик)</option>
         </select>
-        <div class="meta-text">В авто-режиме клиенты получают обычные ссылки на серверный вход /default (без JSON-формата). Выходы балансируются на РУ-хабах автоматически.</div>
+        <div class="meta-text">В авто-режиме клиенты получают ссылки на серверный вход /default. Выходы балансируются на РУ-хабах автоматически.</div>
         <div id="bpContextWarnings" class="notice-box notice-warn" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;" hidden></div>
         <div id="bpCardsWrap" class="field" style="gap:10px;">
             ${cur.cards.map(renderCardEditorHtml).join("")}
@@ -748,12 +619,6 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
             const hiddenSet = new Set(Array.isArray(settingsState.hidden_cdns) ? settingsState.hidden_cdns : []);
             if (modeOn && hiddenSet.has("cdn_yandex")) {
                 warnings.push("Канал Yandex сейчас скрыт в «Каналы БИ» — карточки не появятся у пользователей, пока Yandex выключен.");
-            }
-            if (modeOn && settingsState.auto_cards?.bi?.mode === "all") {
-                warnings.push("Включена старая JSON-карточка «Авто · БЕЛЫЙ ИНТЕРНЕТ» — при активном серверном Авто БИ она подавляется.");
-            }
-            if (modeOn && settingsState.auto_cards?.standard?.mode === "all") {
-                warnings.push("У тарифа «Стандарт» включён JSON «Авто · Стандарт» — комбо-пользователи получат JSON-фид (пользователи только с БИ получат обычные ссылки).");
             }
             warnEl.hidden = warnings.length === 0;
             warnEl.innerHTML = warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join("");
@@ -811,7 +676,7 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
         showToast("Параметры карточек сброшены до дефолта");
     });
 
-    const close = openModal("Авто-режим БИ (без JSON)", box, {
+    const close = openModal("Авто-режим БИ", box, {
         restoreFocusSelector: "[data-sub-bi-presets-open]",
     });
 
@@ -918,7 +783,7 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
         if (!cur.enabled && nextEnabled) {
             saveBiPresetsWithConfirm(biPresetsPayload, {
                 title: "Включить Авто-режим БИ для всех?",
-                message: "Вместо карточек стран БИ пользователи получат настроенные авто-карточки (обычные ссылки без JSON).",
+                message: "Вместо карточек стран БИ пользователи получат настроенные авто-карточки.",
                 confirmText: "Включить",
                 cancelText: "Отмена",
             });
@@ -966,48 +831,11 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
         .sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
     const hiddenCdns = new Set(Array.isArray(settings.hidden_cdns) ? settings.hidden_cdns : []);
     const biCdns = _detectActiveBiCdns(nodes).filter((c) => !hiddenCdns.has(c));
-    const autoCardsMap = settings.auto_cards || {};
-    const stdAuto = autoCardsMap.standard || {
-        key: "auto:standard",
-        contour: "standard",
-        mode: "off",
-        title: "⚡ Авто · Стандарт",
-        badge: "Автовыбор сервера",
-        ping_url: "https://www.gstatic.com/generate_204",
-    };
-    const biAuto = autoCardsMap.bi || {
-        key: "auto:bi",
-        contour: "bi",
-        mode: "off",
-        title: "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ",
-        badge: "Автовыбор сервера",
-        ping_url: "https://www.gstatic.com/generate_204",
-    };
 
     const itemsMap = new Map();
     const naturalKeys = [];
 
-    const registerAutoCard = (cfg) => {
-        if (!cfg || (cfg.mode || "off") === "off") return;
-        const isStd = cfg.contour === "standard";
-        itemsMap.set(cfg.key, {
-            key: cfg.key,
-            isAuto: true,
-            autoCfg: cfg,
-            contour: cfg.contour,
-            cdn: null,
-            isActive: true,
-            mode: cfg.mode,
-            title: cfg.title || cfg.default_title || (isStd ? "⚡ Авто · Стандарт" : "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ"),
-            badge: cfg.badge || "",
-            tierLabel: isStd ? "Стандарт · Авто" : "БИ · Авто",
-            tierClass: isStd ? "chip-standard" : "chip-wi",
-        });
-        naturalKeys.push(cfg.key);
-    };
-
     if (includeStd) {
-        registerAutoCard(stdAuto);
         exitNodes.forEach((node) => {
             if (node.in_standard === false) return;
             const key = `exit:${node.id}:standard`;
@@ -1015,7 +843,6 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
             itemsMap.set(key, {
                 key,
                 node,
-                isAuto: false,
                 contour: "standard",
                 cdn: null,
                 isActive: Boolean(node.is_active),
@@ -1034,14 +861,12 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
     const useYandexPresets = Boolean(biPresets.enabled && biCdns.includes("cdn_yandex") && hasActiveBiExits);
 
     if (includeBi) {
-        if (biCdns.length && !useYandexPresets) registerAutoCard(biAuto);
         if (useYandexPresets) {
             biPresets.cards.forEach((card, idx) => {
                 if (!card.enabled) return;
                 const profShort = card.profile === "fast" ? "Ускор." : "Прод";
                 itemsMap.set(card.key, {
                     key: card.key,
-                    isAuto: false,
                     isBiPreset: true,
                     presetCard: card,
                     presetIdx: idx,
@@ -1067,7 +892,6 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
                 itemsMap.set(key, {
                     key,
                     node,
-                    isAuto: false,
                     contour: "bi",
                     cdn,
                     isActive: Boolean(node.is_active),
@@ -1092,28 +916,8 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
                 kept.push(k);
             }
         });
-        const newRest = naturalKeys.filter((k) => !seen.has(k) && !itemsMap.get(k)?.isAuto);
-        const result = [...kept, ...newRest];
-        if (itemsMap.has("auto:standard") && !seen.has("auto:standard")) {
-            const idx = result.findIndex((k) => k.endsWith(":standard"));
-            result.splice(idx >= 0 ? idx : 0, 0, "auto:standard");
-        }
-        if (itemsMap.has("auto:bi") && !seen.has("auto:bi")) {
-            const idx = result.findIndex((k) => k.startsWith("bi:preset:") || k.endsWith(":cdn_yandex") || k.endsWith(":cdn_turboflare"));
-            if (idx >= 0) {
-                result.splice(idx, 0, "auto:bi");
-            } else {
-                let afterStd = -1;
-                for (let i = result.length - 1; i >= 0; i--) {
-                    if (result[i] === "auto:standard" || result[i].endsWith(":standard")) {
-                        afterStd = i;
-                        break;
-                    }
-                }
-                result.splice(afterStd >= 0 ? afterStd + 1 : 0, 0, "auto:bi");
-            }
-        }
-        return result;
+        const newRest = naturalKeys.filter((k) => !seen.has(k));
+        return [...kept, ...newRest];
     };
 
     const savedList = savedOrders?.[profileKey];
@@ -1128,11 +932,7 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
         const biVis = includeBi && biCdns.length > 0 && Boolean(n.in_white_internet);
         return !stdVis && !biVis;
     });
-    const hiddenAutoCards = [
-        ...(includeStd && (stdAuto.mode || "off") === "off" ? [stdAuto] : []),
-        ...(includeBi && ((biAuto.mode || "off") === "off" || useYandexPresets) ? [biAuto] : []),
-    ];
-    return { itemsMap, activeOrder, normalizedSaved, hiddenNodes, hiddenAutoCards };
+    return { itemsMap, activeOrder, normalizedSaved, hiddenNodes };
 }
 
 function _moveNodeAtomically(container, node, referenceNode) {
@@ -1559,15 +1359,13 @@ function _createSubOrderSortable({
         handleBtn.setAttribute("aria-pressed", "false");
         handleBtn.innerHTML = _DRAG_ICON;
 
-        const iconHtml = (item.isAuto || item.isBiPreset)
+        const iconHtml = item.isBiPreset
             ? `<span class="auto-bolt-badge" aria-hidden="true">${_BOLT_ICON}</span>`
             : renderFlagHtml(item.flag, 18);
-        const displayTitle = item.isAuto ? item.title.replace(/^⚡\s*/, "") : item.title;
-        const metaChips = item.isAuto
-            ? `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span><span class="chip ${item.mode === "all" ? "chip-ok" : "chip-warn"}">${item.mode === "all" ? "Вкл" : "Выкл"}</span>`
-            : item.isBiPreset
-                ? `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span>${item.presetCard?.address ? `<span class="chip chip-muted mono">${escapeHtml(item.presetCard.address)}</span>` : ""}`
-                : `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span>${!item.isActive ? `<span class="chip chip-warn">Выкл</span>` : ""}`;
+        const displayTitle = item.title;
+        const metaChips = item.isBiPreset
+            ? `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span>${item.presetCard?.address ? `<span class="chip chip-muted mono">${escapeHtml(item.presetCard.address)}</span>` : ""}`
+            : `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span>${!item.isActive ? `<span class="chip chip-warn">Выкл</span>` : ""}`;
 
         const editBtn = document.createElement("button");
         editBtn.type = "button";
@@ -1717,40 +1515,17 @@ function _createSubOrderSortable({
 
 function _renderHiddenSubNodesBlock({
     hiddenNodesEl,
-    hiddenAutoCards,
     hiddenNodes,
     prof,
-    current,
-    getAllNodes,
-    renderOrderSection,
     handleLocationSaved,
 }) {
-    if (!hiddenAutoCards.length && !hiddenNodes.length) {
+    if (!hiddenNodes.length) {
         hiddenNodesEl.hidden = true;
         hiddenNodesEl.innerHTML = "";
         return;
     }
     hiddenNodesEl.hidden = false;
     hiddenNodesEl.innerHTML = `<div class="meta-text">Скрыты для «${escapeHtml(_PROFILE_LABELS[prof] || prof)}» (тап — настроить)</div>`;
-    hiddenAutoCards.forEach((cfg) => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "sub-hidden-node-row";
-        const autoTitle = cfg.title || cfg.default_title || (cfg.contour === "standard" ? "⚡ Авто · Стандарт" : "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ");
-        const autoStatusChip = (cfg.mode || "off") !== "off"
-            ? `<span class="chip chip-warn" style="padding:2px 8px; font-size:11px;">JSON · Подавлена</span>`
-            : `<span class="chip chip-muted" style="padding:2px 8px; font-size:11px;">Авто · Выкл</span>`;
-        btn.innerHTML = `
-            <span style="display:flex; align-items:center; gap:8px; min-width:0;">
-                <span class="auto-bolt-badge" aria-hidden="true">${_BOLT_ICON}</span>
-                <span style="font-weight:600; color:var(--text-primary);">${escapeHtml(autoTitle)}</span>
-                ${autoStatusChip}
-            </span>
-            <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
-        `;
-        btn.addEventListener("click", () => _openAutoCardModal(cfg, current, getAllNodes(), renderOrderSection));
-        hiddenNodesEl.appendChild(btn);
-    });
     hiddenNodes.forEach((node) => {
         const btn = document.createElement("button");
         btn.type = "button";
@@ -1770,24 +1545,18 @@ function _renderHiddenSubNodesBlock({
 
 function _presetSortRank(preset, item) {
     if (preset === "std_first") {
-        return item.isAuto
-            ? (item.contour === "standard" ? 0 : 2)
-            : (item.contour === "standard" ? 1 : item.cdn === "cdn_yandex" ? 3 : 4);
+        return item.contour === "standard" ? 1 : item.cdn === "cdn_yandex" ? 3 : 4;
     }
     if (preset === "bi_first") {
-        return item.isAuto
-            ? (item.contour === "bi" ? 0 : 3)
-            : (item.cdn === "cdn_yandex" ? 1 : item.cdn === "cdn_turboflare" ? 2 : 4);
+        return item.cdn === "cdn_yandex" ? 1 : item.cdn === "cdn_turboflare" ? 2 : 4;
     }
     if (preset === "yandex_first") {
-        return item.isAuto ? 0 : (item.cdn === "cdn_yandex" ? 1 : 2);
+        return item.cdn === "cdn_yandex" ? 1 : 2;
     }
     if (preset === "auto_top") {
-        return item.isAuto ? 0 : (item.isBiPreset ? 1 : 2);
+        return item.isBiPreset ? 0 : 1;
     }
-    return item.isAuto
-        ? (item.contour === "standard" ? 0 : 1)
-        : (item.contour === "standard" ? 2 : item.cdn === "cdn_yandex" ? 3 : 4);
+    return item.contour === "standard" ? 2 : item.cdn === "cdn_yandex" ? 3 : 4;
 }
 
 function _renderSubStubsSection(body, current) {
@@ -2029,12 +1798,12 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
             const presetButtons = prof === "combo"
                 ? [["std_first", "Стандарт, затем БИ"], ["bi_first", "БИ, затем Стандарт"], ["by_country", "По странам"]]
                 : prof === "standard"
-                    ? [["auto_top", "Авто наверх"], ["by_country", "По странам"]]
+                    ? [["by_country", "По странам"]]
                     : [["yandex_first", "Сначала Yandex"], ["auto_top", "Авто наверх"], ["by_country", "По странам"]];
             presetsRowEl.innerHTML = `<span class="meta-text">Собрать:</span>${presetButtons.map(([id, label]) => `<button type="button" class="pill-btn" data-sub-preset="${id}">${escapeHtml(label)}</button>`).join("")}`;
         }
 
-        const { itemsMap, activeOrder, normalizedSaved, hiddenNodes, hiddenAutoCards } = _buildSubscriptionRouteItems(
+        const { itemsMap, activeOrder, normalizedSaved, hiddenNodes } = _buildSubscriptionRouteItems(
             getAllNodes(),
             savedOrders,
             draftOrders,
@@ -2044,12 +1813,8 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         sortable.renderList(itemsMap, activeOrder, normalizedSaved);
         _renderHiddenSubNodesBlock({
             hiddenNodesEl,
-            hiddenAutoCards,
             hiddenNodes,
             prof,
-            current,
-            getAllNodes,
-            renderOrderSection,
             handleLocationSaved,
         });
     }
@@ -2064,9 +1829,7 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         signal,
         abortCtrl,
         onEditItem: (item) => {
-            if (item.isAuto) {
-                _openAutoCardModal(item.autoCfg, current, getAllNodes(), renderOrderSection);
-            } else if (item.isBiPreset) {
+            if (item.isBiPreset) {
                 _openBiPresetsModal(current, { focusSlot: item.presetCard?.slot || null, nodes: getAllNodes() }, renderOrderSection);
             } else {
                 const focusRoute = item.contour === "standard" ? "standard" : item.cdn;
@@ -2126,8 +1889,6 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
         const preset = btn.dataset.subPreset;
         const sorted = [...cur].sort((a, b) => {
             if (preset === "by_country") {
-                if (a.isAuto !== b.isAuto) return a.isAuto ? -1 : 1;
-                if (a.isAuto && b.isAuto) return _presetSortRank(preset, a) - _presetSortRank(preset, b);
                 if (a.isBiPreset !== b.isBiPreset) return a.isBiPreset ? 1 : -1;
                 if (a.isBiPreset && b.isBiPreset) return Number(a.presetIdx || 0) - Number(b.presetIdx || 0);
                 return Number(a.node?.id || 0) - Number(b.node?.id || 0) || _presetSortRank(preset, a) - _presetSortRank(preset, b);

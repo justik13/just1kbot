@@ -24,7 +24,6 @@ SUBSCRIPTION_ORDER_SETTING_KEYS: dict[str, str] = {
 VALID_ANNOUNCE_MODES = frozenset({"append", "replace"})
 DEFAULT_ANNOUNCE_MODE = "append"
 
-AUTO_CARDS_SETTING_KEY = "sub_auto_cards_config"
 BI_PRESETS_SETTING_KEY = "sub_bi_presets_config"
 STUB_TEXTS_SETTING_KEY = "sub_stub_texts"
 HIDDEN_CDNS_SETTING_KEY = "sub_hidden_cdns"
@@ -32,7 +31,7 @@ HIDDEN_CDNS_SETTING_KEY = "sub_hidden_cdns"
 VALID_BI_CDNS: tuple[str, ...] = ("cdn_yandex", "cdn_turboflare")
 
 SUBSCRIPTION_ROUTE_KEY_RE = re.compile(
-    r"^(?:auto:(?:standard|bi)|bi:preset:(?:primary|backup|backup2)|exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare))$"
+    r"^(?:bi:preset:(?:primary|backup|backup2)|exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare))$"
 )
 
 BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
@@ -70,23 +69,6 @@ BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
 
 BI_PRESET_SPECS_BY_SLOT: dict[str, dict[str, Any]] = {
     spec["slot"]: spec for spec in BI_PRESET_SPECS
-}
-
-AUTO_CARD_DEFAULTS: dict[str, dict[str, str]] = {
-    "standard": {
-        "key": "auto:standard",
-        "contour": "standard",
-        "default_title": "⚡ Авто · Стандарт",
-        "default_badge": "Автовыбор сервера",
-        "default_ping_url": constants.DEFAULT_AUTO_PING_URL,
-    },
-    "bi": {
-        "key": "auto:bi",
-        "contour": "bi",
-        "default_title": "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ",
-        "default_badge": "Автовыбор сервера",
-        "default_ping_url": constants.DEFAULT_AUTO_PING_URL,
-    },
 }
 
 
@@ -216,83 +198,6 @@ def _parse_json_dict(raw: object) -> dict[str, Any]:
         except Exception:
             return {}
     return {}
-
-
-def normalize_auto_cards_dict(raw_data: object) -> dict[str, dict[str, str]]:
-    """Normalize stored auto cards config with defaults."""
-    data = _parse_json_dict(raw_data)
-
-    out: dict[str, dict[str, str]] = {}
-    for scope, meta in AUTO_CARD_DEFAULTS.items():
-        entry = data.get(scope) if isinstance(data.get(scope), dict) else {}
-        raw_mode = str(entry.get("mode") or "").strip().lower()
-        mode = raw_mode if raw_mode in constants.VALID_SUB_AUTO_MODES else constants.DEFAULT_SUB_AUTO_MODE
-        title = str(entry.get("title") or "").strip()[:120] or meta["default_title"]
-        badge_raw = entry.get("badge")
-        badge = meta["default_badge"] if badge_raw is None else str(badge_raw).strip()[:30]
-        ping_url = str(entry.get("ping_url") or "").strip()[:300] or constants.DEFAULT_AUTO_PING_URL
-        out[scope] = {
-            "key": meta["key"],
-            "contour": meta["contour"],
-            "default_title": meta["default_title"],
-            "default_badge": meta["default_badge"],
-            "default_ping_url": meta["default_ping_url"],
-            "mode": mode,
-            "title": title,
-            "badge": badge,
-            "ping_url": ping_url,
-        }
-    return out
-
-
-async def load_auto_cards_config(session: AsyncSession) -> dict[str, dict[str, str]]:
-    """Load per-contour Auto cards config from SystemSetting."""
-    raw_cfg = await get_system_setting(session, AUTO_CARDS_SETTING_KEY, None)
-    return normalize_auto_cards_dict(raw_cfg)
-
-
-async def save_auto_cards_config(
-    session: AsyncSession,
-    cards_patch: dict[str, dict[str, Any]],
-    *,
-    updated_by: int | None = None,
-) -> dict[str, dict[str, str]]:
-    """Persist per-contour Auto cards config."""
-    current = await load_auto_cards_config(session)
-    merged: dict[str, dict[str, str]] = {}
-    for scope, meta in AUTO_CARD_DEFAULTS.items():
-        cur_item = current[scope]
-        patch_item = cards_patch.get(scope) if isinstance(cards_patch.get(scope), dict) else {}
-        raw_mode = patch_item.get("mode")
-        mode = (
-            str(raw_mode).strip().lower()
-            if raw_mode is not None and str(raw_mode).strip().lower() in constants.VALID_SUB_AUTO_MODES
-            else cur_item["mode"]
-        )
-        raw_title = patch_item.get("title")
-        title = (
-            (str(raw_title).strip()[:120] or meta["default_title"])
-            if raw_title is not None
-            else cur_item["title"]
-        )
-        raw_badge = patch_item.get("badge")
-        badge = str(raw_badge).strip()[:30] if raw_badge is not None else cur_item["badge"]
-        raw_ping = patch_item.get("ping_url")
-        ping_url = (
-            (str(raw_ping).strip()[:300] or meta["default_ping_url"])
-            if raw_ping is not None
-            else cur_item["ping_url"]
-        )
-        merged[scope] = {
-            "mode": mode,
-            "title": title,
-            "badge": badge,
-            "ping_url": ping_url,
-        }
-
-    encoded = json.dumps(merged, ensure_ascii=False, separators=(",", ":"))
-    await set_system_setting(session, AUTO_CARDS_SETTING_KEY, encoded, updated_by=updated_by)
-    return normalize_auto_cards_dict(merged)
 
 
 def build_stubs_payload(raw_overrides: object) -> list[dict[str, Any]]:

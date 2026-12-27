@@ -115,17 +115,13 @@ class VlessSubscriptionService:
     def sort_subscription_entries(
         entries: list[tuple[str | None, Any]],
         custom_order: list[str] | None,
-        *,
-        fallback_first_keys: set[str] | None = None,
     ) -> list[Any]:
-        """Sort keyed feed items preserving custom order and placing unranked Auto cards above their contour."""
+        """Sort keyed feed items preserving custom order and appending unranked/unkeyed items."""
         if not custom_order:
             return [payload for _, payload in entries]
         rank_map = {key: idx for idx, key in enumerate(custom_order)}
-        first_keys = fallback_first_keys or set()
 
         ranked: list[tuple[str | None, Any]] = []
-        unranked_auto: list[tuple[str | None, Any]] = []
         unranked_rest: list[tuple[str | None, Any]] = []
         unkeyed: list[tuple[str | None, Any]] = []
 
@@ -135,45 +131,11 @@ class VlessSubscriptionService:
                 unkeyed.append(item)
             elif route_key in rank_map:
                 ranked.append(item)
-            elif route_key in first_keys:
-                unranked_auto.append(item)
             else:
                 unranked_rest.append(item)
 
         ranked.sort(key=lambda item: rank_map[item[0]])  # type: ignore[index]
-        ordered: list[tuple[str | None, Any]] = [*ranked, *unranked_rest]
-
-        for auto_key, auto_payload in unranked_auto:
-            if auto_key == "auto:standard":
-                ins = next(
-                    (i for i, (k, _) in enumerate(ordered) if k and k.endswith(":standard")),
-                    0,
-                )
-            elif auto_key == "auto:bi":
-                ins = next(
-                    (
-                        i
-                        for i, (k, _) in enumerate(ordered)
-                        if k
-                        and (
-                            k.startswith("bi:preset:")
-                            or k.endswith((":cdn_yandex", ":cdn_turboflare"))
-                        )
-                    ),
-                    None,
-                )
-                if ins is None:
-                    std_positions = [
-                        i
-                        for i, (k, _) in enumerate(ordered)
-                        if k == "auto:standard" or (k and k.endswith(":standard"))
-                    ]
-                    ins = (std_positions[-1] + 1) if std_positions else 0
-            else:
-                ins = 0
-            ordered.insert(ins, (auto_key, auto_payload))
-
-        return [payload for _, payload in [*ordered, *unkeyed]]
+        return [payload for _, payload in [*ranked, *unranked_rest, *unkeyed]]
 
     @staticmethod
     def _build_vless_fragment(
