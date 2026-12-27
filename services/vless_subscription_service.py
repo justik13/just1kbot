@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 import urllib.parse
 import uuid
 
+from cachetools import TTLCache
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
@@ -49,6 +50,7 @@ from utils.security import normalize_public_domain
 logger = logging.getLogger(__name__)
 
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
+_FEED_RESYNC_COOLDOWN: TTLCache[int, bool] = TTLCache(maxsize=2048, ttl=90.0)
 MAX_BOOTSTRAP_FENCED_HEAL = 20
 BOOTSTRAP_FENCED_HEAL_CONCURRENCY = 5
 
@@ -632,11 +634,23 @@ class VlessSubscriptionService:
 
     @classmethod
     def ensure_synced_background(
-        cls, user_id: int, is_active: bool | None = None, *, session: AsyncSession | None = None
+        cls,
+        user_id: int,
+        is_active: bool | None = None,
+        *,
+        session: AsyncSession | None = None,
+        cooldown: bool = False,
     ) -> asyncio.Task | None:
         """Synchronize user on nodes with post-commit dispatch if session is active."""
+        if cooldown and user_id in _FEED_RESYNC_COOLDOWN:
+            return None
+
         async def _run() -> None:
             from database.connection import session_scope
+            if cooldown:
+                if user_id in _FEED_RESYNC_COOLDOWN:
+                    return
+                _FEED_RESYNC_COOLDOWN[user_id] = True
             try:
                 await cls.sync_user_to_nodes(None, user_id, is_active=is_active)
 

@@ -2600,37 +2600,37 @@ async def check_node_resources_and_alerts(bot: Bot):
     )
     probe_connector = aiohttp.TCPConnector(family=socket.AF_INET)
     shared_probe_sess = aiohttp.ClientSession(timeout=probe_timeout, connector=probe_connector)
-    ctx = _MonitorCycleContext(
-        bot=bot,
-        now_m=now_m,
-        servers=servers,
-        eu_hubs_by_id=eu_hubs_by_id,
-        eu_hubs_by_ip=eu_hubs_by_ip,
-        eu_hubs_by_domain=eu_hubs_by_domain,
-        all_enabled_eu_ids=all_enabled_eu_ids,
-        eu_bridge_cfg_changed_ids=set(),
-        shared_probe_sess=shared_probe_sess,
-        invalidate_pushed_topology_hash=invalidate_pushed_topology_hash,
-        topology_dirty=is_topology_retry_pending(),
-    )
-
-    # Bounded parallel fan-out: evaluate non-ru_hub nodes (including eu_hubs) first so
-    # ru_hub bridge health evaluation always sees settled eu_hub states in the same cycle.
-    non_ru_servers = [s for s in servers if get_server_role(s) != "ru_hub"]
-    ru_servers = [s for s in servers if get_server_role(s) == "ru_hub"]
-
-    async def _run_group(group: list[Server]) -> None:
-        for batch_start in range(0, len(group), CHECK_PARALLELISM):
-            batch = group[batch_start:batch_start + CHECK_PARALLELISM]
-            batch_results = await asyncio.gather(
-                *(_check_single_server(ctx, s) for s in batch),
-                return_exceptions=True,
-            )
-            for res in batch_results:
-                if isinstance(res, Exception):
-                    logger.error("Error in node_monitor batch check: %s", res)
-
     try:
+        ctx = _MonitorCycleContext(
+            bot=bot,
+            now_m=now_m,
+            servers=servers,
+            eu_hubs_by_id=eu_hubs_by_id,
+            eu_hubs_by_ip=eu_hubs_by_ip,
+            eu_hubs_by_domain=eu_hubs_by_domain,
+            all_enabled_eu_ids=all_enabled_eu_ids,
+            eu_bridge_cfg_changed_ids=set(),
+            shared_probe_sess=shared_probe_sess,
+            invalidate_pushed_topology_hash=invalidate_pushed_topology_hash,
+            topology_dirty=is_topology_retry_pending(),
+        )
+
+        # Bounded parallel fan-out: evaluate non-ru_hub nodes (including eu_hubs) first so
+        # ru_hub bridge health evaluation always sees settled eu_hub states in the same cycle.
+        non_ru_servers = [s for s in servers if get_server_role(s) != "ru_hub"]
+        ru_servers = [s for s in servers if get_server_role(s) == "ru_hub"]
+
+        async def _run_group(group: list[Server]) -> None:
+            for batch_start in range(0, len(group), CHECK_PARALLELISM):
+                batch = group[batch_start:batch_start + CHECK_PARALLELISM]
+                batch_results = await asyncio.gather(
+                    *(_check_single_server(ctx, s) for s in batch),
+                    return_exceptions=True,
+                )
+                for res in batch_results:
+                    if isinstance(res, Exception):
+                        logger.error("Error in node_monitor batch check: %s", res)
+
         await _run_group(non_ru_servers)
         if ctx.eu_bridge_cfg_changed_ids:
             await _run_topology_sync_with_retry_tracking("monitor_cycle", only_changed=True)

@@ -59,17 +59,17 @@ NOTIFICATION_BATCH_SIZE = 20
 NOTIFICATION_START_DELAY = 30.0
 
 _last_notification_type: TTLCache[int, str] = TTLCache(
-    maxsize=10000,
+    maxsize=2000,
     ttl=86400,
 )
 _autorenew_fail_notified: TTLCache[tuple[str, int], str] = TTLCache(
-    maxsize=10000,
+    maxsize=2000,
     ttl=86400 * 2,
 )
 _AUTORENEW_BACKOFF_STEPS = (900, 3600, 10800, 21600)
 _AUTORENEW_MAX_ATTEMPTS = 3
 _autorenew_retry_state: TTLCache[tuple[str, int, int], tuple[int, float]] = TTLCache(
-    maxsize=10000,
+    maxsize=2000,
     ttl=86400 * 2,
 )
 

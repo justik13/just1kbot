@@ -19,6 +19,8 @@ from utils.security import SafeResolver, allow_local_networks
 
 logger = logging.getLogger(__name__)
 
+_SSL_CONTEXT_CACHE: dict[tuple[str | None, bool], tuple[int | None, ssl.SSLContext]] = {}
+
 EPOCH_FENCING_ERROR_PREFIXES: tuple[str, ...] = (
     "Epoch fencing failed",
     "epoch_drift_during_mutation",
@@ -165,11 +167,23 @@ class XrayNodeClient:
         }
 
     def _ssl_context(self) -> ssl.SSLContext:
-        """Create TLS context using trusted CAs unless allow_insecure_tls is enabled without ca_file."""
+        """Return cached TLS context, refreshing only if the custom CA bundle mtime changes."""
+        insecure = bool(self.allow_insecure_tls and not self.ca_file)
+        cache_key = (self.ca_file, insecure)
+        ca_mtime_ns: int | None = None
+        if self.ca_file:
+            try:
+                ca_mtime_ns = os.stat(self.ca_file).st_mtime_ns
+            except OSError:
+                ca_mtime_ns = None
+        cached = _SSL_CONTEXT_CACHE.get(cache_key)
+        if cached is not None and cached[0] == ca_mtime_ns:
+            return cached[1]
         ctx = ssl.create_default_context(cafile=self.ca_file)
-        if self.allow_insecure_tls and not self.ca_file:
+        if insecure:
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
+        _SSL_CONTEXT_CACHE[cache_key] = (ca_mtime_ns, ctx)
         return ctx
 
     async def _get_session(self) -> aiohttp.ClientSession:

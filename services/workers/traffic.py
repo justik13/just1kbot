@@ -47,16 +47,26 @@ TRAFFIC_QUOTA_BYTES = 1 * 1024 * 1024 * 1024 * 1024  # 1 TB
 TRAFFIC_MAX_BACKOFF = 900
 WORKER_START_DELAY = 30.0
 
-_quota_alerted: TTLCache[str, bool] = TTLCache(maxsize=10000, ttl=86400 * 35)
+_quota_alerted: TTLCache[str, bool] = TTLCache(maxsize=2000, ttl=86400 * 35)
 _consecutive_crashes: int = 0
 _background_tasks: set[asyncio.Task] = set()
 _in_flight_90p_subs: set[int] = set()
 
 
+def _handle_traffic_task_result(task: asyncio.Task) -> None:
+    _background_tasks.discard(task)
+    try:
+        task.result()
+    except asyncio.CancelledError:
+        pass
+    except Exception as exc:
+        logger.error("Traffic background task failed: %s", exc, exc_info=True)
+
+
 def _start_background_task(coro) -> asyncio.Task:
     task = asyncio.create_task(coro)
     _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
+    task.add_done_callback(_handle_traffic_task_result)
     return task
 
 
@@ -203,9 +213,13 @@ async def _send_wi_exhausted_alerts(bot: Bot | None, exhausted_users: list[int])
         return
 
     for uid in set(exhausted_users):
-        async with session_scope() as session:
-            user = await session.scalar(select(User).where(User.id == uid))
-            telegram_id = user.telegram_id if (user and not user.is_bot_blocked) else None
+        try:
+            async with session_scope() as session:
+                user = await session.scalar(select(User).where(User.id == uid))
+                telegram_id = user.telegram_id if (user and not user.is_bot_blocked) else None
+        except Exception as exc:
+            logger.error("Failed to load user %d for WI exhausted alert: %s", uid, exc, exc_info=True)
+            continue
 
         if not telegram_id:
             continue
@@ -485,8 +499,9 @@ async def _traffic_sync_once(bot: Bot | None = None):
                         if isinstance(raw_k, str) and raw_k.strip()
                         for cand in (raw_k.strip(), raw_k.strip().lower())
                     })
-                    # 1. Process VLESS Subscriptions (read candidates + snapshots first, then per-sub atomic tx)
+                    # 1. Process VLESS Subscriptions (read candidates + snapshots once per sub, then per-sub atomic tx)
                     candidate_subs = []
+                    vless_snaps_by_id: dict[int, dict] = {}
                     async with session_scope() as session:
                         from database.models import UserDevice
 
@@ -495,16 +510,29 @@ async def _traffic_sync_once(bot: Bot | None = None):
                                 VlessSubscription.id,
                                 UserDevice.device_uuid,
                                 VlessSubscription.user_id,
-                                VlessSubscription.node_traffic_snapshots,
                             )
                             .join(UserDevice, UserDevice.user_id == VlessSubscription.user_id)
                             .where(UserDevice.device_uuid.in_(query_uuids))
                             .order_by(VlessSubscription.user_id, VlessSubscription.id)
                         )
                         candidate_subs = list((await session.execute(dev_stmt)).all())
+                        distinct_vless_ids = sorted({row[0] for row in candidate_subs})
+                        if distinct_vless_ids:
+                            snap_rows = (
+                                await session.execute(
+                                    select(
+                                        VlessSubscription.id,
+                                        VlessSubscription.node_traffic_snapshots,
+                                    ).where(VlessSubscription.id.in_(distinct_vless_ids))
+                                )
+                            ).all()
+                            vless_snaps_by_id = {
+                                s_id: (snaps if isinstance(snaps, dict) else {})
+                                for s_id, snaps in snap_rows
+                            }
 
                     str_epoch = str(node_epoch)
-                    for sub_id, sub_uuid, _sub_uid, row_snapshots in candidate_subs:
+                    for sub_id, sub_uuid, _sub_uid in candidate_subs:
                         norm_sub_uuid = str(sub_uuid or "").strip().lower()
                         stats = norm_vless_stats.get(norm_sub_uuid)
                         if not isinstance(stats, dict):
@@ -516,7 +544,7 @@ async def _traffic_sync_once(bot: Bot | None = None):
                             downlink = max(0, int(raw_down) if raw_down is not None else 0)
                         except (ValueError, TypeError):
                             continue
-                        snapshots = row_snapshots if isinstance(row_snapshots, dict) else {}
+                        snapshots = vless_snaps_by_id.get(sub_id, {})
                         snap_key = f"{server_id}:{sub_uuid}"
                         prev_snap = snapshots.get(snap_key)
                         if (

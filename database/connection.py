@@ -60,13 +60,13 @@ async def init_db():
             _sessionmaker = None
 
         settings = get_settings()
-        # Bounded asyncpg pool for single-process bot + HTTP + workers (up to 35 connections)
+        # Bounded asyncpg pool for single-process bot + HTTP + workers (up to 20 connections)
         # with connection recycling and runaway-query statement_timeout protection.
         _engine = create_async_engine(
             settings.DATABASE_URL,
             echo=False,
-            pool_size=20,
-            max_overflow=15,
+            pool_size=10,
+            max_overflow=10,
             pool_timeout=20,
             pool_pre_ping=True,
             pool_recycle=1800,
@@ -90,13 +90,26 @@ async def get_session() -> AsyncSession:
 
 
 _POST_COMMIT_TIMEOUT = 45.0
+_POST_COMMIT_CONCURRENCY = 10
+_post_commit_semaphore: asyncio.Semaphore | None = None
+_post_commit_semaphore_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _get_post_commit_semaphore() -> asyncio.Semaphore:
+    global _post_commit_semaphore, _post_commit_semaphore_loop
+    current_loop = asyncio.get_running_loop()
+    if _post_commit_semaphore is None or _post_commit_semaphore_loop is not current_loop:
+        _post_commit_semaphore = asyncio.Semaphore(_POST_COMMIT_CONCURRENCY)
+        _post_commit_semaphore_loop = current_loop
+    return _post_commit_semaphore
 
 
 async def _safe_run_post_commit(
     task: Callable[[], Awaitable[None]],
 ) -> None:
     try:
-        await asyncio.wait_for(task(), timeout=_POST_COMMIT_TIMEOUT)
+        async with _get_post_commit_semaphore():
+            await asyncio.wait_for(task(), timeout=_POST_COMMIT_TIMEOUT)
     except asyncio.TimeoutError:
         logger.error(
             "Post-commit task timed out after %.0fs",
