@@ -83,7 +83,7 @@ for handler in root_logger.handlers:
 logger = logging.getLogger(__name__)
 
 _error_alert_cache: TTLCache[str, bool] = TTLCache(
-    maxsize=10000, ttl=300.0
+    maxsize=2000, ttl=300.0
 )
 
 
@@ -291,7 +291,7 @@ async def _http_correlation_middleware(request: web.Request, handler):
         return await handler(request)
 
 
-_http_limiter = HttpRateLimiter()
+_http_limiter = HttpRateLimiter(max_entries=2000)
 _RAW_WI_PREFIX = (
     os.getenv("WHITE_INTERNET_SUB_PATH_PREFIX") or WHITE_INTERNET_SUB_PATH_PREFIX
 ).strip().strip("/")

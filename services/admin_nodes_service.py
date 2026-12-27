@@ -1607,8 +1607,10 @@ async def delete_node(
                 updated_by=admin_id,
             )
 
+    from services.topology_sync_service import invalidate_pushed_topology_hash
     from services.workers.node_monitor import clear_server_monitor_state
     clear_server_monitor_state(server_id)
+    invalidate_pushed_topology_hash(server_id)
     _queue_topology_sync(session)
     await AuditService.log_action(
         session,

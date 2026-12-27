@@ -174,11 +174,11 @@ def _sanitize_telegram_proxy_url(raw_url: str | None) -> str:
     return _sanitize_header_url(raw)
 
 
-_ip_rate_limiter = HttpRateLimiter(rate_per_minute=60.0, burst=15)
-_token_rate_limiter = HttpRateLimiter(rate_per_minute=30.0, burst=10)
-_report_ip_limiter = HttpRateLimiter(rate_per_minute=5.0, burst=3)
-_report_token_limiter = HttpRateLimiter(rate_per_minute=3.0, burst=2)
-_asset_rate_limiter = HttpRateLimiter(rate_per_minute=600.0, burst=150)
+_ip_rate_limiter = HttpRateLimiter(rate_per_minute=60.0, burst=15, max_entries=2000)
+_token_rate_limiter = HttpRateLimiter(rate_per_minute=30.0, burst=10, max_entries=2000)
+_report_ip_limiter = HttpRateLimiter(rate_per_minute=5.0, burst=3, max_entries=2000)
+_report_token_limiter = HttpRateLimiter(rate_per_minute=3.0, burst=2, max_entries=2000)
+_asset_rate_limiter = HttpRateLimiter(rate_per_minute=600.0, burst=150, max_entries=2000)
 
 HWID_PATTERN = re.compile(r"^[a-zA-Z0-9_\-:]{3,128}$")
 
@@ -1045,7 +1045,9 @@ async def serve_unified_subscription_feed(
                     or (last_synced_version is not None and last_synced_version < current_version)
                 )
                 if needs_sync:
-                    VlessSubscriptionService.ensure_synced_background(user.id, session=session)
+                    VlessSubscriptionService.ensure_synced_background(
+                        user.id, session=session, cooldown=not is_new_device
+                    )
             elif not (wi_active and is_bi_assigned):
                 s_title, s_desc, _ = _resolve_stub_entry(
                     stubs_map, "inline_std_limit", limit=std_limit

@@ -9,8 +9,15 @@ from uuid import uuid4
 
 from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
-from database.models import DeviceRegistrationEvent, User, UserDevice
+from database.models import (
+    DeviceRegistrationEvent,
+    User,
+    UserDevice,
+    VlessSubscription,
+    WhiteInternetSubscription,
+)
 from utils.datetime_helpers import now_utc
 
 logger = logging.getLogger(__name__)
@@ -355,6 +362,43 @@ async def register_user_device(
     return True, True, len(devices) + 1, effective_limit, None
 
 
+async def _prune_device_traffic_snapshots(
+    session: AsyncSession,
+    user_id: int,
+    device_uuids: list[str | None],
+) -> None:
+    """Remove deleted device UUID entries from node_traffic_snapshots on both subscription tables."""
+    target_uuids = {
+        str(u).strip().lower()
+        for u in device_uuids
+        if u is not None and str(u).strip()
+    }
+    if not target_uuids:
+        return
+    for model in (VlessSubscription, WhiteInternetSubscription):
+        subs = (
+            await session.scalars(
+                select(model).where(model.user_id == user_id).with_for_update()
+            )
+        ).all()
+        for sub in subs:
+            raw_snaps = getattr(sub, "node_traffic_snapshots", None)
+            if not isinstance(raw_snaps, dict) or not raw_snaps:
+                continue
+            pruned = {
+                k: v
+                for k, v in raw_snaps.items()
+                if not (
+                    isinstance(k, str)
+                    and ":" in k
+                    and k.rsplit(":", 1)[1].strip().lower() in target_uuids
+                )
+            }
+            if len(pruned) != len(raw_snaps):
+                sub.node_traffic_snapshots = pruned
+                flag_modified(sub, "node_traffic_snapshots")
+
+
 async def delete_user_device(
     session: AsyncSession,
     user_id: int,
@@ -375,7 +419,9 @@ async def delete_user_device(
     )
     if dev is None:
         return None
+    deleted_uuid = dev.device_uuid
     await session.delete(dev)
+    await _prune_device_traffic_snapshots(session, user_id, [deleted_uuid])
     await session.flush()
     return dev
 
@@ -394,9 +440,11 @@ async def delete_all_user_devices(
     rows = (await session.scalars(stmt)).all()
     if not rows:
         return []
+    deleted_uuids = [row.device_uuid for row in rows]
     await session.execute(
         delete(UserDevice).where(UserDevice.user_id == user_id)
     )
+    await _prune_device_traffic_snapshots(session, user_id, deleted_uuids)
     await session.flush()
     return list(rows)
 

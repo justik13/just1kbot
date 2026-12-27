@@ -11,8 +11,8 @@ from services.miniapp_auth_service import (
 )
 from utils.http_rate_limiter import HttpRateLimiter, get_trusted_client_ip
 
-_api_rate_limiter = HttpRateLimiter(rate_per_minute=120.0, burst=30)
-_asset_rate_limiter = HttpRateLimiter(rate_per_minute=600.0, burst=150)
+_api_rate_limiter = HttpRateLimiter(rate_per_minute=120.0, burst=30, max_entries=2000)
+_asset_rate_limiter = HttpRateLimiter(rate_per_minute=600.0, burst=150, max_entries=2000)
 
 
 def _check_rate_limit(limiter: HttpRateLimiter, request: web.Request) -> web.Response | None:
