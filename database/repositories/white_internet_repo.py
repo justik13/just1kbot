@@ -619,8 +619,22 @@ async def record_wi_traffic_atomic(
 ) -> tuple[int, bool]:
     """Record per-(server, device_uuid) WI traffic delta atomically.
 
+    Locks User FIRST, then WhiteInternetSubscription SECOND (matching
+    VLESS and user_devices_repo canonical hierarchy to avoid AB-BA deadlocks).
+
     Returns (total_delta_bytes, newly_exhausted).
     """
+    if not isinstance(subscription_id, int) or subscription_id < 1 or subscription_id > 2_147_483_647:
+        return 0, False
+    owner_user_id = await session.scalar(
+        select(WhiteInternetSubscription.user_id).where(
+            WhiteInternetSubscription.id == subscription_id
+        )
+    )
+    if owner_user_id is None:
+        return 0, False
+    await session.scalar(select(User.id).where(User.id == owner_user_id).with_for_update())
+
     sub = await get_subscription_with_lock(session, subscription_id)
     if sub is None:
         return 0, False
