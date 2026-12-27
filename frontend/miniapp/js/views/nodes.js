@@ -1809,29 +1809,29 @@ export async function renderSubscriptionSettingsView(body, state = null, onReloa
     }
 }
 
-function _nodeScopeBadges(node) {
+function _nodeScopeLabels(node) {
     if (node.role === "exit_node") {
         const hasStd = node.in_standard !== false;
         const hasBi = Boolean(node.in_white_internet);
-        const badges = [];
-        if (hasStd) badges.push(`<span class="chip chip-muted">Стандарт</span>`);
-        if (hasBi) badges.push(`<span class="chip chip-wi">БИ</span>`);
-        if (!hasStd && !hasBi) badges.push(`<span class="chip chip-muted">Скрыта</span>`);
-        return badges.join("");
+        const items = [];
+        if (hasStd) items.push(`<span class="node-scope-item">Стандарт</span>`);
+        if (hasBi) items.push(`<span class="node-scope-item is-bi">БИ</span>`);
+        if (!hasStd && !hasBi) items.push(`<span class="node-scope-item">Скрыта</span>`);
+        return items.join("");
     }
     if (node.role === "eu_hub") {
-        return `<span class="chip chip-muted">Мост</span>`;
+        return `<span class="node-scope-item">Мост</span>`;
     }
     const caps = Array.isArray(node.capabilities) ? node.capabilities : [];
     const links = node.links && typeof node.links === "object" ? node.links : {};
     const hasStd = caps.includes("vless") || caps.includes("standard") || Boolean(links.standard && Object.keys(links.standard).length);
     const hasBi = caps.includes("white_internet") || Boolean(links.bi && Object.keys(links.bi).length);
-    const badges = [];
-    if (hasStd) badges.push(`<span class="chip chip-muted">Стандарт</span>`);
-    if (hasBi) badges.push(`<span class="chip chip-wi">БИ</span>`);
-    if (node.std_fp) badges.push(`<span class="chip chip-muted">FP: ${escapeHtml(node.std_fp)}</span>`);
-    if (node.fragment_enabled) badges.push(`<span class="chip chip-muted">Фрагм.</span>`);
-    return badges.join("");
+    const items = [];
+    if (hasStd) items.push(`<span class="node-scope-item">Стандарт</span>`);
+    if (hasBi) items.push(`<span class="node-scope-item is-bi">БИ</span>`);
+    if (node.std_fp) items.push(`<span class="node-scope-item">FP ${escapeHtml(node.std_fp)}</span>`);
+    if (node.fragment_enabled) items.push(`<span class="node-scope-item">Фрагм.</span>`);
+    return items.join("");
 }
 
 function _openAddNodeModal(onReload, onSelectNode) {
@@ -1885,50 +1885,11 @@ function _openAddNodeModal(onReload, onSelectNode) {
     });
 }
 
-function _nodeDiagnosticBadges(node) {
+function _nodeAlertBadges(node) {
     const badges = [];
     const errCount = Number(node.module_errors_count || 0);
     if (errCount > 0) {
         badges.push(`<span class="chip chip-err">Ошибки: ${errCount}</span>`);
-    }
-    const sys = node.system_load && typeof node.system_load === "object" ? node.system_load : null;
-    if (sys && (sys.cpu_percent != null || sys.ram_percent != null)) {
-        const formatPct = (val) => {
-            const num = Number(val);
-            if (!Number.isFinite(num)) return "—";
-            return num < 10 ? num.toFixed(1).replace(/\.0$/, "") : String(Math.round(num));
-        };
-        const cpu = sys.cpu_percent != null ? Number(sys.cpu_percent) : null;
-        const ram = sys.ram_percent != null ? Number(sys.ram_percent) : null;
-        const maxLoad = Math.max(cpu ?? 0, ram ?? 0);
-        const cls = maxLoad >= 95 ? "chip-err" : maxLoad >= 85 ? "chip-warn" : "chip-muted";
-        const parts = [];
-        if (cpu !== null) parts.push(`CPU ${formatPct(cpu)}%`);
-        if (ram !== null) parts.push(`RAM ${formatPct(ram)}%`);
-        badges.push(`<span class="chip ${cls}">${parts.join(" · ")}</span>`);
-        if (sys.load_1m != null && Number.isFinite(Number(sys.load_1m))) {
-            const la = Number(sys.load_1m);
-            const cores = Math.max(1, Number(sys.cpu_cores || 1));
-            if (la >= cores * 0.85) {
-                badges.push(`<span class="chip chip-muted">LA ${la.toFixed(2)}</span>`);
-            }
-        }
-    }
-    const tl = node.traffic_limit && typeof node.traffic_limit === "object" ? node.traffic_limit : null;
-    if (tl && (Number(tl.limit_bytes || 0) > 0 || Number(tl.used_bytes || 0) > 0)) {
-        const unitBytes = Number(tl.unit_bytes) || (1024 ** 3);
-        const unitLabel = tl.unit === "gb" ? "ГБ" : "ГиБ";
-        const usedNum = Number(tl.used_bytes || 0) / unitBytes;
-        const usedStr = (usedNum >= 100 ? usedNum.toFixed(1) : usedNum.toFixed(2)).replace(/\.?0+$/, "");
-        if (Number(tl.limit_bytes || 0) > 0) {
-            const limitNum = Math.round(Number(tl.limit_bytes) / unitBytes);
-            const pctNum = Number(tl.pct || 0);
-            const pctStr = pctNum.toFixed(pctNum < 10 ? 1 : 0).replace(/\.0$/, "");
-            const cls = tl.exceeded || pctNum >= 90 ? "chip-err" : pctNum >= 80 ? "chip-warn" : "chip-muted";
-            badges.push(`<span class="chip ${cls}">Трафик ${usedStr}/${limitNum} ${unitLabel} (${pctStr}%)</span>`);
-        } else {
-            badges.push(`<span class="chip chip-muted">Трафик ${usedStr} ${unitLabel}</span>`);
-        }
     }
     const ssl = node.ssl_cert && typeof node.ssl_cert === "object" ? node.ssl_cert : null;
     if (ssl && ssl.days_left != null && Number.isFinite(Number(ssl.days_left)) && Number(ssl.days_left) < 14) {
@@ -1940,6 +1901,67 @@ function _nodeDiagnosticBadges(node) {
         badges.push(`<span class="chip chip-err">Ошибка apply</span>`);
     }
     return badges.join("");
+}
+
+function _nodeMetricsLine(node) {
+    const groups = [];
+    const sys = node.system_load && typeof node.system_load === "object" ? node.system_load : null;
+    if (sys && (sys.cpu_percent != null || sys.ram_percent != null)) {
+        const formatPct = (val) => {
+            const num = Number(val);
+            if (!Number.isFinite(num)) return "—";
+            return num < 10 ? num.toFixed(1).replace(/\.0$/, "") : String(Math.round(num));
+        };
+        const cpu = sys.cpu_percent != null ? Number(sys.cpu_percent) : null;
+        const ram = sys.ram_percent != null ? Number(sys.ram_percent) : null;
+        const maxLoad = Math.max(
+            cpu !== null && Number.isFinite(cpu) ? cpu : 0,
+            ram !== null && Number.isFinite(ram) ? ram : 0
+        );
+        const loadCls = maxLoad >= 95 ? " is-err" : maxLoad >= 85 ? " is-warn" : "";
+        const loadParts = [];
+        if (cpu !== null) loadParts.push(`<span class="node-metric-part${loadCls}">CPU ${formatPct(cpu)}%</span>`);
+        if (ram !== null) loadParts.push(`<span class="node-metric-part${loadCls}">RAM ${formatPct(ram)}%</span>`);
+        if (sys.load_1m != null && Number.isFinite(Number(sys.load_1m))) {
+            const la = Number(sys.load_1m);
+            const cores = Math.max(1, Number(sys.cpu_cores || 1));
+            if (la >= cores * 0.85) {
+                loadParts.push(`<span class="node-metric-part">LA ${la.toFixed(2)}</span>`);
+            }
+        }
+        if (loadParts.length) {
+            groups.push(`<span class="node-metrics-load">${loadParts.join("")}</span>`);
+        }
+    }
+    const tl = node.traffic_limit && typeof node.traffic_limit === "object" ? node.traffic_limit : null;
+    if (tl && (Number(tl.limit_bytes || 0) > 0 || Number(tl.used_bytes || 0) > 0)) {
+        const unitBytes = Number(tl.unit_bytes) || (1024 ** 3);
+        const unitLabel = tl.unit === "gb" ? "ГБ" : "ГиБ";
+        const usedNum = Number(tl.used_bytes || 0) / unitBytes;
+        const usedStr = (usedNum >= 100 ? usedNum.toFixed(1) : usedNum.toFixed(2)).replace(/\.?0+$/, "");
+        if (Number(tl.limit_bytes || 0) > 0) {
+            const limitNum = Math.round(Number(tl.limit_bytes) / unitBytes);
+            const pctRaw = Number(tl.pct || 0);
+            const pctNum = Number.isFinite(pctRaw) ? pctRaw : 0;
+            const pctStr = pctNum.toFixed(pctNum < 10 ? 1 : 0).replace(/\.0$/, "");
+            const scale = (Math.max(0, Math.min(100, pctNum)) / 100).toFixed(4);
+            const stateCls = tl.exceeded || pctNum >= 90 ? " is-err" : pctNum >= 80 ? " is-warn" : "";
+            groups.push(
+                `<span class="node-metrics-traffic">`
+                + `<span class="node-metric-part">Трафик ${usedStr} / ${limitNum} ${unitLabel}</span>`
+                + `<span class="node-traffic-meter" aria-hidden="true"><span class="node-traffic-meter-fill${stateCls}" style="transform:scaleX(${scale})"></span></span>`
+                + `<span class="node-metric-pct${stateCls}">${pctStr}%</span>`
+                + `</span>`
+            );
+        } else {
+            groups.push(
+                `<span class="node-metrics-traffic">`
+                + `<span class="node-metric-part">Трафик ${usedStr} ${unitLabel}</span>`
+                + `</span>`
+            );
+        }
+    }
+    return groups.length ? `<span class="node-metrics-line">${groups.join("")}</span>` : "";
 }
 
 export function renderNodesView(root, state, onReload, onSelectNode) {
@@ -2001,32 +2023,27 @@ export function renderNodesView(root, state, onReload, onSelectNode) {
     }
 
     root.innerHTML = `
-        <section class="stats-strip">
-            <div class="stat-box"><div class="stat-val">${counts.all}</div><div class="stat-lbl">Всего</div></div>
-            <div class="stat-box"><div class="stat-val">${counts.ru_hub}</div><div class="stat-lbl">RU Hub</div></div>
-            <div class="stat-box"><div class="stat-val">${counts.eu_hub}</div><div class="stat-lbl">EU Hub</div></div>
-            <div class="stat-box"><div class="stat-val">${counts.exit_node}</div><div class="stat-lbl">Exit</div></div>
-        </section>
-
-        <section class="card">
-            <div class="row" style="flex-wrap:wrap; gap:8px; align-items:center;">
-                <div class="nodes-head-title">
-                    <h2 class="card-title">Список нод</h2>
-                    <span class="meta-text">${escapeHtml(pollStatusLabel)}</span>
+        <section class="card nodes-ledger-card">
+            <div class="nodes-ledger-head">
+                <div class="row" style="flex-wrap:wrap; gap:8px; align-items:center;">
+                    <div class="nodes-head-title">
+                        <h2 class="card-title">Список нод</h2>
+                        <span class="meta-text">${escapeHtml(pollStatusLabel)}</span>
+                    </div>
+                    <div class="actions-row" style="gap:8px; flex-shrink:0;">
+                        <button id="addNodeOpenBtn" type="button" class="btn btn-sm btn-primary">+ Добавить</button>
+                        <button id="reloadNodesBtn" type="button" class="btn btn-sm">${_REFRESH_ICON}<span>Обновить</span></button>
+                    </div>
                 </div>
-                <div class="actions-row" style="gap:8px; flex-shrink:0;">
-                    <button id="addNodeOpenBtn" type="button" class="btn btn-sm btn-primary">+ Добавить</button>
-                    <button id="reloadNodesBtn" type="button" class="btn btn-sm">${_REFRESH_ICON}<span>Обновить</span></button>
+                <div class="filter-pills nodes-filter-pills">
+                    <button type="button" class="pill-btn ${currentFilter === "all" ? "active" : ""}" data-filter="all" aria-pressed="${currentFilter === "all" ? "true" : "false"}">Все <span class="pill-count">${counts.all}</span></button>
+                    <button type="button" class="pill-btn ${currentFilter === "problems" ? "active" : ""}" data-filter="problems" aria-pressed="${currentFilter === "problems" ? "true" : "false"}">Проблемы <span class="pill-count">${counts.problems}</span></button>
+                    <button type="button" class="pill-btn ${currentFilter === "ru_hub" ? "active" : ""}" data-filter="ru_hub" aria-pressed="${currentFilter === "ru_hub" ? "true" : "false"}">RU Hub <span class="pill-count">${counts.ru_hub}</span></button>
+                    <button type="button" class="pill-btn ${currentFilter === "eu_hub" ? "active" : ""}" data-filter="eu_hub" aria-pressed="${currentFilter === "eu_hub" ? "true" : "false"}">EU Hub <span class="pill-count">${counts.eu_hub}</span></button>
+                    <button type="button" class="pill-btn ${currentFilter === "exit_node" ? "active" : ""}" data-filter="exit_node" aria-pressed="${currentFilter === "exit_node" ? "true" : "false"}">Exit <span class="pill-count">${counts.exit_node}</span></button>
                 </div>
             </div>
-            <div class="filter-pills nodes-filter-pills">
-                <button type="button" class="pill-btn ${currentFilter === "all" ? "active" : ""}" data-filter="all" aria-pressed="${currentFilter === "all" ? "true" : "false"}">Все (${counts.all})</button>
-                <button type="button" class="pill-btn ${currentFilter === "problems" ? "active" : ""}" data-filter="problems" aria-pressed="${currentFilter === "problems" ? "true" : "false"}">Проблемы (${counts.problems})</button>
-                <button type="button" class="pill-btn ${currentFilter === "ru_hub" ? "active" : ""}" data-filter="ru_hub" aria-pressed="${currentFilter === "ru_hub" ? "true" : "false"}">RU Hub (${counts.ru_hub})</button>
-                <button type="button" class="pill-btn ${currentFilter === "eu_hub" ? "active" : ""}" data-filter="eu_hub" aria-pressed="${currentFilter === "eu_hub" ? "true" : "false"}">EU Hub (${counts.eu_hub})</button>
-                <button type="button" class="pill-btn ${currentFilter === "exit_node" ? "active" : ""}" data-filter="exit_node" aria-pressed="${currentFilter === "exit_node" ? "true" : "false"}">Exit (${counts.exit_node})</button>
-            </div>
-            <div id="nodesListContainer" class="nodes-list"></div>
+            <div id="nodesListContainer" class="nodes-ledger-list"></div>
         </section>
     `;
 
@@ -2100,42 +2117,44 @@ export function renderNodesView(root, state, onReload, onSelectNode) {
 
     filtered.forEach((node) => {
         const health = healthChipInfo(node);
-        const scopeBadges = _nodeScopeBadges(node);
-        const diagBadges = _nodeDiagnosticBadges(node);
+        const scopeLabels = _nodeScopeLabels(node);
+        const alertBadges = _nodeAlertBadges(node);
+        const metricsLine = _nodeMetricsLine(node);
         const checkText = formatRelativeTime(node.last_successful_check);
-        const card = document.createElement("button");
-        card.type = "button";
-        card.className = "node-card node-card-compact card-btn";
-        card.innerHTML = `
-            <span class="row" style="align-items:center; gap:8px;">
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "node-row card-btn";
+        row.innerHTML = `
+            <span class="node-row-head">
                 <span class="node-compact-title">
                     ${renderFlagHtml(node.country_flag || node.location_code || "", 20)}
                     <span class="node-compact-name">${escapeHtml(node.name)}</span>
-                    <span class="meta-text" style="flex-shrink:0;">#${node.id}</span>
+                    <span class="node-row-id">#${node.id}</span>
                 </span>
-                <span class="row" style="gap:6px; align-items:center; flex-shrink:0; width:auto;">
+                <span class="node-row-status">
                     <span class="chip ${health.cls}">${escapeHtml(health.text)}</span>
                     <span class="node-chevron" aria-hidden="true">›</span>
                 </span>
             </span>
-            <span class="row meta-text" style="gap:8px; align-items:center;">
-                <span class="node-domain-line"><span class="node-role-inline">${escapeHtml(roleLabel(node.role))}</span> · <span class="mono">${escapeHtml(node.domain || node.api_url)}</span></span>
-                <span title="Последняя успешная проверка">${!node.is_active ? escapeHtml(checkText) : `● ${escapeHtml(checkText)}`}</span>
+            <span class="node-row-sub">
+                <span class="node-domain-line"><span class="node-role-inline">${escapeHtml(roleLabel(node.role))}</span><span class="node-row-domain">${escapeHtml(node.domain || node.api_url)}</span></span>
+                <span class="node-row-check" title="Последняя успешная проверка">${escapeHtml(checkText)}</span>
             </span>
-            ${scopeBadges || diagBadges ? `
-                <span class="nodes-badges-row">
-                    ${scopeBadges ? `<span class="nodes-badges-group">${scopeBadges}</span>` : ""}
-                    ${diagBadges ? `<span class="nodes-badges-group">${diagBadges}</span>` : ""}
+            ${scopeLabels || alertBadges ? `
+                <span class="node-row-tags">
+                    ${scopeLabels ? `<span class="node-scope-list">${scopeLabels}</span>` : ""}
+                    ${alertBadges ? `<span class="nodes-badges-group">${alertBadges}</span>` : ""}
                 </span>
             ` : ""}
+            ${metricsLine}
         `;
 
-        card.addEventListener("click", () => {
+        row.addEventListener("click", () => {
             if (typeof onSelectNode === "function") {
                 onSelectNode(node.id);
             }
         });
 
-        listEl.appendChild(card);
+        listEl.appendChild(row);
     });
 }
