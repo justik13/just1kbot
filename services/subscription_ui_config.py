@@ -24,7 +24,6 @@ SUBSCRIPTION_ORDER_SETTING_KEYS: dict[str, str] = {
 VALID_ANNOUNCE_MODES = frozenset({"append", "replace"})
 DEFAULT_ANNOUNCE_MODE = "append"
 
-AUTO_CARDS_SETTING_KEY = "sub_auto_cards_config"
 BI_PRESETS_SETTING_KEY = "sub_bi_presets_config"
 STUB_TEXTS_SETTING_KEY = "sub_stub_texts"
 HIDDEN_CDNS_SETTING_KEY = "sub_hidden_cdns"
@@ -32,7 +31,7 @@ HIDDEN_CDNS_SETTING_KEY = "sub_hidden_cdns"
 VALID_BI_CDNS: tuple[str, ...] = ("cdn_yandex", "cdn_turboflare")
 
 SUBSCRIPTION_ROUTE_KEY_RE = re.compile(
-    r"^(?:auto:(?:standard|bi)|bi:preset:(?:primary|backup|backup2)|exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare))$"
+    r"^(?:bi:preset:(?:primary|backup|backup2)|exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare))$"
 )
 
 BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
@@ -41,7 +40,6 @@ BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
         "key": "bi:preset:primary",
         "label": "Основная",
         "default_enabled": True,
-        "default_icon": "🌐",
         "default_title": "Основная",
         "default_badge": "Автовыбор",
         "default_address": "",
@@ -52,7 +50,6 @@ BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
         "key": "bi:preset:backup",
         "label": "Резерв",
         "default_enabled": True,
-        "default_icon": "🌐",
         "default_title": "Резерв",
         "default_badge": "Запасной канал",
         "default_address": "188.72.112.2",
@@ -63,7 +60,6 @@ BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
         "key": "bi:preset:backup2",
         "label": "Резерв 2",
         "default_enabled": True,
-        "default_icon": "🌐",
         "default_title": "Резерв 2",
         "default_badge": "Ускоренный",
         "default_address": "",
@@ -73,23 +69,6 @@ BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
 
 BI_PRESET_SPECS_BY_SLOT: dict[str, dict[str, Any]] = {
     spec["slot"]: spec for spec in BI_PRESET_SPECS
-}
-
-AUTO_CARD_DEFAULTS: dict[str, dict[str, str]] = {
-    "standard": {
-        "key": "auto:standard",
-        "contour": "standard",
-        "default_title": "⚡ Авто · Стандарт",
-        "default_badge": "Автовыбор сервера",
-        "default_ping_url": constants.DEFAULT_AUTO_PING_URL,
-    },
-    "bi": {
-        "key": "auto:bi",
-        "contour": "bi",
-        "default_title": "⚡ Авто · БЕЛЫЙ ИНТЕРНЕТ",
-        "default_badge": "Автовыбор сервера",
-        "default_ping_url": constants.DEFAULT_AUTO_PING_URL,
-    },
 }
 
 
@@ -219,83 +198,6 @@ def _parse_json_dict(raw: object) -> dict[str, Any]:
         except Exception:
             return {}
     return {}
-
-
-def normalize_auto_cards_dict(raw_data: object) -> dict[str, dict[str, str]]:
-    """Normalize stored auto cards config with defaults."""
-    data = _parse_json_dict(raw_data)
-
-    out: dict[str, dict[str, str]] = {}
-    for scope, meta in AUTO_CARD_DEFAULTS.items():
-        entry = data.get(scope) if isinstance(data.get(scope), dict) else {}
-        raw_mode = str(entry.get("mode") or "").strip().lower()
-        mode = raw_mode if raw_mode in constants.VALID_SUB_AUTO_MODES else constants.DEFAULT_SUB_AUTO_MODE
-        title = str(entry.get("title") or "").strip()[:120] or meta["default_title"]
-        badge_raw = entry.get("badge")
-        badge = meta["default_badge"] if badge_raw is None else str(badge_raw).strip()[:30]
-        ping_url = str(entry.get("ping_url") or "").strip()[:300] or constants.DEFAULT_AUTO_PING_URL
-        out[scope] = {
-            "key": meta["key"],
-            "contour": meta["contour"],
-            "default_title": meta["default_title"],
-            "default_badge": meta["default_badge"],
-            "default_ping_url": meta["default_ping_url"],
-            "mode": mode,
-            "title": title,
-            "badge": badge,
-            "ping_url": ping_url,
-        }
-    return out
-
-
-async def load_auto_cards_config(session: AsyncSession) -> dict[str, dict[str, str]]:
-    """Load per-contour Auto cards config from SystemSetting."""
-    raw_cfg = await get_system_setting(session, AUTO_CARDS_SETTING_KEY, None)
-    return normalize_auto_cards_dict(raw_cfg)
-
-
-async def save_auto_cards_config(
-    session: AsyncSession,
-    cards_patch: dict[str, dict[str, Any]],
-    *,
-    updated_by: int | None = None,
-) -> dict[str, dict[str, str]]:
-    """Persist per-contour Auto cards config."""
-    current = await load_auto_cards_config(session)
-    merged: dict[str, dict[str, str]] = {}
-    for scope, meta in AUTO_CARD_DEFAULTS.items():
-        cur_item = current[scope]
-        patch_item = cards_patch.get(scope) if isinstance(cards_patch.get(scope), dict) else {}
-        raw_mode = patch_item.get("mode")
-        mode = (
-            str(raw_mode).strip().lower()
-            if raw_mode is not None and str(raw_mode).strip().lower() in constants.VALID_SUB_AUTO_MODES
-            else cur_item["mode"]
-        )
-        raw_title = patch_item.get("title")
-        title = (
-            (str(raw_title).strip()[:120] or meta["default_title"])
-            if raw_title is not None
-            else cur_item["title"]
-        )
-        raw_badge = patch_item.get("badge")
-        badge = str(raw_badge).strip()[:30] if raw_badge is not None else cur_item["badge"]
-        raw_ping = patch_item.get("ping_url")
-        ping_url = (
-            (str(raw_ping).strip()[:300] or meta["default_ping_url"])
-            if raw_ping is not None
-            else cur_item["ping_url"]
-        )
-        merged[scope] = {
-            "mode": mode,
-            "title": title,
-            "badge": badge,
-            "ping_url": ping_url,
-        }
-
-    encoded = json.dumps(merged, ensure_ascii=False, separators=(",", ":"))
-    await set_system_setting(session, AUTO_CARDS_SETTING_KEY, encoded, updated_by=updated_by)
-    return normalize_auto_cards_dict(merged)
 
 
 def build_stubs_payload(raw_overrides: object) -> list[dict[str, Any]]:
@@ -486,28 +388,6 @@ def _sanitize_bi_preset_text(value: object, *, max_len: int) -> str:
     return clean.strip()[:max_len]
 
 
-def _sanitize_bi_preset_icon(value: object) -> str:
-    clean = str(value or "")
-    for ch in ("?", "&", "\r", "\n"):
-        clean = clean.replace(ch, "")
-    clean = clean.strip()[:16]
-    if len(clean) == 2 and clean.isascii() and clean.isalpha():
-        code = clean.upper()
-        return chr(0x1F1E6 + ord(code[0]) - ord("A")) + chr(0x1F1E6 + ord(code[1]) - ord("A"))
-    return clean
-
-
-def compose_bi_preset_display_title(icon: object, title: object) -> str:
-    """Combine optional preset icon (emoji/flag) and title without duplicating the prefix."""
-    clean_icon = _sanitize_bi_preset_icon(icon)
-    clean_title = _sanitize_bi_preset_text(title, max_len=60)
-    if not clean_title:
-        return ""
-    if not clean_icon or clean_title.startswith(clean_icon):
-        return clean_title
-    return f"{clean_icon} {clean_title}"[:60]
-
-
 def normalize_bi_presets_dict(raw_data: object) -> dict[str, Any]:
     """Normalize stored server-side BI auto presets config with defaults."""
     data = _parse_json_dict(raw_data)
@@ -533,28 +413,11 @@ def normalize_bi_presets_dict(raw_data: object) -> dict[str, Any]:
             else bool(spec["default_enabled"])
         )
         raw_title = entry.get("title")
-        if "icon" in entry and entry["icon"] is not None:
-            icon = _sanitize_bi_preset_icon(entry["icon"])
-            title = (
-                _sanitize_bi_preset_text(raw_title, max_len=60) or spec["default_title"]
-                if raw_title is not None
-                else spec["default_title"]
-            )
-        elif raw_title is not None:
-            parsed_title = _sanitize_bi_preset_text(raw_title, max_len=60)
-            def_icon = str(spec["default_icon"])
-            if not parsed_title:
-                icon = def_icon
-                title = spec["default_title"]
-            elif def_icon and parsed_title.startswith(f"{def_icon} "):
-                icon = def_icon
-                title = parsed_title[len(def_icon) :].strip() or spec["default_title"]
-            else:
-                icon = ""
-                title = parsed_title
-        else:
-            icon = str(spec["default_icon"])
-            title = spec["default_title"]
+        title = (
+            _sanitize_bi_preset_text(raw_title, max_len=60) or spec["default_title"]
+            if raw_title is not None
+            else spec["default_title"]
+        )
         raw_badge = entry.get("badge")
         badge = (
             _sanitize_bi_preset_text(raw_badge, max_len=30)
@@ -579,13 +442,11 @@ def normalize_bi_presets_dict(raw_data: object) -> dict[str, Any]:
                 "key": spec["key"],
                 "label": spec["label"],
                 "enabled": card_enabled,
-                "icon": icon,
                 "title": title,
                 "badge": badge,
                 "address": address,
                 "profile": profile,
                 "default_enabled": spec["default_enabled"],
-                "default_icon": spec["default_icon"],
                 "default_title": spec["default_title"],
                 "default_badge": spec["default_badge"],
                 "default_address": spec["default_address"],
@@ -645,11 +506,6 @@ async def save_bi_presets_config(
             if "enabled" in p and p["enabled"] is not None
             else bool(cur["enabled"])
         )
-        c_icon = (
-            _sanitize_bi_preset_icon(p["icon"])
-            if "icon" in p and p["icon"] is not None
-            else cur["icon"]
-        )
         c_title = (
             _sanitize_bi_preset_text(p["title"], max_len=60) or spec["default_title"]
             if "title" in p and p["title"] is not None
@@ -679,17 +535,15 @@ async def save_bi_presets_config(
         if c_enabled:
             enabled_count += 1
             if next_enabled:
-                display_title = compose_bi_preset_display_title(c_icon, c_title)
-                label_key = (display_title.lower(), _normalize_bi_preset_badge_for_dedup(c_badge))
+                label_key = (c_title.lower(), _normalize_bi_preset_badge_for_dedup(c_badge))
                 if label_key in seen_enabled_labels:
                     raise ValueError(
-                        f"Дублируется название и бейдж у включённых карточек: «{display_title}»"
+                        f"Дублируется название и бейдж у включённых карточек: «{c_title}»"
                     )
                 seen_enabled_labels.add(label_key)
 
         merged_cards[slot] = {
             "enabled": c_enabled,
-            "icon": c_icon,
             "title": c_title,
             "badge": c_badge,
             "address": c_addr,

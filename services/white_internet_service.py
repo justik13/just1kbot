@@ -1882,9 +1882,6 @@ class WhiteInternetService:
         path: str = DEFAULT_WHITE_INTERNET_PATH,
         relays: list[dict] | None = None,
         include_direct_hub: bool = True,
-        direct_hub_tag: str | None = None,
-        direct_hub_badge: str | None = None,
-        default_relay_badge: str | None = None,
         relay_names: dict[str, str] | None = None,
         relay_badges: dict[str, str] | None = None,
         cdn_type: str = "cdn_yandex",
@@ -1904,19 +1901,8 @@ class WhiteInternetService:
         links: list[str] = []
 
         if include_direct_hub:
-            hub_tag_str = (
-                direct_hub_tag.strip()
-                if direct_hub_tag and isinstance(direct_hub_tag, str) and direct_hub_tag.strip()
-                else texts.WL_VLESS_TAG
-            )
-            hub_tag_str = WhiteInternetService._ensure_country_flag(hub_tag_str, "ru")
-            if direct_hub_badge and isinstance(direct_hub_badge, str) and direct_hub_badge.strip().lower() == "none":
-                final_badge = None
-            elif direct_hub_badge and isinstance(direct_hub_badge, str) and direct_hub_badge.strip():
-                final_badge = direct_hub_badge.strip()
-            else:
-                final_badge = None
-            hub_tag_formatted = WhiteInternetService._format_vless_tag(hub_tag_str, final_badge)
+            hub_tag_str = WhiteInternetService._ensure_country_flag(texts.WL_VLESS_TAG, "ru")
+            hub_tag_formatted = WhiteInternetService._format_vless_tag(hub_tag_str, None)
             standalone_path = direct_hub_path or (
                 f"{base}/turboflare" if str(cdn_type or "").strip().lower() == "cdn_turboflare" else f"{base}/default"
             )
@@ -1945,9 +1931,6 @@ class WhiteInternetService:
                     r_badge = None if val.lower() == "none" else val
                 elif r.get("server_description") and str(r.get("server_description")).strip():
                     val = str(r.get("server_description")).strip()
-                    r_badge = None if val.lower() == "none" else val
-                elif default_relay_badge and isinstance(default_relay_badge, str) and default_relay_badge.strip():
-                    val = default_relay_badge.strip()
                     r_badge = None if val.lower() == "none" else val
                 else:
                     r_badge = None

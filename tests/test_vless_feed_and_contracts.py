@@ -231,198 +231,8 @@ def test_resolve_client_fingerprint_variants():
     assert resolve_client_fingerprint(None, default="safari") == DEFAULT_VLESS_TLS_FINGERPRINT
 
 
-def test_normalize_auto_cards_dict():
-    from config.constants import DEFAULT_SUB_AUTO_MODE
-    from services.subscription_ui_config import AUTO_CARD_DEFAULTS, normalize_auto_cards_dict
-
-    cfg = normalize_auto_cards_dict(
-        {
-            "standard": {
-                "mode": "admins",
-                "title": "X" * 150,
-                "badge": "",
-                "ping_url": "https://example.com/" + ("a" * 320),
-            },
-            "bi": {
-                "mode": "all",
-                "title": "",
-                "badge": None,
-                "ping_url": "",
-            },
-        }
-    )
-
-    assert cfg["standard"]["mode"] == DEFAULT_SUB_AUTO_MODE
-    assert len(cfg["standard"]["title"]) == 120
-    assert cfg["standard"]["badge"] == ""
-    assert len(cfg["standard"]["ping_url"]) == 300
-
-    assert cfg["bi"]["mode"] == "all"
-    assert cfg["bi"]["title"] == AUTO_CARD_DEFAULTS["bi"]["default_title"]
-    assert cfg["bi"]["badge"] == AUTO_CARD_DEFAULTS["bi"]["default_badge"]
-    assert cfg["bi"]["ping_url"] == AUTO_CARD_DEFAULTS["bi"]["default_ping_url"]
-
-
-def test_build_standard_auto_card_limits_and_multi_tier():
-    from config.constants import AUTO_MAX_OUTBOUNDS
-    from config.enums import ServerHealthState, ServerLifecycleStatus
-    from database.models import Server, VlessSubscription
-    from services.subscription_auto_builder import build_standard_auto_card
-
-    sub = VlessSubscription(uuid="11111111-2222-3333-4444-555555555555")
-    hubs = [
-        Server(
-            id=i,
-            name=f"RU-{i}",
-            role="ru_hub",
-            is_active=True,
-            health_state=ServerHealthState.ONLINE,
-            lifecycle_status=ServerLifecycleStatus.ACTIVE,
-            extra_data={
-                "role": "ru_hub",
-                "domain": f"ru{i}.example.com",
-                "vless_port": 443,
-                "fp": "hellochrome_155",
-            },
-        )
-        for i in range(1, 4)
-    ]
-    exits = [
-        Server(
-            id=10 + i,
-            name=f"Exit-{i}",
-            role="exit_node",
-            is_active=True,
-            health_state=ServerHealthState.ONLINE,
-            lifecycle_status=ServerLifecycleStatus.ACTIVE,
-            extra_data={"role": "exit_node", "location_code": f"e{i}"},
-        )
-        for i in range(1, 5)
-    ]
-
-    assert build_standard_auto_card(sub, [hubs[0]], exits) is None
-
-    card_incy = build_standard_auto_card(
-        sub,
-        hubs,
-        exits,
-        client_type="incy",
-        server_description="Тест + канал",
-    )
-    assert card_incy is not None
-    assert card_incy["meta"] == {"serverDescription": "Тест + канал"}
-    proxy_obs = [ob for ob in card_incy["outbounds"] if ob["tag"].startswith("proxy-")]
-    assert 2 <= len(proxy_obs) <= AUTO_MAX_OUTBOUNDS
-    assert all(ob["streamSettings"]["tlsSettings"]["fingerprint"] == "hellochrome_155" for ob in proxy_obs)
-    assert card_incy["routing"]["balancers"][0]["strategy"]["type"] == "leastLoad"
-
-    card_happ = build_standard_auto_card(sub, hubs, exits, client_type="happ")
-    assert card_happ is not None
-    happ_proxy_obs = [ob for ob in card_happ["outbounds"] if ob["tag"].startswith("proxy-")]
-    assert all(ob["streamSettings"]["tlsSettings"]["fingerprint"] == "firefox" for ob in happ_proxy_obs)
-
-
-def test_build_bi_auto_card_and_subscription_json_array_plus_b64():
-    import base64
-    import json
-
-    from config.constants import AUTO_MAX_OUTBOUNDS
-    from config.enums import ServerHealthState, ServerLifecycleStatus
-    from database.models import Server, WhiteInternetSubscription
-    from services.subscription_auto_builder import (
-        build_bi_auto_card,
-        build_subscription_json_array,
-    )
-    from services.white_internet_service import WhiteInternetService
-
-    wi = WhiteInternetSubscription(uuid="22222222-3333-4444-5555-666666666666")
-    hubs = [
-        Server(
-            id=i,
-            name=f"BI-RU-{i}",
-            role="ru_hub",
-            is_active=True,
-            health_state=ServerHealthState.ONLINE,
-            lifecycle_status=ServerLifecycleStatus.ACTIVE,
-            extra_data={
-                "role": "ru_hub",
-                "cdn_domains": {
-                    "cdn_yandex": f"ya{i}.example.com",
-                    "cdn_turboflare": f"tf{i}.example.com",
-                },
-                "secret_base_path": "/assets/v1",
-                "wi_fp": "hellochrome_155",
-                "xhttp_locations": [
-                    {"cdn": "cdn_yandex", "location_code": "nl", "path": f"/assets/v1/ya-{i}"},
-                    {"cdn": "cdn_turboflare", "location_code": "nl", "path": f"/assets/v1/tf-{i}"},
-                ],
-            },
-        )
-        for i in range(1, 3)
-    ]
-    exits = [
-        Server(
-            id=20,
-            name="NL",
-            role="exit_node",
-            is_active=True,
-            health_state=ServerHealthState.ONLINE,
-            lifecycle_status=ServerLifecycleStatus.ACTIVE,
-            extra_data={"role": "exit_node", "location_code": "nl"},
-        )
-    ]
-
-    auto_card = build_bi_auto_card(wi, hubs, exits, client_type="incy")
-    assert auto_card is not None
-    bi_proxy_obs = [ob for ob in auto_card["outbounds"] if ob["tag"].startswith("proxy-bi-")]
-    assert 2 <= len(bi_proxy_obs) <= AUTO_MAX_OUTBOUNDS
-    ya_extra, _, _ = WhiteInternetService.resolve_xhttp_client_params(
-        cdn_type="cdn_yandex", node_extra=hubs[0].extra_data, client_type="incy"
-    )
-    assert any(ob["streamSettings"]["xhttpSettings"]["extra"] == ya_extra for ob in bi_proxy_obs)
-    assert all("vnext" not in ob["settings"] for ob in bi_proxy_obs)
-    assert all("scMaxConcurrentPosts" not in ob["streamSettings"]["xhttpSettings"]["extra"] for ob in bi_proxy_obs)
-
-    desc_text = "ab>"
-    desc_b64 = base64.b64encode(desc_text.encode("utf-8")).decode("ascii")
-    assert "+" in desc_b64
-    manual_link = (
-        "vless://33333333-4444-5555-6666-777777777777@edge.example.com:443"
-        f"?security=tls&type=tcp&sni=edge.example.com&fp=hellochrome_155#Edge?serverDescription={desc_b64}"
-    )
-
-    incy_payload = json.loads(
-        build_subscription_json_array(ordered_items=[auto_card, manual_link], is_happ=False)
-    )
-    assert len(incy_payload) == 2
-    assert incy_payload[1]["remarks"] == "Edge"
-    assert incy_payload[1]["meta"] == {"serverDescription": desc_text}
-    assert incy_payload[1]["outbounds"][0]["streamSettings"]["tlsSettings"]["fingerprint"] == "hellochrome_155"
-
-    happ_payload = json.loads(
-        build_subscription_json_array(ordered_items=[auto_card, manual_link], is_happ=True)
-    )
-    assert happ_payload[1]["outbounds"][0]["streamSettings"]["tlsSettings"]["fingerprint"] == "firefox"
-
-    stub_link = _make_inline_stub("Белый интернет: лимит исчерпан", "Продлите пакет")
-    stub_payload = json.loads(
-        build_subscription_json_array(ordered_items=[stub_link, auto_card], is_happ=True)
-    )
-    stub_ob = stub_payload[0]["outbounds"][0]
-    assert stub_ob["streamSettings"]["security"] == "none"
-    assert "tlsSettings" not in stub_ob["streamSettings"]
-    assert "vnext" not in stub_ob["settings"]
-    assert "flow" not in stub_ob["settings"]
-    assert stub_ob["settings"]["encryption"] == "none"
-    assert stub_ob["settings"]["address"]
-    assert stub_ob["settings"]["port"]
-    assert stub_ob["settings"]["id"]
-    assert stub_payload[0]["meta"] == {"serverDescription": "Продлите пакет"}
-
-
 def test_bi_presets_normalize_and_address_validation():
     from services.subscription_ui_config import (
-        compose_bi_preset_display_title,
         is_valid_bi_preset_address,
         normalize_bi_presets_dict,
     )
@@ -441,29 +251,39 @@ def test_bi_presets_normalize_and_address_validation():
         {
             "enabled": True,
             "cards": {
-                "primary": {"icon": "nl", "title": "Основная", "badge": "Автовыбор", "address": ""},
-                "backup": {"icon": "", "title": "Резерв", "badge": "", "address": "127.0.0.1"},
-                "backup2": {"title": "🌐 Резерв 2", "profile": "fast"},
+                "primary": {"icon": "🛡️", "title": "Авто БС", "badge": "Автовыбор", "address": ""},
+                "backup": {"icon": "nl", "title": "Резерв", "badge": "", "address": "127.0.0.1"},
+                "backup2": {"profile": "fast"},
             },
         }
     )
     assert cfg["enabled"] is True
     by_slot = {c["slot"]: c for c in cfg["cards"]}
-    assert by_slot["primary"]["icon"] == "🇳🇱"
-    assert compose_bi_preset_display_title(by_slot["primary"]["icon"], by_slot["primary"]["title"]) == "🇳🇱 Основная"
-    assert by_slot["backup"]["icon"] == ""
+    assert "icon" not in by_slot["primary"]
+    assert "default_icon" not in by_slot["primary"]
+    assert by_slot["primary"]["title"] == "Авто БС"
+    assert "icon" not in by_slot["backup"]
     assert by_slot["backup"]["address"] == "188.72.112.2"
-    assert by_slot["backup2"]["icon"] == "🌐"
+    assert "icon" not in by_slot["backup2"]
     assert by_slot["backup2"]["title"] == "Резерв 2"
     assert by_slot["backup2"]["profile"] == "fast"
 
+    import urllib.parse
 
-def test_generate_bi_preset_link_and_json_conversion():
+    from services.vless_subscription_service import VlessSubscriptionService
+
+    assert VlessSubscriptionService._build_vless_fragment("🌐", "Node") == "Node"
+    assert VlessSubscriptionService._build_vless_fragment(None, "Node") == "Node"
+    assert urllib.parse.unquote(
+        VlessSubscriptionService._build_vless_fragment("🇪🇪", "Эстония")
+    ) == "🇪🇪 Эстония"
+
+
+def test_generate_bi_preset_link():
     import json
     import urllib.parse
 
     from database.models import WhiteInternetSubscription
-    from services.subscription_auto_builder import build_subscription_json_array
     from services.white_internet_service import WhiteInternetService
 
     wi = WhiteInternetSubscription(uuid="44444444-5555-6666-7777-888888888888")
@@ -473,7 +293,7 @@ def test_generate_bi_preset_link_and_json_conversion():
         cdn_domain="cdn.just1k.pro",
         path="/assets_test",
         default_path="/assets_custom/default",
-        title="🚀 Резерв 2",
+        title="Резерв 2",
         badge="Ускоренный",
         address_override="188.72.112.2",
         profile="fast",
@@ -495,7 +315,7 @@ def test_generate_bi_preset_link_and_json_conversion():
         wi,
         cdn_domain="cdn.just1k.pro",
         path="/assets_test",
-        title="🌐 Основная",
+        title="Основная",
         badge="none",
         address_override="127.0.0.1",
         profile="prod",
@@ -505,15 +325,6 @@ def test_generate_bi_preset_link_and_json_conversion():
     assert safe_parsed.hostname == "cdn.just1k.pro"
     assert "host" not in safe_qs
     assert "serverDescription=" not in safe_parsed.fragment
-
-    # JSON array conversion preserves address override and xhttpSettings.host
-    json_items = json.loads(build_subscription_json_array(ordered_items=[fast_link], is_happ=False))
-    assert len(json_items) == 1
-    ob = json_items[0]["outbounds"][0]
-    assert ob["settings"]["address"] == "188.72.112.2"
-    assert ob["streamSettings"]["tlsSettings"]["serverName"] == "cdn.just1k.pro"
-    assert ob["streamSettings"]["xhttpSettings"]["host"] == "cdn.just1k.pro"
-    assert ob["streamSettings"]["xhttpSettings"]["path"] == "/assets_custom/default"
 
 
 def test_bi_xhttp_link_entries_presets_multihub_and_failsafe(monkeypatch):
@@ -609,14 +420,13 @@ def test_bi_xhttp_link_entries_presets_multihub_and_failsafe(monkeypatch):
     )
     assert hidden_entries == []
 
-    # sort_subscription_entries places unranked auto:bi before bi:preset:* when BI is above Standard
+    # sort_subscription_entries preserves custom order and appends unranked items
     sorted_items = VlessSubscriptionService.sort_subscription_entries(
         [
             ("exit:26:standard", "std"),
             ("bi:preset:primary", "bp1"),
-            ("auto:bi", "autobi"),
+            ("bi:preset:backup", "bp2"),
         ],
         ["bi:preset:primary", "exit:26:standard"],
-        fallback_first_keys={"auto:standard", "auto:bi"},
     )
-    assert sorted_items == ["autobi", "bp1", "std"]
+    assert sorted_items == ["bp1", "std", "bp2"]

@@ -336,7 +336,6 @@ def merge_v2_extra_data(
         "bridge_uuid",
         "modules",
         "module_errors",
-        "sni_routes",
         "xhttp_locations",
         "inbounds",
         "disk_usage",
@@ -401,10 +400,7 @@ def merge_v2_extra_data(
     node_links = _pick("links")
     if isinstance(node_links, dict):
         merged["links"] = node_links
-        if "sni_routes" not in merged or not isinstance(merged.get("sni_routes"), list):
-            std_sec = node_links.get("standard")
-            if isinstance(std_sec, dict) and isinstance(std_sec.get("sni_routes"), list):
-                merged["sni_routes"] = std_sec["sni_routes"]
+    merged.pop("sni_routes", None)
 
     return merged
 

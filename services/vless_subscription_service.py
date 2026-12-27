@@ -115,17 +115,13 @@ class VlessSubscriptionService:
     def sort_subscription_entries(
         entries: list[tuple[str | None, Any]],
         custom_order: list[str] | None,
-        *,
-        fallback_first_keys: set[str] | None = None,
     ) -> list[Any]:
-        """Sort keyed feed items preserving custom order and placing unranked Auto cards above their contour."""
+        """Sort keyed feed items preserving custom order and appending unranked/unkeyed items."""
         if not custom_order:
             return [payload for _, payload in entries]
         rank_map = {key: idx for idx, key in enumerate(custom_order)}
-        first_keys = fallback_first_keys or set()
 
         ranked: list[tuple[str | None, Any]] = []
-        unranked_auto: list[tuple[str | None, Any]] = []
         unranked_rest: list[tuple[str | None, Any]] = []
         unkeyed: list[tuple[str | None, Any]] = []
 
@@ -135,45 +131,11 @@ class VlessSubscriptionService:
                 unkeyed.append(item)
             elif route_key in rank_map:
                 ranked.append(item)
-            elif route_key in first_keys:
-                unranked_auto.append(item)
             else:
                 unranked_rest.append(item)
 
         ranked.sort(key=lambda item: rank_map[item[0]])  # type: ignore[index]
-        ordered: list[tuple[str | None, Any]] = [*ranked, *unranked_rest]
-
-        for auto_key, auto_payload in unranked_auto:
-            if auto_key == "auto:standard":
-                ins = next(
-                    (i for i, (k, _) in enumerate(ordered) if k and k.endswith(":standard")),
-                    0,
-                )
-            elif auto_key == "auto:bi":
-                ins = next(
-                    (
-                        i
-                        for i, (k, _) in enumerate(ordered)
-                        if k
-                        and (
-                            k.startswith("bi:preset:")
-                            or k.endswith((":cdn_yandex", ":cdn_turboflare"))
-                        )
-                    ),
-                    None,
-                )
-                if ins is None:
-                    std_positions = [
-                        i
-                        for i, (k, _) in enumerate(ordered)
-                        if k == "auto:standard" or (k and k.endswith(":standard"))
-                    ]
-                    ins = (std_positions[-1] + 1) if std_positions else 0
-            else:
-                ins = 0
-            ordered.insert(ins, (auto_key, auto_payload))
-
-        return [payload for _, payload in [*ordered, *unkeyed]]
+        return [payload for _, payload in [*ranked, *unranked_rest, *unkeyed]]
 
     @staticmethod
     def _build_vless_fragment(
@@ -181,7 +143,9 @@ class VlessSubscriptionService:
         raw_name: str,
         badge_raw: str | None = None,
     ) -> str:
-        clean_flag = (flag or "🌐").strip()
+        clean_flag = (flag or "").strip()
+        if clean_flag == "🌐":
+            clean_flag = ""
         clean_name = str(raw_name or "")
         clean_name = re.sub(r"(?i)\s*\bexit\b", "", clean_name)
         for ch in ("?", "&", "\r", "\n"):
@@ -257,48 +221,25 @@ class VlessSubscriptionService:
         )
 
     @staticmethod
-    def select_standard_hubs(
+    def select_standard_hub(
         ru_hubs: list[Server],
         eff_uuid: str,
-    ) -> tuple[Server | None, list[Server], list[Server]]:
-        """Return (primary_prod_hub, manual_selected_hubs, all_eligible_hubs)."""
-        eligible = list(ru_hubs)
-        if not eligible:
-            return None, [], []
+    ) -> Server | None:
+        """Select a deterministic healthy RU hub for Standard VLESS links."""
+        if not ru_hubs:
+            return None
 
         def _is_hub_healthy(srv: Server) -> bool:
             return not has_server_ingress_problem(srv) and not has_server_bridge_problem(srv)
 
         healthy_pool = (
-            [s for s in eligible if _is_hub_healthy(s) and get_server_load_score(s) < 85.0]
-            or [s for s in eligible if _is_hub_healthy(s)]
-            or [s for s in eligible if get_server_load_score(s) < 85.0]
-            or eligible
+            [s for s in ru_hubs if _is_hub_healthy(s) and get_server_load_score(s) < 85.0]
+            or [s for s in ru_hubs if _is_hub_healthy(s)]
+            or [s for s in ru_hubs if get_server_load_score(s) < 85.0]
+            or ru_hubs
         )
         hub_idx = int(hashlib.md5(eff_uuid.encode()).hexdigest(), 16) % len(healthy_pool)
-        primary_hub = healthy_pool[hub_idx]
-        return primary_hub, [primary_hub], eligible
-
-    @staticmethod
-    def extract_sni_routes(extra: dict) -> list[dict[str, str]]:
-        raw = extra.get("sni_routes")
-        if not isinstance(raw, list):
-            links_d = extra.get("links")
-            if isinstance(links_d, dict):
-                std_d = links_d.get("standard")
-                if isinstance(std_d, dict):
-                    raw = std_d.get("sni_routes")
-        if not isinstance(raw, list):
-            return []
-        routes: list[dict[str, str]] = []
-        for item in raw:
-            if not isinstance(item, dict):
-                continue
-            sni = str(item.get("sni") or "").strip().lower()
-            bridge_code = str(item.get("bridge_code") or "").strip().lower()
-            if sni and bridge_code and _FQDN_REGEX.match(sni):
-                routes.append({"sni": sni, "bridge_code": bridge_code})
-        return routes
+        return healthy_pool[hub_idx]
 
     @staticmethod
     def generate_vless_link_entries(
@@ -324,7 +265,7 @@ class VlessSubscriptionService:
             role = get_server_role(srv)
             if role == "ru_hub":
                 srv_extra = srv.extra_data if isinstance(srv.extra_data, dict) else {}
-                srv_domain = str(srv_extra.get("domain") or srv_extra.get("vless_domain") or "").strip().lower()
+                srv_domain = str(srv_extra.get("domain") or "").strip().lower()
                 if srv_domain and _FQDN_REGEX.match(srv_domain):
                     ru_hubs.append(srv)
             elif role == "exit_node":
@@ -345,69 +286,64 @@ class VlessSubscriptionService:
         seen_links: set[str] = set()
         eff_uuid = client_uuid or subscription.uuid
 
-        _primary_hub, selected_hubs, _eligible_hubs = VlessSubscriptionService.select_standard_hubs(
-            ru_hubs, eff_uuid
-        )
+        hub = VlessSubscriptionService.select_standard_hub(ru_hubs, eff_uuid)
+        if hub is None:
+            return []
 
-        for hub in selected_hubs:
-            hub_extra = hub.extra_data if isinstance(hub.extra_data, dict) else {}
-            port, fp = VlessSubscriptionService.resolve_port_and_fp(hub_extra, client_type=client_type)
-            frag_cfg = VlessSubscriptionService.resolve_fragment_settings(hub_extra)
-            domain = str(hub_extra.get("domain") or hub_extra.get("vless_domain") or "").strip().lower()
-            if not domain or not _FQDN_REGEX.match(domain):
-                continue
-            sni_routes = VlessSubscriptionService.extract_sni_routes(hub_extra)
-            route_by_code = {r["bridge_code"]: r["sni"] for r in sni_routes}
+        hub_extra = hub.extra_data if isinstance(hub.extra_data, dict) else {}
+        port, fp = VlessSubscriptionService.resolve_port_and_fp(hub_extra, client_type=client_type)
+        frag_cfg = VlessSubscriptionService.resolve_fragment_settings(hub_extra)
+        domain = str(hub_extra.get("domain") or "").strip().lower()
+        if not domain or not _FQDN_REGEX.match(domain):
+            return []
 
-            if active_exits:
-                seen_loc_codes: set[str] = set()
-                for ex in active_exits:
-                    ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
-                    if ex_extra.get("in_standard") is False:
-                        continue
-                    loc_code = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
-                    if loc_code in seen_loc_codes and getattr(ex, "id", None) is not None:
-                        loc_code = f"{loc_code}-{ex.id}"
-                    seen_loc_codes.add(loc_code)
-                    fragment = VlessSubscriptionService._build_vless_fragment(
-                        ex.country_flag,
-                        ex_extra.get("vless_name") or ex.name,
-                        ex_extra.get("server_description"),
-                    )
-                    explicit_sni = str(ex_extra.get("std_sni") or "").strip().lower()
-                    target_sni = explicit_sni or route_by_code.get(loc_code, "") or domain
-                    try:
-                        loc_uuid = str(uuid.uuid5(uuid.UUID(eff_uuid), loc_code))
-                    except Exception:
-                        loc_uuid = eff_uuid
-                    query = VlessSubscriptionService._append_fragment_query(
-                        f"encryption=none&security=tls&sni={target_sni}&alpn=http/1.1&fp={fp}"
-                        f"&type=tcp&flow=xtls-rprx-vision",
-                        frag_cfg,
-                        client_type=client_type,
-                    )
-                    link = f"vless://{loc_uuid}@{domain}:{port}?{query}#{fragment}"
-                    if link not in seen_links:
-                        seen_links.add(link)
-                        ex_id = getattr(ex, "id", None)
-                        route_key = f"exit:{int(ex_id)}:standard" if ex_id is not None else None
-                        entries.append((route_key, link))
-            else:
+        if active_exits:
+            seen_loc_codes: set[str] = set()
+            for ex in active_exits:
+                ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
+                if ex_extra.get("in_standard") is False:
+                    continue
+                loc_code = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
+                if loc_code in seen_loc_codes and getattr(ex, "id", None) is not None:
+                    loc_code = f"{loc_code}-{ex.id}"
+                seen_loc_codes.add(loc_code)
                 fragment = VlessSubscriptionService._build_vless_fragment(
-                    hub.country_flag,
-                    hub_extra.get("vless_name") or hub.name,
-                    hub_extra.get("server_description"),
+                    ex.country_flag,
+                    ex_extra.get("vless_name") or ex.name,
+                    ex_extra.get("server_description"),
                 )
+                try:
+                    loc_uuid = str(uuid.uuid5(uuid.UUID(eff_uuid), loc_code))
+                except Exception:
+                    loc_uuid = eff_uuid
                 query = VlessSubscriptionService._append_fragment_query(
                     f"encryption=none&security=tls&sni={domain}&alpn=http/1.1&fp={fp}"
                     f"&type=tcp&flow=xtls-rprx-vision",
                     frag_cfg,
                     client_type=client_type,
                 )
-                link = f"vless://{eff_uuid}@{domain}:{port}?{query}#{fragment}"
+                link = f"vless://{loc_uuid}@{domain}:{port}?{query}#{fragment}"
                 if link not in seen_links:
                     seen_links.add(link)
-                    entries.append((None, link))
+                    ex_id = getattr(ex, "id", None)
+                    route_key = f"exit:{int(ex_id)}:standard" if ex_id is not None else None
+                    entries.append((route_key, link))
+        else:
+            fragment = VlessSubscriptionService._build_vless_fragment(
+                hub.country_flag,
+                hub_extra.get("vless_name") or hub.name,
+                hub_extra.get("server_description"),
+            )
+            query = VlessSubscriptionService._append_fragment_query(
+                f"encryption=none&security=tls&sni={domain}&alpn=http/1.1&fp={fp}"
+                f"&type=tcp&flow=xtls-rprx-vision",
+                frag_cfg,
+                client_type=client_type,
+            )
+            link = f"vless://{eff_uuid}@{domain}:{port}?{query}#{fragment}"
+            if link not in seen_links:
+                seen_links.add(link)
+                entries.append((None, link))
 
         return entries
 
@@ -480,7 +416,8 @@ class VlessSubscriptionService:
                         loc_code = f"{loc_code}-{ex.id}"
                     if getattr(ex, "id", None) is not None:
                         loc_code_to_exit_id[loc_code] = int(ex.id)
-                    flag = (ex.country_flag or "🌐").strip()
+                    raw_flag = (ex.country_flag or "").strip()
+                    flag = "" if raw_flag == "🌐" else raw_flag
                     raw_name = str(ex_extra.get("vless_name") or ex.name or loc_code).strip()
                     raw_name = re.sub(r"(?i)\s*\bexit\b", "", raw_name)
                     for ch in ("?", "&", "\r", "\n"):
@@ -534,25 +471,20 @@ class VlessSubscriptionService:
 
         preset_entries: list[tuple[str | None, str]] = []
         if wants_yandex_presets:
-            from services.subscription_ui_config import compose_bi_preset_display_title
-
             raw_cards = bi_presets_cfg.get("cards") if isinstance(bi_presets_cfg, dict) else []
             for card in raw_cards or []:
                 if not isinstance(card, dict) or not card.get("enabled"):
                     continue
                 route_key = str(card.get("key") or "").strip() or None
-                display_title = compose_bi_preset_display_title(
-                    card.get("icon"),
-                    card.get("title"),
-                )
-                if not display_title:
+                title = str(card.get("title") or "").strip()
+                if not title:
                     continue
                 lk = WhiteInternetService.generate_bi_preset_link(
                     subscription,
                     cdn_domain=default_cdn,
                     path=base_path,
                     default_path=yandex_default_path,
-                    title=display_title,
+                    title=title,
                     badge=card.get("badge"),
                     address_override=str(card.get("address") or "").strip(),
                     profile=str(card.get("profile") or "prod").strip().lower(),

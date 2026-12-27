@@ -72,33 +72,8 @@ class AddNodePayload(BaseModel):
     country_flag: str | None = Field(default=None, max_length=10)
 
 
-def _validate_http_url_ascii(value: str | None) -> str | None:
-    if value is None:
-        return None
-    clean = value.strip()
-    if not clean:
-        return ""
-    lowered = clean.lower()
-    if not lowered.startswith(("https://", "http://")) or not clean.isascii():
-        raise ValueError("URL должен начинаться с http:// или https:// (ASCII)")
-    return clean
-
-
-class AutoCardConfigPatch(BaseModel):
-    mode: Literal["off", "all"] | None = None
-    title: str | None = Field(default=None, max_length=120)
-    badge: str | None = Field(default=None, max_length=30)
-    ping_url: str | None = Field(default=None, max_length=300)
-
-    @field_validator("ping_url")
-    @classmethod
-    def check_ping_url(cls, value: str | None) -> str | None:
-        return _validate_http_url_ascii(value)
-
-
 class BiPresetCardPatch(BaseModel):
     enabled: bool | None = None
-    icon: str | None = Field(default=None, max_length=16)
     title: str | None = Field(default=None, max_length=60)
     badge: str | None = Field(default=None, max_length=30)
     address: str | None = Field(default=None, max_length=253)
@@ -140,7 +115,6 @@ class IncyGlobalSettingsPayload(BaseModel):
     support_url: str | None = Field(default=None, max_length=500)
     web_page_url: str | None = Field(default=None, max_length=500)
     mtproto_proxy_url: str | None = Field(default=None, max_length=500)
-    auto_cards: dict[Literal["standard", "bi"], AutoCardConfigPatch] | None = None
     bi_presets: BiPresetsConfigPatch | None = None
     stub_texts: dict[str, StubItemPatch] | None = None
     hidden_cdns: list[Literal["cdn_yandex", "cdn_turboflare"]] | None = None

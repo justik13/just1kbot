@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import functools
 import html
-import json
 import logging
 import os
 from pathlib import Path
@@ -28,19 +27,12 @@ from database.repositories import (
 )
 from database.repositories.system_settings_repo import get_system_setting
 from services.subscription import SubscriptionService
-from services.subscription_auto_builder import (
-    build_bi_auto_card,
-    build_standard_auto_card,
-    build_subscription_json_array,
-)
 from services.subscription_ui_config import (
     DEFAULT_ANNOUNCE_MODE,
     SUBSCRIPTION_ORDER_SETTING_KEYS,
     VALID_ANNOUNCE_MODES,
     VALID_BI_CDNS,
     compose_announce_text,
-    is_valid_bi_preset_address,
-    load_auto_cards_config,
     load_bi_presets_config,
     load_hidden_cdns,
     load_stub_texts_map,
@@ -243,170 +235,19 @@ async def _load_subscription_ui_settings(session) -> dict[str, object]:
     announce_mode = (
         announce_mode_raw if announce_mode_raw in VALID_ANNOUNCE_MODES else DEFAULT_ANNOUNCE_MODE
     )
-    auto_cards = await load_auto_cards_config(session)
     bi_presets = await load_bi_presets_config(session)
     stubs_map = await load_stub_texts_map(session)
     hidden_cdns = await load_hidden_cdns(session)
-    wi_test_card_raw = str(
-        await get_system_setting(session, "wi_test_card_config", "") or ""
-    ).strip()
 
     return {
         "profile_update_interval": interval_val,
         "announce_mode": announce_mode,
         "support_url": str(await get_system_setting(session, "vless_support_url", "") or "").strip(),
         "web_page_url": str(await get_system_setting(session, "vless_web_page_url", "") or "").strip(),
-        "auto_cards": auto_cards,
         "bi_presets": bi_presets,
         "stubs": stubs_map,
         "hidden_cdns": hidden_cdns,
-        "wi_test_card_config": wi_test_card_raw,
     }
-
-
-def _is_valid_test_card_address(value: str) -> bool:
-    """Validate an IPv4 address or strict FQDN for wi_test_card_config.address."""
-    return is_valid_bi_preset_address(value)
-
-
-def _build_wi_test_card_entry(
-    route_entries: list[tuple[str | None, Any]],
-    raw_config: str,
-    *,
-    client_type: str = "incy",
-) -> tuple[str, str] | None:
-    """Clone an existing BI XHTTP link with overridden extra/fp/mode/title from system_settings.
-
-    Controlled dynamically via ``wi_test_card_config`` JSON without code deploys or restarts:
-    ``{"enabled": true, "source_key": "exit:34:cdn_yandex", "title": "...", "extra_overrides": {...}}``.
-    Returns ``None`` on missing/disabled/invalid config so live subscription feeds stay safe.
-    """
-    if not raw_config:
-        return None
-    try:
-        cfg = json.loads(raw_config)
-    except Exception as exc:
-        logger.warning("Invalid wi_test_card_config JSON ignored: %s", exc)
-        return None
-    if not isinstance(cfg, dict) or not cfg.get("enabled"):
-        return None
-
-    source_key = str(cfg.get("source_key") or "").strip()
-    source_item: tuple[str, str] | None = None
-    for rk, lk in route_entries:
-        if not (isinstance(rk, str) and isinstance(lk, str)):
-            continue
-        if source_key:
-            if rk == source_key:
-                source_item = (rk, lk)
-                break
-        elif rk.endswith(":cdn_yandex"):
-            source_item = (rk, lk)
-            break
-    if source_item is None:
-        return None
-
-    try:
-        matched_key, src_link = source_item
-        base, _sep, _frag = src_link.partition("#")
-        head, sep_q, qs = base.partition("?")
-        if not sep_q:
-            return None
-        address_override = str(cfg.get("address") or "").strip()
-        old_host = ""
-        address_applied = False
-        if _is_valid_test_card_address(address_override):
-            scheme_user, sep_at, host_port = head.partition("@")
-            if sep_at:
-                old_host, sep_col, port_part = host_port.rpartition(":")
-                if sep_col and port_part.isdigit():
-                    head = f"{scheme_user}@{address_override}:{port_part}"
-                    address_applied = True
-        params = [part for part in qs.split("&") if part]
-
-        raw_extra_overrides = cfg.get("extra_overrides")
-        extra_overrides = (
-            dict(raw_extra_overrides) if isinstance(raw_extra_overrides, dict) else {}
-        )
-        raw_fp_override = str(cfg.get("fp") or "").strip().lower()
-        fp_override = (
-            constants.resolve_client_fingerprint(
-                raw_fp_override,
-                client_type=client_type,
-            )
-            if raw_fp_override in constants.VALID_VLESS_TLS_FINGERPRINTS
-            else ""
-        )
-        raw_mode_override = str(cfg.get("mode") or "").strip().lower()
-        if not raw_mode_override and "mode" in extra_overrides:
-            raw_mode_override = str(extra_overrides.get("mode") or "").strip().lower()
-        mode_override = (
-            raw_mode_override if re.fullmatch(r"[a-z-]+", raw_mode_override) else ""
-        )
-        if mode_override:
-            extra_overrides["mode"] = mode_override
-
-        new_parts: list[str] = []
-        found_extra = False
-        found_fp = False
-        found_mode = False
-        found_host = False
-        sni_val = ""
-        for part in params:
-            raw_k, sep_eq, raw_v = part.partition("=")
-            k = urllib.parse.unquote(raw_k)
-            if k == "sni" and sep_eq:
-                sni_val = urllib.parse.unquote(raw_v).strip()
-            elif k == "host":
-                found_host = True
-            if k == "extra" and extra_overrides:
-                found_extra = True
-                decoded_v = urllib.parse.unquote(raw_v) if sep_eq else ""
-                extra_obj = json.loads(decoded_v) if decoded_v else {}
-                if not isinstance(extra_obj, dict):
-                    extra_obj = {}
-                for ek, ev in extra_overrides.items():
-                    if ek == "xmux" and isinstance(ev, dict) and isinstance(extra_obj.get("xmux"), dict):
-                        extra_obj["xmux"] = {**extra_obj["xmux"], **ev}
-                    else:
-                        extra_obj[ek] = ev
-                encoded_extra = urllib.parse.quote(json.dumps(extra_obj, separators=(",", ":")))
-                new_parts.append(f"extra={encoded_extra}")
-            elif k == "fp" and fp_override:
-                found_fp = True
-                new_parts.append(f"fp={urllib.parse.quote(fp_override, safe='')}")
-            elif k == "mode" and mode_override:
-                found_mode = True
-                new_parts.append(f"mode={urllib.parse.quote(mode_override, safe='')}")
-            else:
-                new_parts.append(part)
-        if address_applied and not found_host:
-            host_for_cdn = sni_val or old_host.strip()
-            if host_for_cdn:
-                new_parts.append(f"host={urllib.parse.quote(host_for_cdn, safe='')}")
-        if not found_extra and extra_overrides:
-            encoded_extra = urllib.parse.quote(json.dumps(extra_overrides, separators=(",", ":")))
-            new_parts.append(f"extra={encoded_extra}")
-        if not found_fp and fp_override:
-            new_parts.append(f"fp={urllib.parse.quote(fp_override, safe='')}")
-        if not found_mode and mode_override:
-            new_parts.append(f"mode={urllib.parse.quote(mode_override, safe='')}")
-
-        raw_title = str(cfg.get("title") or "")
-        for ch in ("?", "&", "\r", "\n"):
-            raw_title = raw_title.replace(ch, " ")
-        title = raw_title.strip() or (
-            "🇸🇪 Швеция БС-Yandex (Тест)"
-            if matched_key == "exit:34:cdn_yandex"
-            else "🌐 БС-Yandex (Тест)"
-        )
-        badge = str(cfg.get("badge") or "").strip() or None
-        new_qs = "&".join(new_parts)
-        new_frag = WhiteInternetService._format_vless_tag(title, badge)
-        return (f"{matched_key}:test", f"{head}?{new_qs}#{new_frag}")
-    except Exception as exc:
-        logger.warning("Failed to build wi_test_card_config entry: %s", exc)
-        return None
 
 
 def _resolve_stub_entry(
@@ -1163,8 +1004,6 @@ async def serve_unified_subscription_feed(
         # 4. Generate links for active options (with independent per-option stubs)
         stub_links: list[str] = []
         route_entries: list[tuple[str | None, str]] = []
-        std_servers: list[Server] = []
-        wi_hubs: list[Server] = []
         exit_nodes: list[Server] = []
         device_client_uuid = current_dev_info.get("device_uuid") if current_dev_info else None
 
@@ -1253,17 +1092,6 @@ async def serve_unified_subscription_feed(
                                 seen_bi_fragments.add(frag)
                                 route_entries.append((route_key, lk))
 
-                    test_card_entry = _build_wi_test_card_entry(
-                        route_entries,
-                        str(ui_settings.get("wi_test_card_config") or ""),
-                        client_type=client_type,
-                    )
-                    if test_card_entry is not None:
-                        test_frag = test_card_entry[1].split("#", 1)[-1]
-                        if test_frag not in seen_bi_fragments:
-                            seen_bi_fragments.add(test_frag)
-                            route_entries.append(test_card_entry)
-
                 last_wi_synced_ver = getattr(wi_sub, "last_synced_version", None)
                 cur_wi_ver = getattr(wi_sub, "desired_version", 1) or 1
                 if is_new_device and device_client_uuid:
@@ -1328,65 +1156,9 @@ async def serve_unified_subscription_feed(
             custom_order = VlessSubscriptionService.parse_subscription_server_order(raw_combo_order)
 
         no_servers_mode = bool((has_std_feed or has_bi_feed) and not route_entries)
-        auto_cards_cfg: dict[str, dict[str, str]] = ui_settings.get("auto_cards") or {}  # type: ignore[assignment]
-        auto_entries: list[tuple[str | None, dict[str, Any]]] = []
-        if not no_servers_mode:
-            std_cfg = auto_cards_cfg.get("standard") or {}
-            std_mode = str(std_cfg.get("mode") or constants.DEFAULT_SUB_AUTO_MODE)
-            if std_mode == "all" and (
-                std_active and is_std_assigned and vless_sub is not None and std_servers
-            ):
-                std_auto = build_standard_auto_card(
-                    vless_sub,
-                    std_servers,
-                    exit_nodes=exit_nodes,
-                    client_uuid=device_client_uuid,
-                    ping_url=str(std_cfg.get("ping_url") or constants.DEFAULT_AUTO_PING_URL),
-                    client_type=client_type,
-                    remarks=str(std_cfg.get("title") or "").strip() or None,
-                    server_description=std_cfg.get("badge"),
-                    custom_order=custom_order,
-                )
-                if std_auto is not None:
-                    auto_entries.append(("auto:standard", std_auto))
-
-            has_bi_presets = any(
-                isinstance(rk, str) and rk.startswith("bi:preset:")
-                for rk, _ in route_entries
-            )
-            bi_cfg = auto_cards_cfg.get("bi") or {}
-            bi_mode = str(bi_cfg.get("mode") or constants.DEFAULT_SUB_AUTO_MODE)
-            if bi_mode == "all" and not has_bi_presets and (
-                wi_active and is_bi_assigned and wi_sub is not None and wi_hubs
-            ):
-                bi_auto = build_bi_auto_card(
-                    wi_sub,
-                    wi_hubs,
-                    exit_nodes=exit_nodes,
-                    client_uuid=device_client_uuid,
-                    ping_url=str(bi_cfg.get("ping_url") or constants.DEFAULT_AUTO_PING_URL),
-                    client_type=client_type,
-                    remarks=str(bi_cfg.get("title") or "").strip() or None,
-                    server_description=bi_cfg.get("badge"),
-                    custom_order=custom_order,
-                    hidden_cdns=hidden_cdns,
-                )
-                if bi_auto is not None:
-                    auto_entries.append(("auto:bi", bi_auto))
-
-        auto_by_key = dict(auto_entries)
-        std_routes = [item for item in route_entries if item[0] and item[0].endswith(":standard")]
-        bi_routes = [item for item in route_entries if not (item[0] and item[0].endswith(":standard"))]
-        combined_entries: list[tuple[str | None, Any]] = [
-            *( [("auto:standard", auto_by_key["auto:standard"])] if "auto:standard" in auto_by_key else [] ),
-            *std_routes,
-            *( [("auto:bi", auto_by_key["auto:bi"])] if "auto:bi" in auto_by_key else [] ),
-            *bi_routes,
-        ]
         sorted_items = VlessSubscriptionService.sort_subscription_entries(
-            combined_entries,
+            route_entries,
             custom_order,
-            fallback_first_keys={"auto:standard", "auto:bi"},
         )
         ordered_items: list[Any] = [*stub_links, *sorted_items]
 
@@ -1407,17 +1179,9 @@ async def serve_unified_subscription_feed(
                 },
             )
 
-        has_any_auto_card = any(isinstance(item, dict) for item in ordered_items)
-        if has_any_auto_card:
-            response_body = build_subscription_json_array(
-                ordered_items=ordered_items,
-                is_happ=is_happ,
-            )
-            feed_content_type = "application/json; charset=utf-8"
-        else:
-            payload = "\n".join(str(item) for item in ordered_items)
-            response_body = base64.b64encode(payload.encode("utf-8")).decode("utf-8")
-            feed_content_type = "text/plain; charset=utf-8"
+        payload = "\n".join(str(item) for item in ordered_items)
+        response_body = base64.b64encode(payload.encode("utf-8")).decode("utf-8")
+        feed_content_type = "text/plain; charset=utf-8"
 
         profile_title = await get_system_setting(
             session,

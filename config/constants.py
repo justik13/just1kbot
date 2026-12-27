@@ -111,11 +111,6 @@ DEFAULT_FRAGMENT_PACKETS = "tlshello"
 DEFAULT_FRAGMENT_LENGTH = "10-30"
 DEFAULT_FRAGMENT_INTERVAL = "5-15"
 
-VALID_SUB_AUTO_MODES = frozenset({"off", "all"})
-DEFAULT_SUB_AUTO_MODE = "off"
-DEFAULT_AUTO_PING_URL = "https://www.gstatic.com/generate_204"
-AUTO_MAX_OUTBOUNDS = 9
-
 _INT_OR_RANGE_RE = re.compile(r"^(\d+)(?:-(\d+))?$")
 
 
@@ -273,7 +268,6 @@ CANONICAL_XHTTP_FAST_PROFILE: dict[str, Any] = {
 }
 
 VALID_BI_PRESET_PROFILES = frozenset({"prod", "fast"})
-BI_PRESET_SLOTS: tuple[str, ...] = ("primary", "backup", "backup2")
 
 CANONICAL_XHTTP_TURBOFLARE_PROFILE: dict[str, Any] = {
     **CANONICAL_XHTTP_PROFILE,
@@ -315,18 +309,14 @@ NY_EVENT_PRIZE_TABLE: tuple[tuple[int, int, str, str], ...] = (
 __all__ = [
     "AccountLedgerEntryType",
     "AdminAuditAction",
-    "AUTO_MAX_OUTBOUNDS",
-    "BI_PRESET_SLOTS",
     "CANONICAL_XHTTP_FAST_PROFILE",
     "CANONICAL_XHTTP_PROFILE",
     "CANONICAL_XHTTP_TURBOFLARE_PROFILE",
     "VALID_BI_PRESET_PROFILES",
-    "DEFAULT_AUTO_PING_URL",
     "DEFAULT_FALLBACK_BOT_USERNAME",
     "DEFAULT_FRAGMENT_INTERVAL",
     "DEFAULT_FRAGMENT_LENGTH",
     "DEFAULT_FRAGMENT_PACKETS",
-    "DEFAULT_SUB_AUTO_MODE",
     "DEFAULT_VLESS_PROFILE_TITLE",
     "normalize_int_or_range",
     "resolve_client_fingerprint",
@@ -380,7 +370,6 @@ __all__ = [
     "WHITE_INTERNET_TOPUP_PACKS",
     "DEFAULT_VLESS_TLS_FINGERPRINT",
     "VALID_FRAGMENT_PACKETS",
-    "VALID_SUB_AUTO_MODES",
     "VALID_VLESS_TLS_FINGERPRINTS",
     "VLESS_PROTOCOL",
     "VLESS_TLS_FINGERPRINT",
