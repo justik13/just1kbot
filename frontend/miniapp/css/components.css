@@ -1127,6 +1127,11 @@ dialog.modal-dialog::backdrop {
     overscroll-behavior: contain;
 }
 
+.modal-card:focus,
+.modal-card:focus-visible {
+    outline: none;
+}
+
 .modal-card > .row {
     flex-wrap: nowrap;
     align-items: flex-start;
@@ -4023,6 +4028,7 @@ body.is-reordering * {
 
 .ref-list-row.is-current-user {
     background: rgba(255, 255, 255, 0.035);
+    border-bottom-color: transparent;
     margin: 0 -8px;
     padding: 10px 8px;
     border-radius: var(--radius-sm);
