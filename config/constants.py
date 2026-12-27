@@ -273,7 +273,6 @@ CANONICAL_XHTTP_FAST_PROFILE: dict[str, Any] = {
 }
 
 VALID_BI_PRESET_PROFILES = frozenset({"prod", "fast"})
-BI_PRESET_SLOTS: tuple[str, ...] = ("primary", "backup", "backup2")
 
 CANONICAL_XHTTP_TURBOFLARE_PROFILE: dict[str, Any] = {
     **CANONICAL_XHTTP_PROFILE,
@@ -316,7 +315,6 @@ __all__ = [
     "AccountLedgerEntryType",
     "AdminAuditAction",
     "AUTO_MAX_OUTBOUNDS",
-    "BI_PRESET_SLOTS",
     "CANONICAL_XHTTP_FAST_PROFILE",
     "CANONICAL_XHTTP_PROFILE",
     "CANONICAL_XHTTP_TURBOFLARE_PROFILE",

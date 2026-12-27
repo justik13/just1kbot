@@ -145,7 +145,7 @@ FEED_STUB_WI_EXHAUSTED = "⚠️ Белый интернет: 0 ГБ"
 FEED_STUB_WI_DISABLED = "⛔ Белый интернет: отключён"
 FEED_STUB_WI_EXPIRED = "⛔ Белый интернет: истёк"
 
-WL_VLESS_TAG = "⚪️ Белый интернет"
+WL_VLESS_TAG = "Белый интернет"
 
 
 # Onboarding & Mini App entry

@@ -662,6 +662,7 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
         if (a === 169 && b === 254) return false;
         if (a === 172 && b >= 16 && b <= 31) return false;
         if (a === 192 && b === 168) return false;
+        if (a === 192 && b === 88 && c === 99) return false;
         if (a === 192 && b === 0 && (c === 0 || c === 2)) return false;
         if (a === 198 && (b === 18 || b === 19)) return false;
         if (a === 198 && b === 51 && c === 100) return false;
@@ -712,7 +713,7 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
                         <label for="bp_${s}_profile">Профиль</label>
                         <select id="bp_${s}_profile" name="${s}_profile" class="input">
                             <option value="prod" ${card.profile === "prod" ? "selected" : ""}>Прод (16 КБ · 10 мс · 2 конн.)</option>
-                            <option value="fast" ${card.profile === "fast" ? "selected" : ""}>Ускоренный · Тест-10 (32 КБ · 20 мс · 8 конн.)</option>
+                            <option value="fast" ${card.profile === "fast" ? "selected" : ""}>Ускоренный (32 КБ · 20 мс · 8 конн.)</option>
                         </select>
                     </div>
                 </div>
@@ -1037,7 +1038,7 @@ function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings,
         if (useYandexPresets) {
             biPresets.cards.forEach((card, idx) => {
                 if (!card.enabled) return;
-                const profShort = card.profile === "fast" ? "Тест-10" : "Прод";
+                const profShort = card.profile === "fast" ? "Ускор." : "Прод";
                 itemsMap.set(card.key, {
                     key: card.key,
                     isAuto: false,

@@ -181,7 +181,9 @@ class VlessSubscriptionService:
         raw_name: str,
         badge_raw: str | None = None,
     ) -> str:
-        clean_flag = (flag or "🌐").strip()
+        clean_flag = (flag or "").strip()
+        if clean_flag == "🌐":
+            clean_flag = ""
         clean_name = str(raw_name or "")
         clean_name = re.sub(r"(?i)\s*\bexit\b", "", clean_name)
         for ch in ("?", "&", "\r", "\n"):
@@ -480,7 +482,8 @@ class VlessSubscriptionService:
                         loc_code = f"{loc_code}-{ex.id}"
                     if getattr(ex, "id", None) is not None:
                         loc_code_to_exit_id[loc_code] = int(ex.id)
-                    flag = (ex.country_flag or "🌐").strip()
+                    raw_flag = (ex.country_flag or "").strip()
+                    flag = "" if raw_flag == "🌐" else raw_flag
                     raw_name = str(ex_extra.get("vless_name") or ex.name or loc_code).strip()
                     raw_name = re.sub(r"(?i)\s*\bexit\b", "", raw_name)
                     for ch in ("?", "&", "\r", "\n"):

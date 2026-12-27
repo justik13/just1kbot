@@ -457,6 +457,16 @@ def test_bi_presets_normalize_and_address_validation():
     assert by_slot["backup2"]["title"] == "Резерв 2"
     assert by_slot["backup2"]["profile"] == "fast"
 
+    import urllib.parse
+
+    from services.vless_subscription_service import VlessSubscriptionService
+
+    assert VlessSubscriptionService._build_vless_fragment("🌐", "Node") == "Node"
+    assert VlessSubscriptionService._build_vless_fragment(None, "Node") == "Node"
+    assert urllib.parse.unquote(
+        VlessSubscriptionService._build_vless_fragment("🇪🇪", "Эстония")
+    ) == "🇪🇪 Эстония"
+
 
 def test_generate_bi_preset_link_and_json_conversion():
     import json
@@ -473,7 +483,7 @@ def test_generate_bi_preset_link_and_json_conversion():
         cdn_domain="cdn.just1k.pro",
         path="/assets_test",
         default_path="/assets_custom/default",
-        title="🚀 Резерв 2",
+        title="Резерв 2",
         badge="Ускоренный",
         address_override="188.72.112.2",
         profile="fast",
@@ -495,7 +505,7 @@ def test_generate_bi_preset_link_and_json_conversion():
         wi,
         cdn_domain="cdn.just1k.pro",
         path="/assets_test",
-        title="🌐 Основная",
+        title="Основная",
         badge="none",
         address_override="127.0.0.1",
         profile="prod",
