@@ -237,8 +237,8 @@ function _initTelegramChrome() {
         tg.ready();
         tg.expand();
         tg.disableVerticalSwipes?.();
-        tg.setHeaderColor("#000000");
-        tg.setBackgroundColor("#000000");
+        tg.setHeaderColor("#0b0b0e");
+        tg.setBackgroundColor("#0b0b0e");
     } catch {
         // Non-critical in older Telegram clients
     }
@@ -286,7 +286,6 @@ function _syncModeSwitch() {
     const inAdminMode = isAdmin && appState.mode === "admin";
     if (shell) shell.classList.toggle("mode-admin", inAdminMode);
     if (inAdminMode) {
-        delete document.body.dataset.tier;
         closeNyEventModal();
         syncWinterTheme({ enabled: false, isAdmin: true });
         setCabinetNavVisible(false);

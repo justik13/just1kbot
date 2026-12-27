@@ -431,6 +431,17 @@ export function syncWinterTheme({ enabled = false, isAdmin = false } = {}) {
     document.body.classList.toggle("ny-theme", active);
     document.body.classList.toggle("ny-snow-active", active && _snow.enabled && !_prefersReducedMotion());
 
+    try {
+        const tg = window.Telegram && window.Telegram.WebApp;
+        if (tg) {
+            const bg = active ? "#07080b" : "#0b0b0e";
+            tg.setHeaderColor?.(bg);
+            tg.setBackgroundColor?.(bg);
+        }
+    } catch {
+        /* ignore outside Telegram */
+    }
+
     const toggleBtn = document.getElementById("snowToggleBtn");
     if (toggleBtn) {
         toggleBtn.hidden = !active || _prefersReducedMotion();

@@ -1218,11 +1218,11 @@ function _renderTariffsTab(body, d, reload, root) {
                 ${isStdGrace ? `
                     <button id="stdRenewBtn" type="button" class="btn btn-primary btn-lg" ${payDisabled ? "disabled" : ""}>Продлить подписку</button>
                 ` : (stdIsPermanent ? `
-                    <button id="stdDevicesBtn" type="button" class="btn" style="width:100%;">Устройств: ${stdLimit} · Изменить</button>
+                    <button id="stdDevicesBtn" type="button" class="btn" style="width:100%;">Устройства (${stdLimit})</button>
                 ` : `
                     <div class="connect-pair">
                         <button id="stdRenewBtn" type="button" class="btn btn-primary" ${payDisabled ? "disabled" : ""}>Продлить</button>
-                        <button id="stdDevicesBtn" type="button" class="btn">Устройств: ${stdLimit} · Изменить</button>
+                        <button id="stdDevicesBtn" type="button" class="btn">Устройства (${stdLimit})</button>
                     </div>
                 `)}
             ` : `
@@ -1601,15 +1601,15 @@ function _buildDevicesSectionHtml(d) {
 
     return `
         <section class="section-block">
-            <div class="section-head">
-                <div class="section-title-col">
+            <div class="devices-head-block">
+                <div class="devices-head-top">
                     <h2 class="section-title">Устройства</h2>
-                    <span class="devices-sub-meta tabular">${slotMetaText}</span>
+                    <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
+                        <button type="button" class="btn-ghost-action" id="refreshDevicesBtn" aria-label="Обновить список устройств">${_ICONS.refresh} Обновить</button>
+                        ${devices.length > 1 ? `<button type="button" class="btn-ghost-action is-danger" id="resetAllDevicesBtn">Отвязать все</button>` : ""}
+                    </div>
                 </div>
-                <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
-                    <button type="button" class="btn-ghost-action" id="refreshDevicesBtn" aria-label="Обновить список устройств">${_ICONS.refresh} Обновить</button>
-                    ${devices.length > 1 ? `<button type="button" class="btn-ghost-action is-danger" id="resetAllDevicesBtn">Отвязать все</button>` : ""}
-                </div>
+                <div class="devices-sub-meta tabular">${slotMetaText}</div>
             </div>
             ${isLimitReached && !(needStdToggles || needBiToggles) ? `
                 <div class="notice-box notice-warn" style="margin:0;">
@@ -1883,12 +1883,12 @@ function _renderMoreTab(body, d, reload, root) {
                 Бонусами можно оплатить до 100% любого заказа.
             </p>
             ${Array.isArray(ref.tiers) && ref.tiers.length ? `
-                <div class="filter-pills" style="gap:6px;" aria-label="Уровни партнёрской программы">
+                <div class="ref-tiers-line" aria-label="Уровни партнёрской программы">
                     ${ref.tiers.map((t) => {
                         const isCur = t.name === ref.tier_name;
                         const reqLbl = t.min_active > 0 ? ` от ${t.min_active}` : "";
-                        return `<span class="chip ${isCur ? "chip-ok" : "chip-muted"}">${escapeHtml(t.name)} ${t.rate_pct}%${reqLbl}</span>`;
-                    }).join("")}
+                        return `<span class="ref-tier-item ${isCur ? "is-current" : ""}">${escapeHtml(t.name)} ${t.rate_pct}%${reqLbl}</span>`;
+                    }).join(`<span class="ref-tier-sep" aria-hidden="true">·</span>`)}
                 </div>
             ` : ""}
             ${ref.needed_for_next ? `
@@ -1902,12 +1902,12 @@ function _renderMoreTab(body, d, reload, root) {
                 <button id="copyRefBtn" type="button" class="btn">${_ICONS.copy} Копировать</button>
             </div>
             ${invitedUsers.length ? `
-                <details id="moreRefInvitedDetails" class="guide-details" style="margin-top:4px;">
+                <details id="moreRefInvitedDetails" class="guide-details ref-disclosure">
                     <summary class="guide-summary">
                         <span>Приглашённые пользователи (${ref.invited_count ?? invitedUsers.length})</span>
                         <span class="disclosure-pill"><span>Показать</span>${_ICONS.chevronDown}</span>
                     </summary>
-                    <div class="guide-body" style="gap:8px;">
+                    <div class="guide-body">
                         ${invitedUsers.map((u) => {
                             const earned = Number(u.earned_rub || 0);
                             const paid = Number(u.paid_rub || 0);
@@ -1915,7 +1915,7 @@ function _renderMoreTab(body, d, reload, root) {
                                 ? (earned > 0 ? `+${earned} ₽ бонусов` : "Активен")
                                 : (paid > 0 ? `Оплачено ${paid} из ${minActive} ₽` : "Ожидает оплаты");
                             return `
-                                <div class="item-row">
+                                <div class="ref-list-row">
                                     <div class="row">
                                         <span style="font-size:13px; font-weight:500;">${escapeHtml(u.label)}</span>
                                         <span class="chip ${u.is_active ? "chip-ok" : "chip-muted"}">${u.is_active ? (earned > 0 ? `+${earned} ₽` : "Активен") : "Ожидает"}</span>
@@ -1928,16 +1928,16 @@ function _renderMoreTab(body, d, reload, root) {
                 </details>
             ` : ""}
             ${leaderboard.length ? `
-                <details id="moreRefLeaderboardDetails" class="guide-details" style="margin-top:4px;">
+                <details id="moreRefLeaderboardDetails" class="guide-details ref-disclosure">
                     <summary class="guide-summary">
                         <span>Рейтинг лидеров ${ref.user_rank ? `(Ваше место: #${ref.user_rank})` : ""}</span>
                         <span class="disclosure-pill"><span>Показать</span>${_ICONS.chevronDown}</span>
                     </summary>
-                    <div class="guide-body" style="gap:8px;">
+                    <div class="guide-body">
                         ${leaderboard.map((item, idx) => {
                             const rankLabel = `#${item.rank || idx + 1}`;
                             return `
-                                <div class="item-row ${item.is_you ? "is-current-user" : ""}">
+                                <div class="ref-list-row ${item.is_you ? "is-current-user" : ""}">
                                     <div class="row">
                                         <span style="font-size:13px; font-weight:500;">
                                             <span class="mono muted">${rankLabel}</span> ${escapeHtml(item.label)}
@@ -2148,7 +2148,7 @@ function _renderProfileTab(body, d, reload, onBack, root) {
             <div class="profile-hero-row">
                 <span id="profileLargeAvatar" class="avatar-circle avatar-lg">${_renderAvatarInner(meta)}</span>
                 <div class="profile-name-col">
-                    <h1 class="admin-page-title">${escapeHtml(meta.displayName)}</h1>
+                    <h1 class="hero-headline-lg">${escapeHtml(meta.displayName)}</h1>
                     ${(meta.username || meta.userId) ? `
                         <button type="button" id="profileCopyIdBtn" class="mono-badge-btn" aria-label="${meta.userId ? `Скопировать ID ${escapeHtml(meta.userId)}` : "Профиль"}">
                             ${meta.username ? `<span>${escapeHtml(meta.username)}</span>` : ""}
@@ -2188,7 +2188,7 @@ function _renderProfileTab(body, d, reload, onBack, root) {
             <div>
                 <div class="muted" style="font-size:12px;">Баланс аккаунта</div>
                 <div class="balance-value" style="white-space:nowrap;">${balTotal}&nbsp;₽</div>
-                <div class="balance-sub">Основной: <span style="white-space:nowrap;">${bal.real}&nbsp;₽</span>, бонусы: <span style="white-space:nowrap;">${bal.bonus}&nbsp;₽</span></div>
+                <div class="balance-sub">Основной: <span style="white-space:nowrap;">${bal.real}&nbsp;₽</span> · Бонусы: <span style="white-space:nowrap;">${bal.bonus}&nbsp;₽</span></div>
                 ${balDebt > 0 ? `<div class="balance-sub" style="color:var(--accent-red); margin-top:2px;">Задолженность: <span style="white-space:nowrap;">${balDebt}&nbsp;₽</span></div>` : ""}
             </div>
             <button id="profileTopupBtn" type="button" class="btn btn-primary btn-sm" ${topupDisabled ? "disabled" : ""}>${_ICONS.plus} Пополнить</button>

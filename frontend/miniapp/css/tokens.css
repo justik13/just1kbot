@@ -43,6 +43,12 @@
 
     --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    --text-display: 24px;
+    --text-heading: 16px;
+    --text-body: 14px;
+    --text-sm: 13px;
+    --text-xs: 12px;
 }
 
 * {
