@@ -303,6 +303,13 @@ def _build_wi_test_card_entry(
         head, sep_q, qs = base.partition("?")
         if not sep_q:
             return None
+        address_override = str(cfg.get("address") or "").strip()
+        if address_override and re.fullmatch(r"[A-Za-z0-9.-]{1,253}", address_override):
+            scheme_user, sep_at, host_port = head.partition("@")
+            if sep_at:
+                _old_host, sep_col, port_part = host_port.rpartition(":")
+                if sep_col and port_part.isdigit():
+                    head = f"{scheme_user}@{address_override}:{port_part}"
         params = [part for part in qs.split("&") if part]
 
         raw_extra_overrides = cfg.get("extra_overrides")
