@@ -437,6 +437,7 @@ class VlessSubscriptionService:
             normalize_public_domain(cdn_domains.get("cdn_yandex") or extra.get("cdn_domain"))
         )
         yandex_default_path: str | None = None
+        yandex_loc_paths: dict[str, str] = {}
         has_yandex_xhttp_loc = False
         if isinstance(xhttp_locations, list) and xhttp_locations:
             for loc in xhttp_locations:
@@ -448,10 +449,13 @@ class VlessSubscriptionService:
                     has_yandex_xhttp_loc = True
                     ib_tag = str(loc.get("inbound_tag") or "").strip().lower()
                     loc_code_raw = str(loc.get("location_code") or "").strip().lower()
+                    loc_path_raw = str(loc["path"]).strip()
+                    if loc_code_raw and loc_path_raw:
+                        yandex_loc_paths[loc_code_raw] = loc_path_raw
                     if ib_tag == "just1k-wl-default" or (
                         not loc_code_raw and yandex_default_path is None
                     ):
-                        yandex_default_path = str(loc["path"]).strip() or None
+                        yandex_default_path = loc_path_raw or None
 
         hub_supports_yandex = (
             has_explicit_yandex_cdn
@@ -472,18 +476,34 @@ class VlessSubscriptionService:
         preset_entries: list[tuple[str | None, str]] = []
         if wants_yandex_presets:
             raw_cards = bi_presets_cfg.get("cards") if isinstance(bi_presets_cfg, dict) else []
+            available_exit_id_to_code = {
+                eid: lc for lc, eid in loc_code_to_exit_id.items() if lc in wi_exit_meta
+            }
             for card in raw_cards or []:
                 if not isinstance(card, dict) or not card.get("enabled"):
                     continue
                 route_key = str(card.get("key") or "").strip() or None
+                slot = str(card.get("slot") or "").strip().lower()
                 title = str(card.get("title") or "").strip()
                 if not title:
                     continue
+                card_path = yandex_default_path
+                raw_eids = card.get("exit_ids")
+                if isinstance(raw_eids, list) and raw_eids and available_exit_id_to_code:
+                    matched_codes = [
+                        available_exit_id_to_code[eid]
+                        for eid in dict.fromkeys(raw_eids)
+                        if isinstance(eid, int) and not isinstance(eid, bool) and eid in available_exit_id_to_code
+                    ]
+                    if len(matched_codes) == 1:
+                        card_path = yandex_loc_paths.get(matched_codes[0]) or yandex_default_path
+                    elif 2 <= len(matched_codes) < len(available_exit_id_to_code) and slot:
+                        card_path = yandex_loc_paths.get(f"preset_{slot}") or yandex_default_path
                 lk = WhiteInternetService.generate_bi_preset_link(
                     subscription,
                     cdn_domain=default_cdn,
                     path=base_path,
-                    default_path=yandex_default_path,
+                    default_path=card_path,
                     title=title,
                     badge=card.get("badge"),
                     address_override=str(card.get("address") or "").strip(),
@@ -505,6 +525,8 @@ class VlessSubscriptionService:
                 if not isinstance(loc, dict) or not loc.get("path"):
                     continue
                 loc_code = str(loc.get("location_code") or "").strip().lower()
+                if loc_code.startswith("preset_"):
+                    continue
                 if has_exit_filter and loc_code and loc_code not in wi_exit_meta:
                     continue
                 cdn_hint = str(loc.get("cdn") or "").strip().lower()
