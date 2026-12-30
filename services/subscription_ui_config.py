@@ -485,6 +485,29 @@ async def load_bi_presets_config(session: AsyncSession) -> dict[str, Any]:
     return normalize_bi_presets_dict(raw_cfg)
 
 
+def _serialize_bi_presets_payload(
+    *,
+    enabled: bool,
+    cards_by_slot: dict[str, dict[str, Any]],
+) -> tuple[dict[str, Any], str]:
+    """Build canonical stored dict and compact JSON string for BI auto presets."""
+    serialized_cards: dict[str, dict[str, Any]] = {}
+    for spec in BI_PRESET_SPECS:
+        slot = spec["slot"]
+        card = cards_by_slot[slot]
+        serialized_cards[slot] = {
+            "enabled": bool(card.get("enabled")),
+            "title": card.get("title", spec["default_title"]),
+            "badge": card.get("badge", spec["default_badge"]),
+            "address": card.get("address", spec["default_address"]),
+            "profile": card.get("profile", spec["default_profile"]),
+            "exit_ids": normalize_bi_preset_exit_ids(card.get("exit_ids")),
+        }
+    stored = {"enabled": bool(enabled), "cards": serialized_cards}
+    encoded = json.dumps(stored, ensure_ascii=False, separators=(",", ":"))
+    return stored, encoded
+
+
 async def save_bi_presets_config(
     session: AsyncSession,
     patch: dict[str, Any],
@@ -589,7 +612,42 @@ async def save_bi_presets_config(
     if next_enabled and enabled_count == 0:
         raise ValueError("При включённом авто-режиме должна быть активна хотя бы 1 карточка")
 
-    stored = {"enabled": next_enabled, "cards": merged_cards}
-    encoded = json.dumps(stored, ensure_ascii=False, separators=(",", ":"))
+    stored, encoded = _serialize_bi_presets_payload(
+        enabled=next_enabled,
+        cards_by_slot=merged_cards,
+    )
     await set_system_setting(session, BI_PRESETS_SETTING_KEY, encoded, updated_by=updated_by)
     return normalize_bi_presets_dict(stored)
+
+
+async def prune_exit_id_from_bi_presets(
+    session: AsyncSession,
+    exit_server_id: int,
+    *,
+    updated_by: int | None = None,
+) -> bool:
+    """Remove a deleted exit_node ID from stored BI auto preset cards without UI-form validation."""
+    if isinstance(exit_server_id, bool) or not isinstance(exit_server_id, int) or exit_server_id <= 0:
+        return False
+    raw_cfg = await get_system_setting(session, BI_PRESETS_SETTING_KEY, None)
+    if not raw_cfg:
+        return False
+    current = normalize_bi_presets_dict(raw_cfg)
+    changed = False
+    cards_by_slot: dict[str, dict[str, Any]] = {}
+    for card in current.get("cards", []):
+        old_ids = normalize_bi_preset_exit_ids(card.get("exit_ids"))
+        new_ids = [eid for eid in old_ids if eid != exit_server_id]
+        if len(new_ids) != len(old_ids):
+            changed = True
+        updated_card = dict(card)
+        updated_card["exit_ids"] = new_ids
+        cards_by_slot[card["slot"]] = updated_card
+    if not changed:
+        return False
+    _, encoded = _serialize_bi_presets_payload(
+        enabled=bool(current.get("enabled")),
+        cards_by_slot=cards_by_slot,
+    )
+    await set_system_setting(session, BI_PRESETS_SETTING_KEY, encoded, updated_by=updated_by)
+    return True

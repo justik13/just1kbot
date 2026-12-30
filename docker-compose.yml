@@ -243,7 +243,7 @@ services:
       PORT: "8444"
       GRPC_PORT: "10085"
       LOCATION_CODE: "nl"
-      DOMAIN: "eu-transit.just1k.pro"
+      DOMAIN: "eu-transit.example.invalid"
       XRAY_API_KEY: ${DEV_NODE_API_KEY:-}
 
 volumes:
