@@ -212,6 +212,7 @@ class UpdateNodePayload(BaseModel):
     fragment_interval: str | None = Field(default=None, max_length=32)
     wi_fp: str | None = Field(default=None, max_length=32)
     manual_blocked_eu_ids: list[int] | None = Field(default=None, max_length=128)
+    reverse_eu_ids: list[int] | None = Field(default=None, max_length=128)
     hosting_limit_gb: int | None = Field(default=None, ge=0, le=1_000_000)
     hosting_reset_day: int | None = Field(default=None, ge=1, le=31)
     host_used_gb: float | None = Field(default=None, ge=0.0, le=1_000_000.0)
@@ -232,16 +233,16 @@ class UpdateNodePayload(BaseModel):
             raise ValueError("host_used_gb должен быть конечным числом")
         return value
 
-    @field_validator("manual_blocked_eu_ids")
+    @field_validator("manual_blocked_eu_ids", "reverse_eu_ids")
     @classmethod
-    def check_manual_blocked_eu_ids(cls, value: list[int] | None) -> list[int] | None:
+    def check_eu_id_list(cls, value: list[int] | None) -> list[int] | None:
         if value is None:
             return None
         cleaned: list[int] = []
         seen: set[int] = set()
         for item in value:
             if isinstance(item, bool) or not isinstance(item, int) or item <= 0:
-                raise ValueError("manual_blocked_eu_ids должен содержать только положительные ID серверов")
+                raise ValueError("Список ID должен содержать только положительные ID серверов")
             if item not in seen:
                 seen.add(item)
                 cleaned.append(item)

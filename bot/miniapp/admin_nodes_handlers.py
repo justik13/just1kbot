@@ -142,6 +142,7 @@ async def api_admin_nodes_patch_handler(request: web.Request) -> web.Response:
             fragment_interval=payload.fragment_interval,
             wi_fp=payload.wi_fp,
             manual_blocked_eu_ids=payload.manual_blocked_eu_ids,
+            reverse_eu_ids=payload.reverse_eu_ids,
             hosting_limit_gb=payload.hosting_limit_gb,
             hosting_reset_day=payload.hosting_reset_day,
             host_used_gb=payload.host_used_gb,

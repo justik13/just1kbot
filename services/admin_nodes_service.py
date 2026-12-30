@@ -47,6 +47,7 @@ from services.workers.node_monitor import (
     _has_effective_eu_bridge_cfg_change,
     apply_v2_extra_patch,
     clear_eu_bridge_block_state_on_ru_hubs,
+    get_server_monitor_state,
     reset_server_monitor_state,
 )
 from services.xray_node_client import XrayNodeClient
@@ -227,6 +228,7 @@ def serialize_server_node(server: Server) -> dict[str, Any]:
 
     module_errors = extra.get("module_errors") if isinstance(extra.get("module_errors"), dict) else {}
     eff_relay_port, eff_bridge_tr, _eff_bridge_xp, eff_bridge_fp = resolve_effective_eu_bridge_config(extra)
+    from services.topology_sync_service import ru_hub_supports_reverse
     return {
         "id": server.id,
         "name": server.name,
@@ -322,6 +324,8 @@ def serialize_server_node(server: Server) -> dict[str, Any]:
         ),
         "blocked_eu_ids": sorted(extract_extra_int_id_set(extra, "blocked_eu_ids")),
         "manual_blocked_eu_ids": sorted(extract_extra_int_id_set(extra, "manual_blocked_eu_ids")),
+        "reverse_eu_ids": sorted(extract_extra_int_id_set(extra, "reverse_eu_ids")),
+        "supports_reverse": bool(role == "ru_hub" and ru_hub_supports_reverse(server)),
         "last_successful_check": (
             server.last_successful_check.isoformat() if server.last_successful_check else None
         ),
@@ -982,6 +986,7 @@ async def update_node_settings(
     fragment_interval: str | None = None,
     wi_fp: str | None = None,
     manual_blocked_eu_ids: list[int] | None = None,
+    reverse_eu_ids: list[int] | None = None,
     hosting_limit_gb: int | None = None,
     hosting_reset_day: int | None = None,
     host_used_gb: float | None = None,
@@ -1081,6 +1086,7 @@ async def update_node_settings(
             fragment_interval,
             wi_fp,
             manual_blocked_eu_ids,
+            reverse_eu_ids,
             hosting_limit_gb,
             hosting_reset_day,
             host_used_gb,
@@ -1088,6 +1094,8 @@ async def update_node_settings(
             hosting_traffic_unit,
         )
         manual_exclusions_changed = False
+        reverse_eu_changed = False
+        changed_reverse_eu_ids: set[int] = set()
         if any(v is not None for v in extra_fields):
             base_extra = updates.get("extra_data")
             extra = (
@@ -1095,16 +1103,24 @@ async def update_node_settings(
                 if isinstance(base_extra, dict)
                 else (dict(server.extra_data) if isinstance(server.extra_data, dict) else {})
             )
+            eu_by_id_cache: dict[int, Server] | None = None
+
+            async def _get_eu_by_id() -> dict[int, Server]:
+                nonlocal eu_by_id_cache
+                if eu_by_id_cache is None:
+                    all_servers = await get_all_servers(s)
+                    eu_by_id_cache = {
+                        srv.id: srv for srv in all_servers if get_server_role(srv) == "eu_hub"
+                    }
+                return eu_by_id_cache
+
             if manual_blocked_eu_ids is not None:
                 if get_server_role(server) != "ru_hub":
                     raise AdminNodeServiceError(
                         "Ручное исключение маршрутов поддерживается только для входного шлюза (ru_hub)",
                         status_code=400,
                     )
-                all_servers = await get_all_servers(s)
-                eu_by_id = {
-                    srv.id: srv for srv in all_servers if get_server_role(srv) == "eu_hub"
-                }
+                eu_by_id = await _get_eu_by_id()
                 unknown_ids = [eid for eid in manual_blocked_eu_ids if eid not in eu_by_id]
                 if unknown_ids:
                     raise AdminNodeServiceError(
@@ -1127,6 +1143,38 @@ async def update_node_settings(
                     prune_ru_hub_bridge_state(extra, set(cleaned_manual))
                 else:
                     extra.pop("manual_blocked_eu_ids", None)
+            if reverse_eu_ids is not None:
+                if get_server_role(server) != "ru_hub":
+                    raise AdminNodeServiceError(
+                        "Обратное направление маршрута поддерживается только для входного шлюза (ru_hub)",
+                        status_code=400,
+                    )
+                eu_by_id = await _get_eu_by_id()
+                unknown_rev_ids = [eid for eid in reverse_eu_ids if eid not in eu_by_id]
+                if unknown_rev_ids:
+                    raise AdminNodeServiceError(
+                        f"Внешний шлюз #{unknown_rev_ids[0]} не найден",
+                        status_code=400,
+                    )
+                cleaned_reverse = sorted({int(eid) for eid in reverse_eu_ids})
+                if cleaned_reverse:
+                    from services.topology_sync_service import ru_hub_supports_reverse
+
+                    if not ru_hub_supports_reverse(server):
+                        raise AdminNodeServiceError(
+                            "Обратный маршрут требует включённый прямой вход :443 на этом входном шлюзе",
+                            status_code=400,
+                        )
+                prev_reverse = sorted(extract_extra_int_id_set(extra, "reverse_eu_ids"))
+                if cleaned_reverse != prev_reverse:
+                    reverse_eu_changed = True
+                    changed_reverse_eu_ids = set(prev_reverse) ^ set(cleaned_reverse)
+                    prune_ru_hub_bridge_state(extra, changed_reverse_eu_ids)
+                    extra.pop("bridge_problem", None)
+                if cleaned_reverse:
+                    extra["reverse_eu_ids"] = cleaned_reverse
+                else:
+                    extra.pop("reverse_eu_ids", None)
             if in_standard is not None:
                 extra["in_standard"] = bool(in_standard)
             if in_white_internet is not None:
@@ -1304,12 +1352,17 @@ async def update_node_settings(
             and old_in_std != new_in_std
             and get_server_role(updated) == "exit_node"
         )
+        if changed_reverse_eu_ids:
+            st_ru = get_server_monitor_state(updated.id)
+            for rev_eid in changed_reverse_eu_ids:
+                st_ru.bridge_runtime.pop(rev_eid, None)
         if std_membership_changed:
             await _bump_active_vless_versions_and_queue_resync(s)
         elif (
             "api_url" in updates
             or ip_changed
             or manual_exclusions_changed
+            or reverse_eu_changed
             or any(v is not None for v in (in_standard, in_white_internet))
         ):
             _queue_topology_sync(s)

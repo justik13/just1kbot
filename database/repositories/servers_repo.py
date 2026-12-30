@@ -128,7 +128,11 @@ def prune_ru_hub_bridge_state(
     if not isinstance(extra, dict) or not eu_ids:
         return False
     changed = False
-    list_keys = ("blocked_eu_ids", "manual_blocked_eu_ids") if include_manual else ("blocked_eu_ids",)
+    list_keys = (
+        ("blocked_eu_ids", "manual_blocked_eu_ids", "reverse_eu_ids")
+        if include_manual
+        else ("blocked_eu_ids",)
+    )
     for list_key in list_keys:
         raw_list = extra.get(list_key)
         if not isinstance(raw_list, list):
