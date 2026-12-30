@@ -35,6 +35,8 @@ from database.repositories.servers_repo import (
     is_eu_hub_enabled,
     merge_v2_extra_data,
     prune_ru_hub_bridge_state,
+    prune_ru_hub_eu_links,
+    prune_ru_hub_exit_links,
     resolve_effective_eu_bridge_config,
     update_server,
 )
@@ -1545,6 +1547,24 @@ async def delete_node(
         raise AdminNodeServiceError(msg, status_code=409)
 
     deleted_name = server.name
+    deleted_role = get_server_role(server)
+    deleted_extra = server.extra_data if isinstance(server.extra_data, dict) else {}
+    deleted_loc_code = (
+        str(deleted_extra.get("location_code") or f"exit{server_id}").strip().lower()
+        if deleted_role == "exit_node"
+        else ""
+    )
+    deleted_eu_ip = (
+        str(deleted_extra.get("ip") or "").strip().lower()
+        if deleted_role == "eu_hub"
+        else ""
+    )
+    deleted_eu_domain = ""
+    if deleted_role == "eu_hub":
+        raw_dom = str(deleted_extra.get("domain") or "").strip().lower()
+        if not raw_dom and server.api_url:
+            raw_dom = str(urlparse(server.api_url).hostname or "").strip().lower()
+        deleted_eu_domain = raw_dom
     await delete_server(session, server)
     sid_key = str(server_id)
     sid_prefix = f"{server_id}:"
@@ -1580,15 +1600,63 @@ async def delete_node(
             )
         )
     )
-    for srv in await get_all_servers(session):
+    remaining_servers = await get_all_servers(session)
+    loc_still_used = bool(deleted_loc_code) and any(
+        get_server_role(s) == "exit_node"
+        and str(
+            (s.extra_data if isinstance(s.extra_data, dict) else {}).get("location_code")
+            or f"exit{s.id}"
+        ).strip().lower()
+        == deleted_loc_code
+        for s in remaining_servers
+        if s.id != server_id
+    )
+    eu_ip_still_used = bool(deleted_eu_ip) and any(
+        get_server_role(s) == "eu_hub"
+        and str((s.extra_data if isinstance(s.extra_data, dict) else {}).get("ip") or "").strip().lower()
+        == deleted_eu_ip
+        for s in remaining_servers
+        if s.id != server_id
+    )
+    eu_dom_still_used = bool(deleted_eu_domain) and any(
+        get_server_role(s) == "eu_hub"
+        and str(
+            (s.extra_data if isinstance(s.extra_data, dict) else {}).get("domain")
+            or (urlparse(s.api_url).hostname if s.api_url else "")
+            or ""
+        ).strip().lower()
+        == deleted_eu_domain
+        for s in remaining_servers
+        if s.id != server_id
+    )
+    for srv in remaining_servers:
         if srv.id == server_id or get_server_role(srv) != "ru_hub":
             continue
         cur_extra = dict(srv.extra_data) if isinstance(srv.extra_data, dict) else {}
-        if prune_ru_hub_bridge_state(cur_extra, {server_id}, include_manual=True):
+        extra_changed = prune_ru_hub_bridge_state(cur_extra, {server_id}, include_manual=True)
+        if deleted_loc_code and not loc_still_used:
+            extra_changed = prune_ru_hub_exit_links(cur_extra, deleted_loc_code) or extra_changed
+        if deleted_role == "eu_hub":
+            extra_changed = (
+                prune_ru_hub_eu_links(
+                    cur_extra,
+                    server_id,
+                    eu_ip="" if eu_ip_still_used else deleted_eu_ip,
+                    eu_domain="" if eu_dom_still_used else deleted_eu_domain,
+                )
+                or extra_changed
+            )
+        if extra_changed:
             await update_server(session, srv, extra_data=cur_extra)
 
+    import json
+
     from database.repositories.system_settings_repo import get_system_setting, set_system_setting
-    from services.subscription_ui_config import SUBSCRIPTION_ORDER_SETTING_KEYS
+    from services.subscription_ui_config import (
+        BI_PRESETS_SETTING_KEY,
+        SUBSCRIPTION_ORDER_SETTING_KEYS,
+        load_bi_presets_config,
+    )
     from services.vless_subscription_service import VlessSubscriptionService
 
     order_exit_prefix = f"exit:{server_id}:"
@@ -1605,6 +1673,38 @@ async def delete_node(
                 VlessSubscriptionService.serialize_subscription_server_order(filtered_order),
                 updated_by=admin_id,
             )
+
+    if deleted_role == "exit_node":
+        raw_bi_presets = await get_system_setting(session, BI_PRESETS_SETTING_KEY)
+        if raw_bi_presets:
+            bi_presets_cfg = await load_bi_presets_config(session)
+            bi_presets_changed = False
+            stored_cards: dict[str, dict[str, Any]] = {}
+            for card in bi_presets_cfg.get("cards", []):
+                old_exit_ids = list(card.get("exit_ids") or [])
+                new_exit_ids = [eid for eid in old_exit_ids if eid != server_id]
+                if len(new_exit_ids) != len(old_exit_ids):
+                    bi_presets_changed = True
+                stored_cards[card["slot"]] = {
+                    "enabled": bool(card.get("enabled")),
+                    "title": card.get("title", ""),
+                    "badge": card.get("badge", ""),
+                    "address": card.get("address", ""),
+                    "profile": card.get("profile", "prod"),
+                    "exit_ids": new_exit_ids,
+                }
+            if bi_presets_changed:
+                encoded_bi = json.dumps(
+                    {"enabled": bool(bi_presets_cfg.get("enabled")), "cards": stored_cards},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                await set_system_setting(
+                    session,
+                    BI_PRESETS_SETTING_KEY,
+                    encoded_bi,
+                    updated_by=admin_id,
+                )
 
     from services.topology_sync_service import invalidate_pushed_topology_hash
     from services.workers.node_monitor import clear_server_monitor_state

@@ -207,7 +207,7 @@ services:
       PORT: "8444"
       GRPC_PORT: "10085"
       LOCATION_CODE: "de"
-      DOMAIN: "dash.just1k.pro"
+      DOMAIN: "ru-hub.example.invalid"
       XRAY_API_KEY: ${DEV_NODE_API_KEY:-}
 
   node_exit_de:
@@ -225,7 +225,7 @@ services:
       PORT: "8444"
       GRPC_PORT: "10085"
       LOCATION_CODE: "de"
-      DOMAIN: "de-1.dash.just1k.pro"
+      DOMAIN: "de-1.example.invalid"
       XRAY_API_KEY: ${DEV_NODE_API_KEY:-}
 
   node_eu:
