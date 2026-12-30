@@ -154,6 +154,18 @@ def prune_ru_hub_bridge_state(
     return changed
 
 
+def _ensure_default_bridge_flag(items: list) -> None:
+    """Keep at least one bridge marked is_default=True after pruning a non-empty bridges list."""
+    if not items:
+        return
+    if any(isinstance(item, dict) and item.get("is_default") is True for item in items):
+        return
+    if isinstance(items[0], dict):
+        first = dict(items[0])
+        first["is_default"] = True
+        items[0] = first
+
+
 def prune_ru_hub_exit_links(extra: dict, location_code: str) -> bool:
     """Remove deleted exit_node entries for location_code from cached extra_data['links']."""
     if not isinstance(extra, dict):
@@ -166,6 +178,20 @@ def prune_ru_hub_exit_links(extra: dict, location_code: str) -> bool:
         return False
 
     lc_prefix = f"{lc}-"
+
+    def _matches_exit(item: object) -> bool:
+        if not isinstance(item, dict):
+            return False
+        item_lc = str(item.get("location_code") or "").strip().lower()
+        item_code = str(item.get("code") or "").strip().lower()
+        item_bridge_code = str(item.get("bridge_code") or "").strip().lower()
+        return (
+            item_lc == lc
+            or item_code == lc
+            or item_code.startswith(lc_prefix)
+            or item_bridge_code == lc
+        )
+
     changed = False
     new_links = dict(raw_links)
     for section_key in ("standard", "bi"):
@@ -178,25 +204,110 @@ def prune_ru_hub_exit_links(extra: dict, location_code: str) -> bool:
             items = raw_section.get(list_key)
             if not isinstance(items, list):
                 continue
-            kept: list = []
-            for item in items:
-                if isinstance(item, dict):
-                    item_lc = str(item.get("location_code") or "").strip().lower()
-                    item_code = str(item.get("code") or "").strip().lower()
-                    item_bridge_code = str(item.get("bridge_code") or "").strip().lower()
-                    if (
-                        item_lc == lc
-                        or item_code == lc
-                        or item_code.startswith(lc_prefix)
-                        or item_bridge_code == lc
-                    ):
-                        section_changed = True
-                        continue
-                kept.append(item)
+            kept = [item for item in items if not _matches_exit(item)]
             if len(kept) != len(items):
+                if list_key == "bridges":
+                    _ensure_default_bridge_flag(kept)
                 new_section[list_key] = kept
+                section_changed = True
+        if section_key == "bi" and isinstance(raw_section.get("preset_pools"), list):
+            raw_pools = raw_section["preset_pools"]
+            kept_pools: list = []
+            pools_changed = False
+            for pool in raw_pools:
+                if not isinstance(pool, dict) or not isinstance(pool.get("exit_codes"), list):
+                    kept_pools.append(pool)
+                    continue
+                old_codes = pool["exit_codes"]
+                new_codes = [c for c in old_codes if str(c or "").strip().lower() != lc]
+                if len(new_codes) != len(old_codes):
+                    pools_changed = True
+                    if len(new_codes) >= 2:
+                        cloned_pool = dict(pool)
+                        cloned_pool["exit_codes"] = new_codes
+                        kept_pools.append(cloned_pool)
+                else:
+                    kept_pools.append(pool)
+            if pools_changed:
+                if kept_pools:
+                    new_section["preset_pools"] = kept_pools
+                else:
+                    new_section.pop("preset_pools", None)
+                section_changed = True
         if section_changed:
             new_links[section_key] = new_section
+            changed = True
+
+    raw_probes = raw_links.get("probe_bridges")
+    if isinstance(raw_probes, list):
+        kept_probes = [item for item in raw_probes if not _matches_exit(item)]
+        if len(kept_probes) != len(raw_probes):
+            if kept_probes:
+                new_links["probe_bridges"] = kept_probes
+            else:
+                new_links.pop("probe_bridges", None)
+            changed = True
+
+    if changed:
+        extra["links"] = new_links
+    return changed
+
+
+def prune_ru_hub_eu_links(
+    extra: dict,
+    eu_id: int,
+    *,
+    eu_ip: str = "",
+    eu_domain: str = "",
+) -> bool:
+    """Remove deleted eu_hub bridge entries from cached extra_data['links']."""
+    if not isinstance(extra, dict) or not isinstance(eu_id, int) or isinstance(eu_id, bool) or eu_id <= 0:
+        return False
+    raw_links = extra.get("links")
+    if not isinstance(raw_links, dict):
+        return False
+
+    eu_suffix = f"-eu{eu_id}"
+    norm_ip = str(eu_ip or "").strip().lower()
+    norm_dom = str(eu_domain or "").strip().lower()
+
+    def _matches_eu(item: object) -> bool:
+        if not isinstance(item, dict):
+            return False
+        item_code = str(item.get("code") or "").strip().lower()
+        if item_code.endswith(eu_suffix):
+            return True
+        if norm_ip and str(item.get("ip") or "").strip().lower() == norm_ip:
+            return True
+        if norm_dom and str(item.get("sni") or "").strip().lower() == norm_dom:
+            return True
+        return False
+
+    changed = False
+    new_links = dict(raw_links)
+    for section_key in ("standard", "bi"):
+        raw_section = raw_links.get(section_key)
+        if not isinstance(raw_section, dict):
+            continue
+        items = raw_section.get("bridges")
+        if not isinstance(items, list):
+            continue
+        kept = [item for item in items if not _matches_eu(item)]
+        if len(kept) != len(items):
+            _ensure_default_bridge_flag(kept)
+            new_section = dict(raw_section)
+            new_section["bridges"] = kept
+            new_links[section_key] = new_section
+            changed = True
+
+    raw_probes = raw_links.get("probe_bridges")
+    if isinstance(raw_probes, list):
+        kept_probes = [item for item in raw_probes if not _matches_eu(item)]
+        if len(kept_probes) != len(raw_probes):
+            if kept_probes:
+                new_links["probe_bridges"] = kept_probes
+            else:
+                new_links.pop("probe_bridges", None)
             changed = True
 
     if changed:
