@@ -294,6 +294,9 @@ def _deterministic_reverse_uuid(
 def ru_hub_supports_reverse(srv: Server) -> bool:
     """Return True if ru_hub hosts just1k-vless-direct (:443) required for VLESS Reverse."""
     extra = srv.extra_data if isinstance(srv.extra_data, dict) else {}
+    mod_errors = extra.get("module_errors")
+    if isinstance(mod_errors, dict) and "vless_tls" in mod_errors:
+        return False
     modules = extra.get("modules")
     if isinstance(modules, dict) and "vless_tls" in modules:
         vless_mod = modules.get("vless_tls")

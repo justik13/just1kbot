@@ -209,6 +209,9 @@ def _has_ru_reverse_support_change(
     def _vless_tls_enabled(extra: dict[str, Any] | None) -> bool | None:
         if not isinstance(extra, dict):
             return None
+        mod_errors = extra.get("module_errors")
+        if isinstance(mod_errors, dict) and "vless_tls" in mod_errors:
+            return False
         mods = extra.get("modules")
         if isinstance(mods, dict) and "vless_tls" in mods:
             vm = mods.get("vless_tls")
@@ -2194,7 +2197,7 @@ async def _persist_server_health_and_epoch(
                         extra.pop("turboflare_domain", None)
                         extra_changed = True
                     if extra_changed:
-                        prev_eu_extra = updated_srv.extra_data
+                        prev_extra = updated_srv.extra_data
                         updated_srv.extra_data = extra
                         flag_modified(updated_srv, "extra_data")
                         server.extra_data = extra
@@ -2202,14 +2205,14 @@ async def _persist_server_health_and_epoch(
                         if (
                             any(k in extra_patch for k in _EU_BRIDGE_CONFIG_KEYS)
                             and get_server_role(updated_srv) == "eu_hub"
-                            and _has_effective_eu_bridge_cfg_change(prev_eu_extra, extra)
+                            and _has_effective_eu_bridge_cfg_change(prev_extra, extra)
                         ):
                             ctx.topology_dirty = True
                             eu_bridge_cfg_changed = True
                         elif (
-                            "modules" in extra_patch
+                            ("modules" in extra_patch or "module_errors" in extra_patch)
                             and get_server_role(updated_srv) == "ru_hub"
-                            and _has_ru_reverse_support_change(prev_eu_extra, extra)
+                            and _has_ru_reverse_support_change(prev_extra, extra)
                         ):
                             ctx.topology_dirty = True
                     update_kwargs.pop("extra_data", None)
@@ -2250,7 +2253,7 @@ async def _persist_server_health_and_epoch(
                         eu_bridge_cfg_changed = True
                 elif (
                     isinstance(raw_extra_patch, dict)
-                    and "modules" in raw_extra_patch
+                    and ("modules" in raw_extra_patch or "module_errors" in raw_extra_patch)
                     and get_server_role(db_server) == "ru_hub"
                 ):
                     merged_fallback_extra = apply_v2_extra_patch(server.extra_data, raw_extra_patch)
