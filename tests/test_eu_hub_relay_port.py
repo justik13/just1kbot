@@ -959,6 +959,10 @@ async def test_node_monitor_and_real_topology_sync_e2e_hash_and_invalidation():
         patch.object(topology_sync_service, "get_all_servers", new=AsyncMock(return_value=servers)),
         patch.object(topology_sync_service, "get_system_setting", new=AsyncMock(return_value="/assets_shared1234")),
         patch.object(topology_sync_service, "set_system_setting", new=AsyncMock()),
+        patch(
+            "services.subscription_ui_config.load_bi_presets_config",
+            new=AsyncMock(return_value={"enabled": False, "cards": []}),
+        ),
         patch.object(node_monitor, "get_server_by_id", new=AsyncMock(side_effect=_fake_get_by_id)),
         patch.object(node_monitor, "update_server", new=AsyncMock(side_effect=_fake_update_server)),
         patch.object(node_monitor, "_send_admin_alert_msg", new=AsyncMock(return_value=True)),
