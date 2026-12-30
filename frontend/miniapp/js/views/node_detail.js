@@ -723,11 +723,38 @@ function _bridgeRouteStatusChip(isManualBlocked, isFailSafe, isBlocked, fails, e
     return `<span class="chip chip-muted">Нет данных</span>`;
 }
 
-function _renderBridgeRouteRow({ label, ruId, euId, isManual, isFailSafe, isBlocked, fails, entry, showToggle }) {
+function _ruSupportsReverse(ruNode) {
+    return Boolean(ruNode && ruNode.supports_reverse);
+}
+
+function _renderBridgeRouteRow({
+    label,
+    ruId,
+    euId,
+    isManual,
+    isFailSafe,
+    isBlocked,
+    isReverse,
+    canReverse,
+    fails,
+    entry,
+    showToggle,
+}) {
     const badgeHtml = _bridgeRouteStatusChip(isManual, isFailSafe, isBlocked, fails, entry);
+    const dirBadgeHtml = isReverse
+        ? `<span class="chip chip-ok" title="Обратный канал: внешний шлюз сам подключается к входному на :443">Обратный ⇐</span>`
+        : "";
+    const reverseBtnHtml =
+        showToggle && (isReverse || canReverse)
+            ? `<button type="button" class="btn btn-sm" data-reverse-ru="${ruId}" data-reverse-eu="${euId}" data-reverse-next="${isReverse ? "0" : "1"}" data-reverse-target="${escapeHtml(label)}">${isReverse ? "Прямой →" : "Обратный ⇐"}</button>`
+            : "";
     const toggleBtnHtml = showToggle
         ? `<button type="button" class="btn btn-sm ${isManual ? "btn-primary" : ""}" data-manual-ru="${ruId}" data-manual-eu="${euId}" data-manual-enable="${isManual ? "1" : "0"}" data-manual-target="${escapeHtml(label)}">${isManual ? "Включить" : "Отключить"}</button>`
         : "";
+    const actionsHtml =
+        reverseBtnHtml || toggleBtnHtml
+            ? `<div class="row" style="gap:6px; flex-wrap:wrap;">${reverseBtnHtml}${toggleBtnHtml}</div>`
+            : "";
     let noteHtml = "";
     if (isManual && isFailSafe) {
         noteHtml = `<div class="meta-text" style="margin-top:2px;">Единственный активный внешний шлюз — ручное отключение временно игнорируется</div>`;
@@ -740,8 +767,9 @@ function _renderBridgeRouteRow({ label, ruId, euId, isManual, isFailSafe, isBloc
                 <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap;">
                     <span>${escapeHtml(label)}</span>
                     ${badgeHtml}
+                    ${dirBadgeHtml}
                 </div>
-                ${toggleBtnHtml}
+                ${actionsHtml}
             </div>
             ${noteHtml}
         </div>
@@ -755,12 +783,14 @@ function _renderBridgeHealthCard(node, allNodes = []) {
         const bh = node.bridge_health_state && typeof node.bridge_health_state === "object" ? node.bridge_health_state : {};
         const blockedIds = _toNumIdSet(node.blocked_eu_ids);
         const manualIds = _toNumIdSet(node.manual_blocked_eu_ids);
+        const reverseIds = _toNumIdSet(node.reverse_eu_ids);
+        const canReverse = _ruSupportsReverse(node);
         const manualFailSafe = _isManualMaskInFailSafe(manualIds, activeEuIds);
         const euMap = new Map();
         (allNodes || []).forEach((n) => {
             if (n && n.role === "eu_hub") euMap.set(Number(n.id), n);
         });
-        const allIds = new Set([...euMap.keys(), ...blockedIds, ...manualIds]);
+        const allIds = new Set([...euMap.keys(), ...blockedIds, ...manualIds, ...reverseIds]);
         Object.keys(bh).forEach((k) => {
             const n = Number(k);
             if (Number.isFinite(n)) allIds.add(n);
@@ -780,6 +810,8 @@ function _renderBridgeHealthCard(node, allNodes = []) {
                     isManual,
                     isFailSafe: isManual && manualFailSafe,
                     isBlocked: blockedIds.has(eid) || Boolean(entry && entry.blocked),
+                    isReverse: reverseIds.has(eid),
+                    canReverse,
                     fails: Number(entry?.fails ?? entry?.consecutive_fails ?? 0),
                     entry,
                     showToggle: Boolean(euNode),
@@ -808,6 +840,7 @@ function _renderBridgeHealthCard(node, allNodes = []) {
                 const bh = ru.bridge_health_state && typeof ru.bridge_health_state === "object" ? ru.bridge_health_state : {};
                 const entry = bh[String(euId)] && typeof bh[String(euId)] === "object" ? bh[String(euId)] : null;
                 const ruManualIds = _toNumIdSet(ru.manual_blocked_eu_ids);
+                const ruReverseIds = _toNumIdSet(ru.reverse_eu_ids);
                 const isManual = ruManualIds.has(euId);
                 return _renderBridgeRouteRow({
                     label: `${ru.name} (#${ru.id})`,
@@ -816,6 +849,8 @@ function _renderBridgeHealthCard(node, allNodes = []) {
                     isManual,
                     isFailSafe: isManual && _isManualMaskInFailSafe(ruManualIds, activeEuIds),
                     isBlocked: _toNumIdSet(ru.blocked_eu_ids).has(euId) || Boolean(entry && entry.blocked),
+                    isReverse: ruReverseIds.has(euId),
+                    canReverse: _ruSupportsReverse(ru),
                     fails: Number(entry?.fails ?? entry?.consecutive_fails ?? 0),
                     entry,
                     showToggle: true,
@@ -1167,6 +1202,45 @@ export function renderNodeDetailView(root, node, onBack, onReload, allNodes = []
 
     root.querySelector("#detailEditBtn").addEventListener("click", () => {
         _openEditModal(node, onReload);
+    });
+
+    root.querySelectorAll("[data-reverse-ru][data-reverse-eu]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const ruId = Number(btn.dataset.reverseRu);
+            const euId = Number(btn.dataset.reverseEu);
+            const enableReverse = btn.dataset.reverseNext === "1";
+            const ruNode = Number(node.id) === ruId ? node : (allNodes || []).find((n) => Number(n.id) === ruId);
+            if (!ruNode) return;
+            const euNode = Number(node.id) === euId ? node : (allNodes || []).find((n) => Number(n.id) === euId);
+            const ruLabel = `${ruNode.name} (#${ruId})`;
+            const euLabel = euNode ? `${euNode.name} (#${euId})` : `внешний шлюз #${euId}`;
+            const nextSet = _toNumIdSet(ruNode.reverse_eu_ids);
+            if (enableReverse) {
+                nextSet.add(euId);
+            } else {
+                nextSet.delete(euId);
+            }
+            const nextList = [...nextSet].sort((a, b) => a - b);
+            showConfirmModal({
+                title: enableReverse ? `Включить обратный канал?` : `Вернуть прямой канал?`,
+                message: enableReverse
+                    ? `Внешний шлюз «${euLabel}» сам установит соединение к «${ruLabel}» на :443. Старая авто-блокировка маршрута будет сброшена.`
+                    : `Входной шлюз «${ruLabel}» вернётся к обычному прямому подключению к «${euLabel}».`,
+                confirmText: enableReverse ? "Включить обратный" : "Вернуть прямой",
+                cancelText: "Отмена",
+                onConfirm: async () => {
+                    await withButtonLoading(btn, "Применение...", async () => {
+                        try {
+                            await api.patchNode(ruId, { reverse_eu_ids: nextList });
+                            showToast(enableReverse ? "Включён обратный канал" : "Включён прямой канал");
+                            await onReload();
+                        } catch (err) {
+                            showToast(err.message || "Не удалось изменить направление маршрута", "error");
+                        }
+                    });
+                },
+            });
+        });
     });
 
     root.querySelectorAll("[data-manual-ru][data-manual-eu]").forEach((btn) => {

@@ -23,6 +23,7 @@ from database.repositories.servers_repo import (
     get_server_role,
     get_server_xray_api_url,
     is_v2_node_server,
+    is_vless_capable_server,
     normalize_bridge_transport,
     resolve_effective_eu_bridge_config,
     resolve_relay_port,
@@ -250,16 +251,21 @@ def _build_bridge_item(
     transport: str,
     xhttp_path: str | None,
     fp: str,
+    direction: str = "forward",
 ) -> dict[str, Any]:
+    is_reverse = direction == "reverse"
     item: dict[str, Any] = {
         "code": code,
         "location_code": location_code,
         "ip": ip,
-        "port": port,
+        "port": 443 if is_reverse else port,
         "sni": sni,
         "uuid": uuid_str,
         "is_default": is_default,
     }
+    if is_reverse:
+        item["direction"] = "reverse"
+        return item
     if transport == "xhttp" and xhttp_path:
         item["transport"] = "xhttp"
         item["xhttp_path"] = xhttp_path
@@ -272,6 +278,27 @@ def _deterministic_route_uuid(eu_hub_id: int, exit_node_id: int, eu_bridge_uuid:
     return str(
         uuid.uuid5(_ROUTE_UUID_NAMESPACE, f"{eu_hub_id}:{exit_node_id}:{eu_bridge_uuid}")
     ).lower()
+
+
+def _deterministic_reverse_uuid(
+    ru_hub_id: int, eu_hub_id: int, exit_node_id: int, eu_bridge_uuid: str
+) -> str:
+    return str(
+        uuid.uuid5(
+            _ROUTE_UUID_NAMESPACE,
+            f"rev:{ru_hub_id}:{eu_hub_id}:{exit_node_id}:{eu_bridge_uuid}",
+        )
+    ).lower()
+
+
+def ru_hub_supports_reverse(srv: Server) -> bool:
+    """Return True if ru_hub hosts just1k-vless-direct (:443) required for VLESS Reverse."""
+    extra = srv.extra_data if isinstance(srv.extra_data, dict) else {}
+    modules = extra.get("modules")
+    if isinstance(modules, dict) and "vless_tls" in modules:
+        vless_mod = modules.get("vless_tls")
+        return isinstance(vless_mod, dict) and bool(vless_mod.get("enabled"))
+    return is_vless_capable_server(srv)
 
 
 def _is_node_configured(srv: Server) -> bool:
@@ -382,6 +409,14 @@ def build_v2_topology_links(
             "incoming_hubs": incoming_hubs,
         }
 
+    def _effective_reverse_eu_ids(rh: Server) -> set[int]:
+        if not ru_hub_supports_reverse(rh):
+            return set()
+        if not _extract_ipv4(rh) or not _extract_domain(rh):
+            return set()
+        rh_extra = rh.extra_data if isinstance(rh.extra_data, dict) else None
+        return extract_extra_int_id_set(rh_extra, "reverse_eu_ids")
+
     for eu, _eu_ip, _eu_dom, eu_uid in valid_eu:
         exit_specs = []
         routes_specs = []
@@ -403,7 +438,11 @@ def build_v2_topology_links(
                 "route_user": f"route-{loc_code}@just1k",
                 "exit_code": loc_code,
             })
+        eu_extra = eu.extra_data if isinstance(eu.extra_data, dict) else None
+        eu_bridge_fp = _resolve_eu_bridge_fp(eu_extra)
         eu_allowed_ru_ips: list[str] = []
+        eu_reverse_targets: list[dict[str, Any]] = []
+        probe_exit_ids = {ex.id for ex, _eip, _edom, _euid, _eloc in valid_exit[:2]}
         for rh in configured_ru:
             rh_ip = _extract_ipv4(rh)
             if not rh_ip:
@@ -413,13 +452,43 @@ def build_v2_topology_links(
                 _effective_manual_blocked(rh_extra, candidate_eu_ids=valid_configured_eu_ids)
                 & _effective_manual_blocked(rh_extra)
             )
-            if eu.id not in effective_eu_block:
-                eu_allowed_ru_ips.append(rh_ip)
-        payloads[eu.id] = {
+            if eu.id in effective_eu_block:
+                continue
+            if eu.id in _effective_reverse_eu_ids(rh):
+                rh_dom = _extract_domain(rh)
+                if rh_dom:
+                    for ex, _ex_ip, _ex_dom, _ex_uid, loc_code in valid_exit:
+                        ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
+                        is_used_exit = (
+                            ex_extra.get("in_standard") is not False
+                            or bool(ex_extra.get("in_white_internet", False))
+                            or ex.id in probe_exit_ids
+                        )
+                        if not is_used_exit:
+                            continue
+                        rev_uid = _deterministic_reverse_uuid(rh.id, eu.id, ex.id, eu_uid)
+                        rt_item: dict[str, Any] = {
+                            "code": f"ru{rh.id}-{loc_code}"[:48],
+                            "ip": rh_ip,
+                            "port": 443,
+                            "sni": rh_dom,
+                            "uuid": rev_uid,
+                            "exit_id": str(ex.id),
+                            "exit_code": loc_code,
+                        }
+                        if eu_bridge_fp and eu_bridge_fp != DEFAULT_BRIDGE_FP:
+                            rt_item["fp"] = eu_bridge_fp
+                        eu_reverse_targets.append(rt_item)
+                    continue
+            eu_allowed_ru_ips.append(rh_ip)
+        eu_payload: dict[str, Any] = {
             "allowed_ru_ips": list(dict.fromkeys(eu_allowed_ru_ips)),
             "exit_nodes": exit_specs,
             "routes": routes_specs,
         }
+        if eu_reverse_targets:
+            eu_payload["reverse_targets"] = eu_reverse_targets
+        payloads[eu.id] = eu_payload
 
     for rh in active_ru:
         std_bridges: list[dict[str, Any]] = []
@@ -431,6 +500,7 @@ def build_v2_topology_links(
         rh_extra = rh.extra_data if isinstance(rh.extra_data, dict) else {}
         blocked_eu_ids = extract_extra_int_id_set(rh_extra, "blocked_eu_ids")
         manual_blocked_eu_ids = _effective_manual_blocked(rh_extra)
+        reverse_eu_ids = _effective_reverse_eu_ids(rh)
 
         non_manual_eu = [item for item in valid_eu if item[0].id not in manual_blocked_eu_ids]
         available_eu = [item for item in non_manual_eu if item[0].id not in blocked_eu_ids]
@@ -448,9 +518,15 @@ def build_v2_topology_links(
             eu_relay_port = _resolve_eu_relay_port(eu_extra)
             eu_transport, eu_xhttp_path = _resolve_eu_bridge_transport(eu_extra, eu_id=eu.id)
             eu_bridge_fp = _resolve_eu_bridge_fp(eu_extra)
+            is_reverse = eu.id in reverse_eu_ids
+            bridge_dir = "reverse" if is_reverse else "forward"
             for ex, _ex_ip, _ex_dom, _ex_uid, loc_code in valid_exit:
                 ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
-                r_uid = _deterministic_route_uuid(eu.id, ex.id, eu_uid)
+                r_uid = (
+                    _deterministic_reverse_uuid(rh.id, eu.id, ex.id, eu_uid)
+                    if is_reverse
+                    else _deterministic_route_uuid(eu.id, ex.id, eu_uid)
+                )
                 bridge_id = _format_bridge_code(loc_code, eu.id) if multi_eu else loc_code[:32]
                 if ex_extra.get("in_standard") is not False:
                     std_bridges.append(
@@ -465,6 +541,7 @@ def build_v2_topology_links(
                             transport=eu_transport,
                             xhttp_path=eu_xhttp_path,
                             fp=eu_bridge_fp,
+                            direction=bridge_dir,
                         )
                     )
                 if bool(ex_extra.get("in_white_internet", False)):
@@ -480,6 +557,7 @@ def build_v2_topology_links(
                             transport=eu_transport,
                             xhttp_path=eu_xhttp_path,
                             fp=eu_bridge_fp,
+                            direction=bridge_dir,
                         )
                     )
                     if loc_code not in seen_bi_locs:
@@ -493,8 +571,14 @@ def build_v2_topology_links(
                 eu_relay_port = _resolve_eu_relay_port(eu_extra)
                 eu_transport, eu_xhttp_path = _resolve_eu_bridge_transport(eu_extra, eu_id=eu.id)
                 eu_bridge_fp = _resolve_eu_bridge_fp(eu_extra)
+                is_reverse = eu.id in reverse_eu_ids
+                bridge_dir = "reverse" if is_reverse else "forward"
                 for p_ex, _pip, _pdom, _puid, p_loc in probe_exits:
-                    r_uid = _deterministic_route_uuid(eu.id, p_ex.id, eu_uid)
+                    r_uid = (
+                        _deterministic_reverse_uuid(rh.id, eu.id, p_ex.id, eu_uid)
+                        if is_reverse
+                        else _deterministic_route_uuid(eu.id, p_ex.id, eu_uid)
+                    )
                     probe_bridges.append(
                         _build_bridge_item(
                             code=_format_bridge_code(p_loc, eu.id),
@@ -507,6 +591,7 @@ def build_v2_topology_links(
                             transport=eu_transport,
                             xhttp_path=eu_xhttp_path,
                             fp=eu_bridge_fp,
+                            direction=bridge_dir,
                         )
                     )
 
