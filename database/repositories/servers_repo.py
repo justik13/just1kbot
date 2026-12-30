@@ -154,6 +154,56 @@ def prune_ru_hub_bridge_state(
     return changed
 
 
+def prune_ru_hub_exit_links(extra: dict, location_code: str) -> bool:
+    """Remove deleted exit_node entries for location_code from cached extra_data['links']."""
+    if not isinstance(extra, dict):
+        return False
+    lc = str(location_code or "").strip().lower()
+    if not lc:
+        return False
+    raw_links = extra.get("links")
+    if not isinstance(raw_links, dict):
+        return False
+
+    lc_prefix = f"{lc}-"
+    changed = False
+    new_links = dict(raw_links)
+    for section_key in ("standard", "bi"):
+        raw_section = raw_links.get(section_key)
+        if not isinstance(raw_section, dict):
+            continue
+        section_changed = False
+        new_section = dict(raw_section)
+        for list_key in ("bridges", "locations"):
+            items = raw_section.get(list_key)
+            if not isinstance(items, list):
+                continue
+            kept: list = []
+            for item in items:
+                if isinstance(item, dict):
+                    item_lc = str(item.get("location_code") or "").strip().lower()
+                    item_code = str(item.get("code") or "").strip().lower()
+                    item_bridge_code = str(item.get("bridge_code") or "").strip().lower()
+                    if (
+                        item_lc == lc
+                        or item_code == lc
+                        or item_code.startswith(lc_prefix)
+                        or item_bridge_code == lc
+                    ):
+                        section_changed = True
+                        continue
+                kept.append(item)
+            if len(kept) != len(items):
+                new_section[list_key] = kept
+        if section_changed:
+            new_links[section_key] = new_section
+            changed = True
+
+    if changed:
+        extra["links"] = new_links
+    return changed
+
+
 _ALLOWED_CAPS_BY_ROLE: dict[str, set[str]] = {
     "ru_hub": {"ru_hub", "vless", "xray_vless", WHITE_INTERNET_CAPABILITY},
     "eu_hub": {"eu_hub", "bridge_hub"},

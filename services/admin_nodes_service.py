@@ -35,6 +35,7 @@ from database.repositories.servers_repo import (
     is_eu_hub_enabled,
     merge_v2_extra_data,
     prune_ru_hub_bridge_state,
+    prune_ru_hub_exit_links,
     resolve_effective_eu_bridge_config,
     update_server,
 )
@@ -1545,6 +1546,13 @@ async def delete_node(
         raise AdminNodeServiceError(msg, status_code=409)
 
     deleted_name = server.name
+    deleted_role = get_server_role(server)
+    deleted_extra = server.extra_data if isinstance(server.extra_data, dict) else {}
+    deleted_loc_code = (
+        str(deleted_extra.get("location_code") or f"exit{server_id}").strip().lower()
+        if deleted_role == "exit_node"
+        else ""
+    )
     await delete_server(session, server)
     sid_key = str(server_id)
     sid_prefix = f"{server_id}:"
@@ -1580,11 +1588,21 @@ async def delete_node(
             )
         )
     )
-    for srv in await get_all_servers(session):
+    remaining_servers = await get_all_servers(session)
+    loc_still_used = bool(deleted_loc_code) and any(
+        get_server_role(s) == "exit_node"
+        and str((s.extra_data or {}).get("location_code") or f"exit{s.id}").strip().lower() == deleted_loc_code
+        for s in remaining_servers
+        if s.id != server_id
+    )
+    for srv in remaining_servers:
         if srv.id == server_id or get_server_role(srv) != "ru_hub":
             continue
         cur_extra = dict(srv.extra_data) if isinstance(srv.extra_data, dict) else {}
-        if prune_ru_hub_bridge_state(cur_extra, {server_id}, include_manual=True):
+        extra_changed = prune_ru_hub_bridge_state(cur_extra, {server_id}, include_manual=True)
+        if deleted_loc_code and not loc_still_used:
+            extra_changed = prune_ru_hub_exit_links(cur_extra, deleted_loc_code) or extra_changed
+        if extra_changed:
             await update_server(session, srv, extra_data=cur_extra)
 
     from database.repositories.system_settings_repo import get_system_setting, set_system_setting
