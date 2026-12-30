@@ -17,6 +17,7 @@ status.example.com {
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		X-Robots-Tag "noindex, nofollow, noarchive"
 		-Server
+		-Via
 	}
 	reverse_proxy uptime-kuma:3001
 }

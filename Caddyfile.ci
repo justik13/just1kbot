@@ -20,7 +20,6 @@
 		Cross-Origin-Opener-Policy "same-origin"
 		-Server
 		-Via
-		-Alt-Svc
 	}
 	@yookassa_allowed {
 		path /webhook/* /yookassa/*
@@ -31,7 +30,6 @@
 		reverse_proxy bot:8080 {
 			header_up X-Real-IP {remote_host}
 			header_down -Server
-			header_down -Via
 		}
 	}
 
@@ -42,7 +40,6 @@
 		reverse_proxy bot:8080 {
 			header_up X-Real-IP {remote_host}
 			header_down -Server
-			header_down -Via
 		}
 	}
 
@@ -52,7 +49,6 @@
 		reverse_proxy bot:8080 {
 			header_up X-Real-IP {remote_host}
 			header_down -Server
-			header_down -Via
 		}
 	}
 
@@ -74,6 +70,7 @@
 			Cross-Origin-Opener-Policy "same-origin"
 			Cross-Origin-Resource-Policy "same-origin"
 			Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none';"
+			-Server
 		}
 		@rate_limited `{err.status_code} == 429`
 		handle @rate_limited {
