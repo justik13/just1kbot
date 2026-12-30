@@ -1,6 +1,7 @@
 {
 	email {$SSL_EMAIL}
 	servers {
+		protocols h1 h2
 		max_header_size 8KB
 		strict_sni_host
 		trusted_proxies static {$CADDY_TRUSTED_PROXIES:private_ranges}
@@ -36,6 +37,8 @@ http:// {
 		Permissions-Policy "geolocation=(), camera=(), microphone=()"
 		Cross-Origin-Opener-Policy "same-origin"
 		-Server
+		-Via
+		-Alt-Svc
 	}
 	@yookassa_allowed {
 		path /webhook/* /yookassa/*
@@ -45,6 +48,8 @@ http:// {
 		header X-Frame-Options "DENY"
 		reverse_proxy bot:8080 {
 			header_up X-Real-IP {remote_host}
+			header_down -Server
+			header_down -Via
 		}
 	}
 
@@ -54,6 +59,8 @@ http:// {
 		log_skip
 		reverse_proxy bot:8080 {
 			header_up X-Real-IP {client_ip}
+			header_down -Server
+			header_down -Via
 		}
 	}
 
@@ -62,6 +69,8 @@ http:// {
 		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org telegram:;"
 		reverse_proxy bot:8080 {
 			header_up X-Real-IP {client_ip}
+			header_down -Server
+			header_down -Via
 		}
 	}
 
