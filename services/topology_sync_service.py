@@ -299,6 +299,7 @@ def build_v2_topology_links(
     servers: list[Server],
     *,
     wi_secret_base_path: str | None = None,
+    bi_presets_cfg: dict[str, Any] | None = None,
 ) -> dict[int, dict[str, Any]]:
     """Build per-node links.json payloads for all active v2 ru_hub, eu_hub, and exit_node servers."""
     resolved_wi_secret = _normalize_wi_secret_base_path(wi_secret_base_path)
@@ -509,10 +510,43 @@ def build_v2_topology_links(
                         )
                     )
 
+        bi_exit_id_to_code: dict[int, str] = {}
+        for ex, _ex_ip, _ex_dom, _ex_uid, loc_code in valid_exit:
+            ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
+            if bool(ex_extra.get("in_white_internet", False)):
+                bi_exit_id_to_code[int(ex.id)] = loc_code
+
+        preset_pools: list[dict[str, Any]] = []
+        if isinstance(bi_presets_cfg, dict) and bi_presets_cfg.get("enabled") and bi_exit_id_to_code:
+            raw_cards = bi_presets_cfg.get("cards") if isinstance(bi_presets_cfg.get("cards"), list) else []
+            all_bi_exit_ids = set(bi_exit_id_to_code.keys())
+            for card in raw_cards:
+                if not isinstance(card, dict) or not card.get("enabled"):
+                    continue
+                slot = str(card.get("slot") or "").strip().lower()
+                if slot not in ("primary", "backup", "backup2"):
+                    continue
+                raw_eids = card.get("exit_ids")
+                if not isinstance(raw_eids, list) or not raw_eids:
+                    continue
+                matched_ids = [
+                    eid for eid in dict.fromkeys(raw_eids)
+                    if isinstance(eid, int) and not isinstance(eid, bool) and eid in all_bi_exit_ids
+                ]
+                # Only strict subsets of 2+ exits need a dedicated inbound/balancer;
+                # all -> /default, single -> /default/exitXX, 0 -> fail-safe /default.
+                if 2 <= len(matched_ids) < len(all_bi_exit_ids):
+                    preset_pools.append({
+                        "slot": slot,
+                        "exit_codes": [bi_exit_id_to_code[eid] for eid in sorted(matched_ids)],
+                    })
+
         bi_section: dict[str, Any] = {
             "bridges": bi_bridges,
             "locations": bi_locations,
         }
+        if preset_pools:
+            bi_section["preset_pools"] = preset_pools
         if resolved_wi_secret:
             bi_section["secret_base_path"] = resolved_wi_secret
 
@@ -533,6 +567,7 @@ async def push_v2_topology_links(
     servers: list[Server],
     *,
     wi_secret_base_path: str | None = None,
+    bi_presets_cfg: dict[str, Any] | None = None,
     only_changed: bool = False,
 ) -> dict[int, bool]:
     """Compute and push v2 links.json to all eligible v2 nodes without holding a DB session.
@@ -547,7 +582,11 @@ async def push_v2_topology_links(
                 extra = dict(srv.extra_data or {})
                 extra["ip"] = ip_res
                 srv.extra_data = extra
-    payloads = build_v2_topology_links(servers, wi_secret_base_path=wi_secret_base_path)
+    payloads = build_v2_topology_links(
+        servers,
+        wi_secret_base_path=wi_secret_base_path,
+        bi_presets_cfg=bi_presets_cfg,
+    )
 
     targets: list[tuple[int, str, str, dict[str, Any], str | None, str]] = []
     for srv in servers:
@@ -632,6 +671,8 @@ async def sync_v2_topology_to_nodes_nonblocking(*, only_changed: bool = False) -
                 _resync_force_all = False
                 target_seq = _sync_req_seq
                 async with session_scope() as session:
+                    from services.subscription_ui_config import load_bi_presets_config
+
                     servers = list(await get_all_servers(session))
                     wi_secret_base_path = _normalize_wi_secret_base_path(
                         await get_system_setting(session, WI_SECRET_BASE_PATH_SETTING_KEY)
@@ -643,9 +684,11 @@ async def sync_v2_topology_to_nodes_nonblocking(*, only_changed: bool = False) -
                             WI_SECRET_BASE_PATH_SETTING_KEY,
                             wi_secret_base_path,
                         )
+                    bi_presets_cfg = await load_bi_presets_config(session)
                 results = await push_v2_topology_links(
                     servers,
                     wi_secret_base_path=wi_secret_base_path,
+                    bi_presets_cfg=bi_presets_cfg,
                     only_changed=eff_only_changed,
                 )
                 _last_topology_sync_results = dict(results)

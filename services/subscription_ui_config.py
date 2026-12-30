@@ -44,6 +44,7 @@ BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
         "default_badge": "Автовыбор",
         "default_address": "",
         "default_profile": "prod",
+        "default_exit_ids": [],
     },
     {
         "slot": "backup",
@@ -54,6 +55,7 @@ BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
         "default_badge": "Запасной канал",
         "default_address": "188.72.112.2",
         "default_profile": "prod",
+        "default_exit_ids": [],
     },
     {
         "slot": "backup2",
@@ -64,6 +66,7 @@ BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
         "default_badge": "Ускоренный",
         "default_address": "",
         "default_profile": "fast",
+        "default_exit_ids": [],
     },
 )
 
@@ -376,6 +379,19 @@ def is_valid_bi_preset_address(value: str) -> bool:
     )
 
 
+def normalize_bi_preset_exit_ids(raw: object) -> list[int]:
+    """Normalize explicit exit_node IDs for a BI auto card (`[]` means all BI exits)."""
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return []
+    result: set[int] = set()
+    for item in raw:
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, int) and item > 0:
+            result.add(item)
+    return sorted(result)
+
+
 def _normalize_bi_preset_badge_for_dedup(badge: str) -> str:
     clean = str(badge or "").strip().lower()
     return "" if clean == "none" else clean
@@ -436,6 +452,7 @@ def normalize_bi_presets_dict(raw_data: object) -> dict[str, Any]:
             if raw_profile in constants.VALID_BI_PRESET_PROFILES
             else spec["default_profile"]
         )
+        exit_ids = normalize_bi_preset_exit_ids(entry.get("exit_ids"))
         cards.append(
             {
                 "slot": slot,
@@ -446,11 +463,13 @@ def normalize_bi_presets_dict(raw_data: object) -> dict[str, Any]:
                 "badge": badge,
                 "address": address,
                 "profile": profile,
+                "exit_ids": exit_ids,
                 "default_enabled": spec["default_enabled"],
                 "default_title": spec["default_title"],
                 "default_badge": spec["default_badge"],
                 "default_address": spec["default_address"],
                 "default_profile": spec["default_profile"],
+                "default_exit_ids": list(spec["default_exit_ids"]),
             }
         )
 
@@ -471,6 +490,7 @@ async def save_bi_presets_config(
     patch: dict[str, Any],
     *,
     updated_by: int | None = None,
+    valid_exit_ids: set[int] | None = None,
 ) -> dict[str, Any]:
     """Validate, merge, and persist server-side BI auto presets config."""
     current = await load_bi_presets_config(session)
@@ -532,6 +552,21 @@ async def save_bi_presets_config(
         else:
             c_profile = cur["profile"]
 
+        if "exit_ids" in p and p["exit_ids"] is not None:
+            raw_exit_ids = p["exit_ids"]
+            if not isinstance(raw_exit_ids, (list, tuple, set, frozenset)):
+                raise ValueError(f"Некорректный список выходных нод в «{spec['label']}»")
+            cleaned_exit_ids: set[int] = set()
+            for item in raw_exit_ids:
+                if isinstance(item, bool) or not isinstance(item, int) or item <= 0:
+                    raise ValueError(f"Некорректный ID выходной ноды в «{spec['label']}»")
+                if valid_exit_ids is not None and item not in valid_exit_ids:
+                    raise ValueError(f"Выходная нода #{item} не найдена («{spec['label']}»)")
+                cleaned_exit_ids.add(item)
+            c_exit_ids = sorted(cleaned_exit_ids)
+        else:
+            c_exit_ids = normalize_bi_preset_exit_ids(cur.get("exit_ids"))
+
         if c_enabled:
             enabled_count += 1
             if next_enabled:
@@ -548,6 +583,7 @@ async def save_bi_presets_config(
             "badge": c_badge,
             "address": c_addr,
             "profile": c_profile,
+            "exit_ids": c_exit_ids,
         }
 
     if next_enabled and enabled_count == 0:
