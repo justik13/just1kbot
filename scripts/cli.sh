@@ -404,12 +404,23 @@ ensure_subscription_domains_caddy() {
             cat <<EOF
 ${h} {
 	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Robots-Tag "noindex, nofollow, noarchive"
+		-Server
+		-Via
+		-Alt-Svc
+	}
 	@sub path /sub* ${wi_prefix}*
 	handle @sub {
 		header X-Frame-Options "DENY"
 		log_skip
 		reverse_proxy bot:8080 {
 			header_up X-Real-IP {client_ip}
+			header_down -Server
+			header_down -Via
 		}
 	}
 	handle {

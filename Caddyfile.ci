@@ -1,6 +1,7 @@
 {
 	auto_https off
 	servers {
+		protocols h1 h2
 		max_header_size 8KB
 	}
 }
@@ -18,6 +19,8 @@
 		Permissions-Policy "geolocation=(), camera=(), microphone=()"
 		Cross-Origin-Opener-Policy "same-origin"
 		-Server
+		-Via
+		-Alt-Svc
 	}
 	@yookassa_allowed {
 		path /webhook/* /yookassa/*
@@ -27,6 +30,8 @@
 		header X-Frame-Options "DENY"
 		reverse_proxy bot:8080 {
 			header_up X-Real-IP {remote_host}
+			header_down -Server
+			header_down -Via
 		}
 	}
 
@@ -36,6 +41,8 @@
 		log_skip
 		reverse_proxy bot:8080 {
 			header_up X-Real-IP {remote_host}
+			header_down -Server
+			header_down -Via
 		}
 	}
 
@@ -44,6 +51,8 @@
 		header Content-Security-Policy "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org telegram:;"
 		reverse_proxy bot:8080 {
 			header_up X-Real-IP {remote_host}
+			header_down -Server
+			header_down -Via
 		}
 	}
 
