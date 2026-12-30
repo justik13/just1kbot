@@ -1649,13 +1649,10 @@ async def delete_node(
         if extra_changed:
             await update_server(session, srv, extra_data=cur_extra)
 
-    import json
-
     from database.repositories.system_settings_repo import get_system_setting, set_system_setting
     from services.subscription_ui_config import (
-        BI_PRESETS_SETTING_KEY,
         SUBSCRIPTION_ORDER_SETTING_KEYS,
-        load_bi_presets_config,
+        prune_exit_id_from_bi_presets,
     )
     from services.vless_subscription_service import VlessSubscriptionService
 
@@ -1675,36 +1672,7 @@ async def delete_node(
             )
 
     if deleted_role == "exit_node":
-        raw_bi_presets = await get_system_setting(session, BI_PRESETS_SETTING_KEY)
-        if raw_bi_presets:
-            bi_presets_cfg = await load_bi_presets_config(session)
-            bi_presets_changed = False
-            stored_cards: dict[str, dict[str, Any]] = {}
-            for card in bi_presets_cfg.get("cards", []):
-                old_exit_ids = list(card.get("exit_ids") or [])
-                new_exit_ids = [eid for eid in old_exit_ids if eid != server_id]
-                if len(new_exit_ids) != len(old_exit_ids):
-                    bi_presets_changed = True
-                stored_cards[card["slot"]] = {
-                    "enabled": bool(card.get("enabled")),
-                    "title": card.get("title", ""),
-                    "badge": card.get("badge", ""),
-                    "address": card.get("address", ""),
-                    "profile": card.get("profile", "prod"),
-                    "exit_ids": new_exit_ids,
-                }
-            if bi_presets_changed:
-                encoded_bi = json.dumps(
-                    {"enabled": bool(bi_presets_cfg.get("enabled")), "cards": stored_cards},
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
-                await set_system_setting(
-                    session,
-                    BI_PRESETS_SETTING_KEY,
-                    encoded_bi,
-                    updated_by=admin_id,
-                )
+        await prune_exit_id_from_bi_presets(session, server_id, updated_by=admin_id)
 
     from services.topology_sync_service import invalidate_pushed_topology_hash
     from services.workers.node_monitor import clear_server_monitor_state

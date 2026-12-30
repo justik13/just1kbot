@@ -177,20 +177,21 @@ def prune_ru_hub_exit_links(extra: dict, location_code: str) -> bool:
     if not isinstance(raw_links, dict):
         return False
 
-    lc_prefix = f"{lc}-"
+    eu_prefix = f"{lc}-eu"
 
     def _matches_exit(item: object) -> bool:
         if not isinstance(item, dict):
             return False
         item_lc = str(item.get("location_code") or "").strip().lower()
+        if item_lc:
+            return item_lc == lc
         item_code = str(item.get("code") or "").strip().lower()
         item_bridge_code = str(item.get("bridge_code") or "").strip().lower()
-        return (
-            item_lc == lc
-            or item_code == lc
-            or item_code.startswith(lc_prefix)
-            or item_bridge_code == lc
-        )
+        if item_code == lc or item_bridge_code == lc:
+            return True
+        if item_code.startswith(eu_prefix):
+            return item_code[len(eu_prefix) :].isdigit()
+        return False
 
     changed = False
     new_links = dict(raw_links)
@@ -297,6 +298,10 @@ def prune_ru_hub_eu_links(
             _ensure_default_bridge_flag(kept)
             new_section = dict(raw_section)
             new_section["bridges"] = kept
+            if section_key == "bi" and not kept:
+                if isinstance(new_section.get("locations"), list) and new_section["locations"]:
+                    new_section["locations"] = []
+                new_section.pop("preset_pools", None)
             new_links[section_key] = new_section
             changed = True
 
