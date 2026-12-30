@@ -411,7 +411,6 @@ ${h} {
 		X-Robots-Tag "noindex, nofollow, noarchive"
 		-Server
 		-Via
-		-Alt-Svc
 	}
 	@sub path /sub* ${wi_prefix}*
 	handle @sub {
@@ -420,7 +419,6 @@ ${h} {
 		reverse_proxy bot:8080 {
 			header_up X-Real-IP {client_ip}
 			header_down -Server
-			header_down -Via
 		}
 	}
 	handle {
