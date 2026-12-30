@@ -78,6 +78,19 @@ class BiPresetCardPatch(BaseModel):
     badge: str | None = Field(default=None, max_length=30)
     address: str | None = Field(default=None, max_length=253)
     profile: Literal["prod", "fast"] | None = None
+    exit_ids: list[int] | None = Field(default=None, max_length=100)
+
+    @field_validator("exit_ids")
+    @classmethod
+    def check_exit_ids(cls, value: list[int] | None) -> list[int] | None:
+        if value is None:
+            return None
+        cleaned: set[int] = set()
+        for item in value:
+            if isinstance(item, bool) or item <= 0:
+                raise ValueError("Некорректный ID выходной ноды")
+            cleaned.add(int(item))
+        return sorted(cleaned)
 
     @field_validator("address")
     @classmethod

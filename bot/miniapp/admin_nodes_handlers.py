@@ -310,17 +310,46 @@ async def api_admin_incy_put_handler(request: web.Request) -> web.Response:
                     slot: cpatch.model_dump(exclude_unset=True)
                     for slot, cpatch in payload.bi_presets.cards.items()
                 }
+            prev_bp = await load_bi_presets_config(session)
+            valid_exit_ids: set[int] | None = None
+            raw_cards_patch = raw_bp.get("cards") if isinstance(raw_bp.get("cards"), dict) else {}
+            if any("exit_ids" in cp for cp in raw_cards_patch.values() if isinstance(cp, dict)):
+                from database.repositories.server_repo import get_all_servers
+                from services.server_role import get_server_role
+
+                all_srvs = await get_all_servers(session)
+                valid_exit_ids = {
+                    int(srv.id) for srv in all_srvs if get_server_role(srv) == "exit_node"
+                }
             try:
                 saved_bp = await save_bi_presets_config(
-                    session, raw_bp, updated_by=ctx.telegram_id
+                    session,
+                    raw_bp,
+                    updated_by=ctx.telegram_id,
+                    valid_exit_ids=valid_exit_ids,
                 )
             except ValueError as exc:
                 await session.rollback()
                 return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+            def _bp_topo_sig(bp: dict[str, Any]) -> tuple[bool, tuple[tuple[str, bool, tuple[int, ...]], ...]]:
+                if not bp.get("enabled"):
+                    return (False, ())
+                return (
+                    True,
+                    tuple(
+                        (str(c["slot"]), bool(c["enabled"]), tuple(sorted(c.get("exit_ids") or [])))
+                        for c in (bp.get("cards") or [])
+                    ),
+                )
+
+            if _bp_topo_sig(prev_bp) != _bp_topo_sig(saved_bp):
+                admin_nodes_service._queue_topology_sync(session)
+
             changed["bi_presets"] = {
                 "enabled": saved_bp["enabled"],
                 "cards": [
-                    {kk: c[kk] for kk in ("slot", "enabled", "title", "badge", "address", "profile")}
+                    {kk: c[kk] for kk in ("slot", "enabled", "title", "badge", "address", "profile", "exit_ids")}
                     for c in saved_bp["cards"]
                 ],
             }

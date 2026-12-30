@@ -454,11 +454,13 @@ const _BI_PRESET_DEFAULT_CARDS = [
         badge: "Автовыбор",
         address: "",
         profile: "prod",
+        exit_ids: [],
         default_enabled: true,
         default_title: "Основная",
         default_badge: "Автовыбор",
         default_address: "",
         default_profile: "prod",
+        default_exit_ids: [],
     },
     {
         slot: "backup",
@@ -469,11 +471,13 @@ const _BI_PRESET_DEFAULT_CARDS = [
         badge: "Запасной канал",
         address: "188.72.112.2",
         profile: "prod",
+        exit_ids: [],
         default_enabled: true,
         default_title: "Резерв",
         default_badge: "Запасной канал",
         default_address: "188.72.112.2",
         default_profile: "prod",
+        default_exit_ids: [],
     },
     {
         slot: "backup2",
@@ -484,11 +488,13 @@ const _BI_PRESET_DEFAULT_CARDS = [
         badge: "Ускоренный",
         address: "",
         profile: "fast",
+        exit_ids: [],
         default_enabled: true,
         default_title: "Резерв 2",
         default_badge: "Ускоренный",
         default_address: "",
         default_profile: "fast",
+        default_exit_ids: [],
     },
 ];
 
@@ -507,6 +513,11 @@ function _normalizeBiPresets(raw) {
         const defaultBadge = src.default_badge !== undefined && src.default_badge !== null ? String(src.default_badge).trim() : def.default_badge;
         const defaultAddress = src.default_address !== undefined && src.default_address !== null ? String(src.default_address).trim() : def.default_address;
         const defaultProfile = src.default_profile === "fast" ? "fast" : (src.default_profile === "prod" ? "prod" : def.default_profile);
+        const normExitIds = (arr) => (
+            Array.isArray(arr)
+                ? Array.from(new Set(arr.filter((x) => Number.isInteger(x) && x > 0))).sort((a, b) => a - b)
+                : []
+        );
         return {
             ...def,
             default_enabled: defaultEnabled,
@@ -514,11 +525,13 @@ function _normalizeBiPresets(raw) {
             default_badge: defaultBadge,
             default_address: defaultAddress,
             default_profile: defaultProfile,
+            default_exit_ids: [],
             enabled: src.enabled !== undefined ? Boolean(src.enabled) : defaultEnabled,
             title: String(src.title || "").trim() || defaultTitle,
             badge: src.badge !== undefined && src.badge !== null ? String(src.badge).trim() : defaultBadge,
             address: src.address !== undefined && src.address !== null ? String(src.address).trim() : defaultAddress,
             profile: src.profile === "fast" ? "fast" : (src.profile === "prod" ? "prod" : defaultProfile),
+            exit_ids: normExitIds(src.exit_ids),
         };
     });
     return { enabled, cards };
@@ -526,6 +539,11 @@ function _normalizeBiPresets(raw) {
 
 function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {}, onDone) {
     const cur = _normalizeBiPresets(settingsState.bi_presets);
+    const activeBiExits = (nodes || [])
+        .filter((n) => n && n.role === "exit_node" && Boolean(n.in_white_internet))
+        .slice()
+        .sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
+    const activeBiExitIdSet = new Set(activeBiExits.map((n) => Number(n.id)));
     const yandexCdnDomain = _detectYandexCdnDomain(nodes);
     const yandexCdnPlaceholder = yandexCdnDomain || "CNAME-домен CDN";
     const box = document.createElement("form");
@@ -560,6 +578,20 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
     const renderCardEditorHtml = (card) => {
         const s = card.slot;
         const isFocused = focusSlot === s;
+        const savedIds = Array.isArray(card.exit_ids) ? card.exit_ids : [];
+        const hasExplicitFilter = savedIds.length > 0;
+        const exitChecksHtml = activeBiExits.length > 0
+            ? activeBiExits.map((ex) => {
+                const exId = Number(ex.id);
+                const checked = !hasExplicitFilter || savedIds.includes(exId);
+                return `
+                    <label class="checkbox-row" style="margin:0; color:var(--text-primary);">
+                        <input type="checkbox" name="${s}_exit_ids" value="${exId}" ${checked ? "checked" : ""}>
+                        <span>${escapeHtml(ex.name || `#${exId}`)}</span>
+                    </label>
+                `;
+            }).join("")
+            : `<span class="meta-text">Нет выходных нод с включённым БИ</span>`;
         return `
             <div class="notice-box" data-bp-card="${s}" style="flex-direction:column; align-items:stretch; gap:8px; transition:opacity 150ms ease; ${isFocused ? "border-color:var(--border-focus);" : ""}">
                 <div class="row" style="gap:8px;">
@@ -598,6 +630,11 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
                         </select>
                     </div>
                 </div>
+                <hr style="border:none; border-top:1px solid var(--border-subtle); margin:2px 0;">
+                <div class="field" style="gap:6px;">
+                    <label>Выходные ноды</label>
+                    <div style="display:flex; flex-wrap:wrap; gap:10px 14px; padding-top:2px;">${exitChecksHtml}</div>
+                </div>
             </div>
         `;
     };
@@ -629,6 +666,20 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
             const hiddenSet = new Set(Array.isArray(settingsState.hidden_cdns) ? settingsState.hidden_cdns : []);
             if (modeOn && hiddenSet.has("cdn_yandex")) {
                 warnings.push("Канал Yandex сейчас скрыт в «Каналы БИ» — карточки не появятся у пользователей, пока Yandex выключен.");
+            }
+            if (modeOn && activeBiExits.length > 0) {
+                cur.cards.forEach((def) => {
+                    const cb = box.querySelector(`input[name="${def.slot}_enabled"]`);
+                    if (!cb || !cb.checked) return;
+                    const checkedExits = box.querySelectorAll(`input[name="${def.slot}_exit_ids"]:checked`).length;
+                    if (checkedExits === 0) {
+                        warnings.push(`В «${def.label}» должна быть выбрана хотя бы 1 выходная нода.`);
+                    }
+                    const savedIds = Array.isArray(def.exit_ids) ? def.exit_ids : [];
+                    if (savedIds.length > 0 && savedIds.every((id) => !activeBiExitIdSet.has(id))) {
+                        warnings.push(`Ранее выбранные ноды в «${def.label}» сейчас не входят в БИ — до пересохранения используется общий вход /default.`);
+                    }
+                });
             }
             warnEl.hidden = warnings.length === 0;
             warnEl.innerHTML = warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join("");
@@ -681,6 +732,9 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
             if (a) { a.value = def.default_address; a.setAttribute("aria-invalid", "false"); }
             const p = box.querySelector(`#bp_${def.slot}_profile`);
             if (p) p.value = def.default_profile;
+            box.querySelectorAll(`input[name="${def.slot}_exit_ids"]`).forEach((ecb) => {
+                ecb.checked = true;
+            });
         });
         syncBiPresetsVisualState();
         showToast("Параметры карточек сброшены до дефолта");
@@ -728,12 +782,28 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
                     seenLabels.add(lk);
                 }
             }
+            let cExitIds = Array.isArray(def.exit_ids) ? [...def.exit_ids] : [];
+            if (activeBiExits.length > 0) {
+                const selectedIds = Array.from(
+                    box.querySelectorAll(`input[name="${def.slot}_exit_ids"]:checked`)
+                )
+                    .map((el) => Number(el.value))
+                    .filter((id) => Number.isInteger(id) && id > 0)
+                    .sort((a, b) => a - b);
+                if (nextEnabled && cEn && selectedIds.length === 0) {
+                    box.querySelector(`input[name="${def.slot}_exit_ids"]`)?.focus();
+                    showToast(`В «${def.label}» выберите хотя бы 1 выходную ноду`, "error");
+                    return null;
+                }
+                cExitIds = selectedIds.length === activeBiExits.length ? [] : selectedIds;
+            }
             cardsPatch[def.slot] = {
                 enabled: cEn,
                 title: cTitle,
                 badge: cBadge,
                 address: cAddr,
                 profile: cProf,
+                exit_ids: cExitIds,
             };
         }
         if (nextEnabled && enabledCount === 0) {
