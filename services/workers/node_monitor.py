@@ -196,6 +196,28 @@ def _has_effective_eu_bridge_cfg_change(
     return resolve_effective_eu_bridge_config(old_extra) != resolve_effective_eu_bridge_config(new_extra)
 
 
+def _has_ru_reverse_support_change(
+    old_extra: dict[str, Any] | None,
+    new_extra: dict[str, Any] | None,
+) -> bool:
+    """Return True if a ru_hub with reverse_eu_ids gained or lost vless_tls (:443) support."""
+    if not extract_extra_int_id_set(new_extra, "reverse_eu_ids") and not extract_extra_int_id_set(
+        old_extra, "reverse_eu_ids"
+    ):
+        return False
+
+    def _vless_tls_enabled(extra: dict[str, Any] | None) -> bool | None:
+        if not isinstance(extra, dict):
+            return None
+        mods = extra.get("modules")
+        if isinstance(mods, dict) and "vless_tls" in mods:
+            vm = mods.get("vless_tls")
+            return isinstance(vm, dict) and bool(vm.get("enabled"))
+        return None
+
+    return _vless_tls_enabled(old_extra) != _vless_tls_enabled(new_extra)
+
+
 class ServerMonitorState:
     def __init__(self, server_id: int):
         self.server_id = server_id
@@ -2184,6 +2206,12 @@ async def _persist_server_health_and_epoch(
                         ):
                             ctx.topology_dirty = True
                             eu_bridge_cfg_changed = True
+                        elif (
+                            "modules" in extra_patch
+                            and get_server_role(updated_srv) == "ru_hub"
+                            and _has_ru_reverse_support_change(prev_eu_extra, extra)
+                        ):
+                            ctx.topology_dirty = True
                     update_kwargs.pop("extra_data", None)
 
         db_server: Server | None = None
@@ -2220,6 +2248,14 @@ async def _persist_server_health_and_epoch(
                     if _has_effective_eu_bridge_cfg_change(server.extra_data, merged_fallback_extra):
                         ctx.topology_dirty = True
                         eu_bridge_cfg_changed = True
+                elif (
+                    isinstance(raw_extra_patch, dict)
+                    and "modules" in raw_extra_patch
+                    and get_server_role(db_server) == "ru_hub"
+                ):
+                    merged_fallback_extra = apply_v2_extra_patch(server.extra_data, raw_extra_patch)
+                    if _has_ru_reverse_support_change(server.extra_data, merged_fallback_extra):
+                        ctx.topology_dirty = True
             if applied and expected_health_state != st.health_state:
                 if (
                     expected_health_state == ServerHealthState.MANUAL_DISABLED

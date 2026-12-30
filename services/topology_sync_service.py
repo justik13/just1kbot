@@ -417,6 +417,18 @@ def build_v2_topology_links(
         rh_extra = rh.extra_data if isinstance(rh.extra_data, dict) else None
         return extract_extra_int_id_set(rh_extra, "reverse_eu_ids")
 
+    def _partition_ru_eu_hubs(
+        rh_extra: dict[str, Any] | None,
+    ) -> tuple[list[tuple[Server, str, str, str]], list[tuple[Server, str, str, str]]]:
+        blocked_ids = extract_extra_int_id_set(rh_extra, "blocked_eu_ids")
+        manual_blocked_ids = _effective_manual_blocked(rh_extra)
+        non_manual = [item for item in valid_eu if item[0].id not in manual_blocked_ids]
+        available = [item for item in non_manual if item[0].id not in blocked_ids]
+        if available:
+            return available, [item for item in non_manual if item[0].id in blocked_ids]
+        # Fail-safe: never leave ru_hub with zero bridges when all non-excluded eu_hubs are flagged
+        return non_manual, []
+
     for eu, _eu_ip, _eu_dom, eu_uid in valid_eu:
         exit_specs = []
         routes_specs = []
@@ -442,7 +454,6 @@ def build_v2_topology_links(
         eu_bridge_fp = _resolve_eu_bridge_fp(eu_extra)
         eu_allowed_ru_ips: list[str] = []
         eu_reverse_targets: list[dict[str, Any]] = []
-        probe_exit_ids = {ex.id for ex, _eip, _edom, _euid, _eloc in valid_exit[:2]}
         for rh in configured_ru:
             rh_ip = _extract_ipv4(rh)
             if not rh_ip:
@@ -457,15 +468,23 @@ def build_v2_topology_links(
             if eu.id in _effective_reverse_eu_ids(rh):
                 rh_dom = _extract_domain(rh)
                 if rh_dom:
-                    for ex, _ex_ip, _ex_dom, _ex_uid, loc_code in valid_exit:
-                        ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
-                        is_used_exit = (
-                            ex_extra.get("in_standard") is not False
-                            or bool(ex_extra.get("in_white_internet", False))
-                            or ex.id in probe_exit_ids
-                        )
-                        if not is_used_exit:
-                            continue
+                    rh_routed_eu, rh_excluded_eu = _partition_ru_eu_hubs(rh_extra)
+                    routed_ids = {item[0].id for item in rh_routed_eu}
+                    excluded_ids = {item[0].id for item in rh_excluded_eu}
+                    if eu.id in excluded_ids:
+                        rev_exits = valid_exit[:2]
+                    elif eu.id in routed_ids:
+                        rev_exits = [
+                            item
+                            for item in valid_exit
+                            if (
+                                (item[0].extra_data if isinstance(item[0].extra_data, dict) else {}).get("in_standard") is not False
+                                or bool((item[0].extra_data if isinstance(item[0].extra_data, dict) else {}).get("in_white_internet", False))
+                            )
+                        ]
+                    else:
+                        rev_exits = []
+                    for ex, _ex_ip, _ex_dom, _ex_uid, loc_code in rev_exits:
                         rev_uid = _deterministic_reverse_uuid(rh.id, eu.id, ex.id, eu_uid)
                         rt_item: dict[str, Any] = {
                             "code": f"ru{rh.id}-{loc_code}"[:48],
@@ -498,19 +517,8 @@ def build_v2_topology_links(
         seen_bi_locs: set[str] = set()
 
         rh_extra = rh.extra_data if isinstance(rh.extra_data, dict) else {}
-        blocked_eu_ids = extract_extra_int_id_set(rh_extra, "blocked_eu_ids")
-        manual_blocked_eu_ids = _effective_manual_blocked(rh_extra)
         reverse_eu_ids = _effective_reverse_eu_ids(rh)
-
-        non_manual_eu = [item for item in valid_eu if item[0].id not in manual_blocked_eu_ids]
-        available_eu = [item for item in non_manual_eu if item[0].id not in blocked_eu_ids]
-        if available_eu:
-            routed_eu = available_eu
-            excluded_eu = [item for item in non_manual_eu if item[0].id in blocked_eu_ids]
-        else:
-            # Fail-safe: never leave ru_hub with zero bridges when all non-excluded eu_hubs are flagged
-            routed_eu = non_manual_eu
-            excluded_eu = []
+        routed_eu, excluded_eu = _partition_ru_eu_hubs(rh_extra)
 
         multi_eu = len(routed_eu) > 1
         for eu, eu_ip, eu_dom, eu_uid in routed_eu:

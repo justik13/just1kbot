@@ -723,10 +723,6 @@ function _bridgeRouteStatusChip(isManualBlocked, isFailSafe, isBlocked, fails, e
     return `<span class="chip chip-muted">Нет данных</span>`;
 }
 
-function _ruSupportsReverse(ruNode) {
-    return Boolean(ruNode && ruNode.supports_reverse);
-}
-
 function _renderBridgeRouteRow({
     label,
     ruId,
@@ -746,7 +742,7 @@ function _renderBridgeRouteRow({
         : "";
     const reverseBtnHtml =
         showToggle && (isReverse || canReverse)
-            ? `<button type="button" class="btn btn-sm" data-reverse-ru="${ruId}" data-reverse-eu="${euId}" data-reverse-next="${isReverse ? "0" : "1"}" data-reverse-target="${escapeHtml(label)}">${isReverse ? "Прямой →" : "Обратный ⇐"}</button>`
+            ? `<button type="button" class="btn btn-sm" data-reverse-ru="${ruId}" data-reverse-eu="${euId}" data-reverse-next="${isReverse ? "0" : "1"}">${isReverse ? "Прямой →" : "Обратный ⇐"}</button>`
             : "";
     const toggleBtnHtml = showToggle
         ? `<button type="button" class="btn btn-sm ${isManual ? "btn-primary" : ""}" data-manual-ru="${ruId}" data-manual-eu="${euId}" data-manual-enable="${isManual ? "1" : "0"}" data-manual-target="${escapeHtml(label)}">${isManual ? "Включить" : "Отключить"}</button>`
@@ -784,7 +780,7 @@ function _renderBridgeHealthCard(node, allNodes = []) {
         const blockedIds = _toNumIdSet(node.blocked_eu_ids);
         const manualIds = _toNumIdSet(node.manual_blocked_eu_ids);
         const reverseIds = _toNumIdSet(node.reverse_eu_ids);
-        const canReverse = _ruSupportsReverse(node);
+        const canReverse = Boolean(node.supports_reverse);
         const manualFailSafe = _isManualMaskInFailSafe(manualIds, activeEuIds);
         const euMap = new Map();
         (allNodes || []).forEach((n) => {
@@ -850,7 +846,7 @@ function _renderBridgeHealthCard(node, allNodes = []) {
                     isFailSafe: isManual && _isManualMaskInFailSafe(ruManualIds, activeEuIds),
                     isBlocked: _toNumIdSet(ru.blocked_eu_ids).has(euId) || Boolean(entry && entry.blocked),
                     isReverse: ruReverseIds.has(euId),
-                    canReverse: _ruSupportsReverse(ru),
+                    canReverse: Boolean(ru.supports_reverse),
                     fails: Number(entry?.fails ?? entry?.consecutive_fails ?? 0),
                     entry,
                     showToggle: true,
