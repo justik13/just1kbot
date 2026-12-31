@@ -315,8 +315,7 @@ async def api_admin_incy_put_handler(request: web.Request) -> web.Response:
             valid_exit_ids: set[int] | None = None
             raw_cards_patch = raw_bp.get("cards") if isinstance(raw_bp.get("cards"), dict) else {}
             if any("exit_ids" in cp for cp in raw_cards_patch.values() if isinstance(cp, dict)):
-                from database.repositories.servers_repo import get_all_servers
-                from services.server_role import get_server_role
+                from database.repositories.servers_repo import get_all_servers, get_server_role
 
                 all_srvs = await get_all_servers(session)
                 valid_exit_ids = {
