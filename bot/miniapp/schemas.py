@@ -109,7 +109,7 @@ class BiPresetCardPatch(BaseModel):
 
 class BiPresetsConfigPatch(BaseModel):
     enabled: bool | None = None
-    cards: dict[Literal["primary", "backup", "backup2"], BiPresetCardPatch] | None = None
+    cards: dict[Literal["primary", "backup", "backup2", "turboflare"], BiPresetCardPatch] | None = None
 
 
 class StubItemPatch(BaseModel):
@@ -200,10 +200,6 @@ class UpdateNodePayload(BaseModel):
     in_white_internet: bool | None = None
     vless_name: str | None = Field(default=None, max_length=120)
     server_description: str | None = Field(default=None, max_length=30)
-    wi_yandex_name: str | None = Field(default=None, max_length=120)
-    wi_yandex_badge: str | None = Field(default=None, max_length=30)
-    wi_turboflare_name: str | None = Field(default=None, max_length=120)
-    wi_turboflare_badge: str | None = Field(default=None, max_length=30)
     # Client-side per-node anti-TSPU controls (just1kbot only)
     std_fp: str | None = Field(default=None, max_length=32)
     fragment_enabled: bool | None = None

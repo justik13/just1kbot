@@ -23,9 +23,10 @@ from bot.miniapp.schemas import (
     UpdateNodePayload,
 )
 from config import constants
-from config.enums import AdminAuditAction
+from config.enums import AdminAuditAction, ServerLifecycleStatus
 from database.connection import session_scope
 from database.repositories.system_settings_repo import (
+    as_bool_setting as _as_bool_setting,
     get_system_setting,
     set_system_setting,
 )
@@ -131,10 +132,6 @@ async def api_admin_nodes_patch_handler(request: web.Request) -> web.Response:
             in_white_internet=payload.in_white_internet,
             vless_name=payload.vless_name,
             server_description=payload.server_description,
-            wi_yandex_name=payload.wi_yandex_name,
-            wi_yandex_badge=payload.wi_yandex_badge,
-            wi_turboflare_name=payload.wi_turboflare_name,
-            wi_turboflare_badge=payload.wi_turboflare_badge,
             std_fp=payload.std_fp,
             fragment_enabled=payload.fragment_enabled,
             fragment_packets=payload.fragment_packets,
@@ -205,16 +202,6 @@ async def api_admin_nodes_delete_handler(request: web.Request) -> web.Response:
             return web.json_response({"ok": True, **deleted})
     except AdminNodeServiceError as exc:
         return service_error_response(exc)
-
-
-def _as_bool_setting(val: object, default: bool) -> bool:
-    if val is None:
-        return default
-    if isinstance(val, bool):
-        return val
-    if isinstance(val, str):
-        return val.strip().lower() in ("1", "true", "yes", "on")
-    return bool(val)
 
 
 async def _read_incy_settings_dict(session: AsyncSession) -> dict[str, Any]:
@@ -315,12 +302,18 @@ async def api_admin_incy_put_handler(request: web.Request) -> web.Response:
             valid_exit_ids: set[int] | None = None
             raw_cards_patch = raw_bp.get("cards") if isinstance(raw_bp.get("cards"), dict) else {}
             if any("exit_ids" in cp for cp in raw_cards_patch.values() if isinstance(cp, dict)):
-                from database.repositories.server_repo import get_all_servers
-                from services.server_role import get_server_role
+                from database.repositories.servers_repo import get_all_servers, get_server_role
 
                 all_srvs = await get_all_servers(session)
                 valid_exit_ids = {
-                    int(srv.id) for srv in all_srvs if get_server_role(srv) == "exit_node"
+                    int(srv.id)
+                    for srv in all_srvs
+                    if (
+                        get_server_role(srv) == "exit_node"
+                        and bool(srv.is_active)
+                        and getattr(srv, "lifecycle_status", None) in (None, ServerLifecycleStatus.ACTIVE)
+                        and bool((srv.extra_data or {}).get("in_white_internet", False))
+                    )
                 }
             try:
                 saved_bp = await save_bi_presets_config(
@@ -333,24 +326,20 @@ async def api_admin_incy_put_handler(request: web.Request) -> web.Response:
                 await session.rollback()
                 return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
-            def _bp_topo_sig(bp: dict[str, Any]) -> tuple[bool, tuple[tuple[str, bool, tuple[int, ...]], ...]]:
-                if not bp.get("enabled"):
-                    return (False, ())
-                return (
-                    True,
-                    tuple(
-                        (str(c["slot"]), bool(c["enabled"]), tuple(sorted(c.get("exit_ids") or [])))
-                        for c in (bp.get("cards") or [])
-                    ),
+            def _bp_topo_sig(bp: dict[str, Any]) -> tuple[tuple[str, bool, tuple[int, ...]], ...]:
+                return tuple(
+                    (str(c["slot"]), bool(c["enabled"]), tuple(sorted(c.get("exit_ids") or [])))
+                    for c in (bp.get("cards") or [])
+                    if str(c.get("cdn") or "cdn_yandex") == "cdn_yandex"
                 )
 
             if _bp_topo_sig(prev_bp) != _bp_topo_sig(saved_bp):
                 admin_nodes_service._queue_topology_sync(session)
 
             changed["bi_presets"] = {
-                "enabled": saved_bp["enabled"],
+                "enabled": True,
                 "cards": [
-                    {kk: c[kk] for kk in ("slot", "enabled", "title", "badge", "address", "profile", "exit_ids")}
+                    {kk: c[kk] for kk in ("slot", "cdn", "enabled", "title", "badge", "address", "profile", "exit_ids")}
                     for c in saved_bp["cards"]
                 ],
             }

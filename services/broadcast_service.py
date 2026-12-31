@@ -34,7 +34,7 @@ from database.repositories.users_repo import (
 from services.audit_service import AuditService
 from utils.datetime_helpers import now_utc
 from utils.rate_limiter import broadcast_send_limiter
-from utils.telegram import safe_send_message
+from utils.telegram import _is_parse_error, safe_send_message
 
 logger = logging.getLogger(__name__)
 
@@ -60,11 +60,6 @@ AUDIENCE_LABELS: dict[str, str] = {
 }
 
 _active_broadcast_tasks: dict[int, asyncio.Task] = {}
-
-
-def _is_parse_error(exc: Exception) -> bool:
-    err = str(exc).lower()
-    return "can't parse" in err or "parse entities" in err or "parse error" in err
 
 
 async def resolve_audience_label(target_audience: str) -> str:

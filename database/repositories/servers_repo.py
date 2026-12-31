@@ -227,7 +227,7 @@ def prune_ru_hub_exit_links(extra: dict, location_code: str) -> bool:
                 new_codes = [c for c in old_codes if str(c or "").strip().lower() != lc]
                 if len(new_codes) != len(old_codes):
                     pools_changed = True
-                    if len(new_codes) >= 2:
+                    if len(new_codes) >= 1:
                         cloned_pool = dict(pool)
                         cloned_pool["exit_codes"] = new_codes
                         kept_pools.append(cloned_pool)

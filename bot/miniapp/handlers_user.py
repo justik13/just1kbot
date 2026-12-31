@@ -7,15 +7,15 @@ from decimal import ROUND_DOWN, Decimal
 import html
 import logging
 import time
-from typing import Any, TypeVar
+from typing import Any
 from urllib.parse import unquote
 import uuid
 
 from aiohttp import web
 from cachetools import TTLCache
-from pydantic import BaseModel, ValidationError
 from sqlalchemy import and_, func, or_, select
 
+from bot.miniapp.admin_common import parse_json_model as _parse_json_model
 from bot.miniapp.auth import require_authenticated_user
 from bot.miniapp.schemas import (
     AutoRenewPayload,
@@ -87,31 +87,8 @@ from utils.links import (
 )
 
 logger = logging.getLogger(__name__)
-SchemaT = TypeVar("SchemaT", bound=BaseModel)
 _DEVICE_DELETE_COOLDOWN: TTLCache[int, float] = TTLCache(maxsize=5000, ttl=5)
 _ORDER_CHECK_COOLDOWN: TTLCache[tuple[int, str], float] = TTLCache(maxsize=5000, ttl=5)
-
-
-async def _parse_json_model(
-    request: web.Request,
-    model_cls: type[SchemaT],
-) -> tuple[SchemaT | None, web.Response | None]:
-    try:
-        raw_body = await request.json()
-    except Exception:
-        return None, web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
-
-    if not isinstance(raw_body, dict):
-        return None, web.json_response({"ok": False, "error": "JSON object expected"}, status=400)
-
-    try:
-        return model_cls.model_validate(raw_body), None
-    except ValidationError as exc:
-        first_err = exc.errors()[0] if exc.errors() else {}
-        loc = ".".join(str(part) for part in first_err.get("loc", ()))
-        msg = first_err.get("msg", "Validation error")
-        detail = f"{loc}: {msg}" if loc else msg
-        return None, web.json_response({"ok": False, "error": detail}, status=400)
 
 
 async def _ensure_user(session, ctx) -> User:
@@ -1186,29 +1163,35 @@ async def api_user_device_std_priority_handler(request: web.Request) -> web.Resp
 
         vless_sub = await vless_subscription_repo.get_subscription_by_user_id(session, user.id)
         if vless_sub is not None and SubscriptionService.check_vpn_access(user, vless_sub=vless_sub):
-            std_limit = max(1, await SubscriptionService.get_effective_device_limit(session, user) or 2)
-            devs = await user_devices_repo.list_user_devices(
-                session, user.id, std_device_limit=std_limit
+            locked_sub = await vless_subscription_repo.lock_subscription_with_user(
+                session, vless_sub.id
             )
-            assigned_uuids = [
-                str(d["device_uuid"])
-                for d in devs
-                if d.get("is_std_assigned") and d.get("device_uuid")
-            ]
-            displaced_uuids = [
-                str(d["device_uuid"])
-                for d in devs
-                if not d.get("is_std_assigned") and d.get("device_uuid")
-            ]
-            for u_on in assigned_uuids:
-                await vless_subscription_repo.pop_pending_revoked_uuid(session, vless_sub.id, u_on)
-            if displaced_uuids:
-                await vless_subscription_repo.add_pending_revocation_uuids(
-                    session, vless_sub.id, displaced_uuids
+            if locked_sub is not None:
+                std_limit = max(1, await SubscriptionService.get_effective_device_limit(session, user) or 2)
+                devs = await user_devices_repo.list_user_devices(
+                    session, user.id, std_device_limit=std_limit
                 )
-            vless_sub.version = (vless_sub.version or 1) + 1
-            await session.flush()
-            VlessSubscriptionService.ensure_synced_background(user.id, session=session)
+                assigned_set = {
+                    str(d["device_uuid"])
+                    for d in devs
+                    if d.get("is_std_assigned") and d.get("device_uuid")
+                }
+                displaced_uuids = [
+                    str(d["device_uuid"])
+                    for d in devs
+                    if not d.get("is_std_assigned") and d.get("device_uuid")
+                ]
+                pending = [
+                    u for u in (getattr(locked_sub, "pending_revoked_uuids", None) or [])
+                    if u and u not in assigned_set
+                ]
+                for u_off in displaced_uuids:
+                    if u_off not in pending:
+                        pending.append(u_off)
+                locked_sub.pending_revoked_uuids = pending
+                locked_sub.version = (locked_sub.version or 1) + 1
+                await session.flush()
+                VlessSubscriptionService.ensure_synced_background(user.id, session=session)
 
         return web.json_response({"ok": True, "priority": payload.priority})
 

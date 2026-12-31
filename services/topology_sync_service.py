@@ -358,14 +358,6 @@ def build_v2_topology_links(
     # configured (admin-active) nodes rather than transient health_state, so a bot-side network
     # partition never locks a healthy ru_hub or eu_hub out of UFW.
     configured_eu_ips = [ip for ip in (_extract_ipv4(s) for s in configured_eu) if ip]
-    valid_configured_eu: list[tuple[Server, str, str, str]] = []
-    for eu in configured_eu:
-        ip = _extract_ipv4(eu)
-        dom = _extract_domain(eu)
-        b_uid = _extract_bridge_uuid(eu)
-        if ip and dom and b_uid:
-            valid_configured_eu.append((eu, ip, dom, b_uid))
-
     valid_eu: list[tuple[Server, str, str, str]] = []
     for eu in effective_eu:
         ip = _extract_ipv4(eu)
@@ -375,17 +367,11 @@ def build_v2_topology_links(
             valid_eu.append((eu, ip, dom, b_uid))
 
     valid_eu_ids = {eu.id for eu, _ip, _dom, _b_uid in valid_eu}
-    valid_configured_eu_ids = {eu.id for eu, _ip, _dom, _b_uid in valid_configured_eu}
 
-    def _effective_manual_blocked(
-        rh_extra: dict[str, Any] | None,
-        *,
-        candidate_eu_ids: set[int] | None = None,
-    ) -> set[int]:
+    def _effective_manual_blocked(rh_extra: dict[str, Any] | None) -> set[int]:
         raw_manual = extract_extra_int_id_set(rh_extra, "manual_blocked_eu_ids")
-        pool_ids = valid_eu_ids if candidate_eu_ids is None else candidate_eu_ids
         # Fail-safe: if every valid eu_hub is manually excluded, ignore manual mask rather than blackholing all traffic
-        return raw_manual if (pool_ids - raw_manual) else set()
+        return raw_manual if (valid_eu_ids - raw_manual) else set()
 
     valid_exit: list[tuple[Server, str, str, str, str]] = []
     for ex in effective_exit:
@@ -405,7 +391,7 @@ def build_v2_topology_links(
                 "code": f"eu{eu.id}",
                 "uuid": eu_uid,
             }
-            for eu, _eu_ip, _eu_dom, eu_uid in valid_configured_eu
+            for eu, _eu_ip, _eu_dom, eu_uid in valid_eu
         ]
         payloads[ex.id] = {
             "allowed_hub_ips": list(dict.fromkeys(configured_eu_ips)),
@@ -462,11 +448,7 @@ def build_v2_topology_links(
             if not rh_ip:
                 continue
             rh_extra = rh.extra_data if isinstance(rh.extra_data, dict) else None
-            effective_eu_block = (
-                _effective_manual_blocked(rh_extra, candidate_eu_ids=valid_configured_eu_ids)
-                & _effective_manual_blocked(rh_extra)
-            )
-            if eu.id in effective_eu_block:
+            if eu.id in _effective_manual_blocked(rh_extra):
                 continue
             if eu.id in _effective_reverse_eu_ids(rh):
                 rh_dom = _extract_domain(rh)
@@ -515,9 +497,7 @@ def build_v2_topology_links(
     for rh in active_ru:
         std_bridges: list[dict[str, Any]] = []
         bi_bridges: list[dict[str, Any]] = []
-        bi_locations: list[dict[str, str]] = []
         probe_bridges: list[dict[str, Any]] = []
-        seen_bi_locs: set[str] = set()
 
         rh_extra = rh.extra_data if isinstance(rh.extra_data, dict) else {}
         reverse_eu_ids = _effective_reverse_eu_ids(rh)
@@ -571,9 +551,6 @@ def build_v2_topology_links(
                             direction=bridge_dir,
                         )
                     )
-                    if loc_code not in seen_bi_locs:
-                        seen_bi_locs.add(loc_code)
-                        bi_locations.append({"code": loc_code, "bridge_code": loc_code})
 
         if excluded_eu and valid_exit:
             probe_exits = valid_exit[:2]
@@ -613,7 +590,7 @@ def build_v2_topology_links(
                 bi_exit_id_to_code[int(ex.id)] = loc_code
 
         preset_pools: list[dict[str, Any]] = []
-        if isinstance(bi_presets_cfg, dict) and bi_presets_cfg.get("enabled") and bi_exit_id_to_code:
+        if isinstance(bi_presets_cfg, dict) and bi_exit_id_to_code:
             raw_cards = bi_presets_cfg.get("cards") if isinstance(bi_presets_cfg.get("cards"), list) else []
             all_bi_exit_ids = set(bi_exit_id_to_code.keys())
             for card in raw_cards:
@@ -629,9 +606,9 @@ def build_v2_topology_links(
                     eid for eid in dict.fromkeys(raw_eids)
                     if isinstance(eid, int) and not isinstance(eid, bool) and eid in all_bi_exit_ids
                 ]
-                # Only strict subsets of 2+ exits need a dedicated inbound/balancer;
-                # all -> /default, single -> /default/exitXX, 0 -> fail-safe /default.
-                if 2 <= len(matched_ids) < len(all_bi_exit_ids):
+                # Strict Auto-BI: any strict subset (1+ exits) gets a dedicated preset_<slot> inbound
+                # so single-exit cards work without legacy bi.locations.
+                if 1 <= len(matched_ids) < len(all_bi_exit_ids):
                     preset_pools.append({
                         "slot": slot,
                         "exit_codes": [bi_exit_id_to_code[eid] for eid in sorted(matched_ids)],
@@ -639,7 +616,6 @@ def build_v2_topology_links(
 
         bi_section: dict[str, Any] = {
             "bridges": bi_bridges,
-            "locations": bi_locations,
         }
         if preset_pools:
             bi_section["preset_pools"] = preset_pools

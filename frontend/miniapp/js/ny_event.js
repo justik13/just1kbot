@@ -960,11 +960,6 @@ export function openNyEventModal({ nyEvent, devices = [], onUpdated = null, onGo
     _renderNyModal(true);
 }
 
-export function resetNyEventSessionState() {
-    _modal.viewedSent = false;
-    _modal.viewedInFlight = false;
-}
-
 function _buildGiftAndFriendHtml(ev, nextYear, passDays, passDevices) {
     let boxHtml = "";
     if (_modal.isRolling && _modal.pendingPrize) {

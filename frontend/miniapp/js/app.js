@@ -15,6 +15,7 @@ const _ADMIN_MODULE_LOADERS = {
     users: () => import("./views/admin_users.js?v=2.8.0"),
     nodeDetail: () => import("./views/node_detail.js?v=2.8.0"),
     nodes: () => import("./views/nodes.js?v=2.8.0"),
+    subscriptionSettings: () => import("./views/subscription_settings.js?v=2.8.0"),
     userDetail: () => import("./views/user_detail.js?v=2.8.0"),
 };
 const _adminModuleCache = {};
@@ -583,7 +584,7 @@ async function _renderAdminView(options = {}) {
                 _renderAdminView();
             });
         } else if (appState.adminTab === "subscription") {
-            const nodesModPromise = _loadAdminModule("nodes");
+            const subModPromise = _loadAdminModule("subscriptionSettings");
             let subNodesErr = null;
             if (!appState.nodesLoaded) {
                 renderLoadingCard("Загрузка нод...");
@@ -598,7 +599,7 @@ async function _renderAdminView(options = {}) {
                     subNodesErr = err;
                 }
             }
-            const { renderSubscriptionSettingsView } = await nodesModPromise;
+            const { renderSubscriptionSettingsView } = await subModPromise;
             if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
             if (subNodesErr && !appState.nodesLoaded) {
                 showToast(subNodesErr.message || "Не удалось загрузить ноды", "error");

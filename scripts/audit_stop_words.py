@@ -268,7 +268,7 @@ def run_audit() -> list[str]:
         violations.extend(_check_text_compliance(desc_name, desc_val, strict_checkout=True))
 
     # 3. Audit HTML templates & MiniApp
-    admin_allowlist_files = {"node_detail.js", "nodes.js", "user_detail.js"}
+    admin_allowlist_files = {"node_detail.js", "nodes.js", "subscription_settings.js", "user_detail.js"}
     template_dirs = [REPO_ROOT / "bot" / "templates", REPO_ROOT / "frontend" / "miniapp"]
     for t_dir in template_dirs:
         if not t_dir.exists():
