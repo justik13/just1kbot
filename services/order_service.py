@@ -1134,7 +1134,9 @@ class OrderService:
 
         if not is_active and not is_grace_autorenew:
             base_price = Decimal(
-                calculate_standard_price(target_device_limit, target_duration_days)
+                calculate_standard_price(
+                    target_device_limit, target_duration_days, now=promo_ref_time
+                )
             )
             due, discount, disc_src, disc_pct, disc_label = (
                 await OrderService._apply_effective_discount(
@@ -1201,7 +1203,9 @@ class OrderService:
                     blocked_by_devices = True
 
             base_due = Decimal(
-                calculate_standard_price(target_device_limit, target_duration_days)
+                calculate_standard_price(
+                    target_device_limit, target_duration_days, now=promo_ref_time
+                )
             )
             due, discount, disc_src, disc_pct, disc_label = (
                 await OrderService._apply_effective_discount(
@@ -1280,7 +1284,7 @@ class OrderService:
                 min(raw_days, 365) if is_permanent_subscription(sub_end) else raw_days
             )
             due_rub = calculate_standard_upgrade_price(
-                current_limit, target_device_limit, days_left
+                current_limit, target_device_limit, days_left, now=promo_ref_time
             )
             return {
                 "operation": "upgrade",

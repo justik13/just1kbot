@@ -45,6 +45,16 @@ STANDARD_PLANS: dict[int, tuple[int, int]] = {
     30: (99, 30),
     90: (255, 78),
 }
+# Automatic Standard tariff update effective Jan 8, 2027 00:00:00 MSK
+# (right after the New Year -30% promo ends on Jan 7 23:59:59 MSK).
+STANDARD_PLANS_EFFECTIVE_AT = datetime(
+    2027, 1, 8, 0, 0, 0, tzinfo=timezone(timedelta(hours=3))
+)
+STANDARD_PLANS_NEXT: dict[int, tuple[int, int]] = {
+    7: (49, 15),
+    30: (129, 35),
+    90: (329, 89),
+}
 
 # YooKassa Official Webhook IP Ranges
 YOOKASSA_IP_RANGES = (
@@ -353,6 +363,8 @@ __all__ = [
     "STANDARD_MAX_EXPIRY_DAYS",
     "STANDARD_MIN_DEVICES",
     "STANDARD_PLANS",
+    "STANDARD_PLANS_EFFECTIVE_AT",
+    "STANDARD_PLANS_NEXT",
     "ServerHealthState",
     "ServerLifecycleStatus",
     "TRAFFIC_SYNC_INTERVAL",

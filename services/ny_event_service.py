@@ -36,11 +36,11 @@ from config.constants import (
     NY_EVENT_YEAR,
     NY_WINTER_THEME_SETTING_KEY,
     REFERRAL_ACTIVE_MIN_TOPUP_RUB,
-    STANDARD_PLANS,
     WHITE_INTERNET_BASE_PRICE_RUB,
     WHITE_INTERNET_TOPUP_PACKS,
 )
 from config.enums import AdminAuditAction, OrderStatus
+from config.tariffs import get_active_standard_plans
 from database.models import (
     AccountLedgerEntry,
     AuditLog,
@@ -107,8 +107,9 @@ def parse_ny_gift_token(command_args: str) -> str | None:
 
 
 def _prize_note_for_amount(rub: int) -> str:
-    std_7d = int(STANDARD_PLANS.get(7, (39, 12))[0])
-    std_30d = int(STANDARD_PLANS.get(30, (99, 30))[0])
+    active_plans = get_active_standard_plans()
+    std_7d = int(active_plans.get(7, (39, 12))[0])
+    std_30d = int(active_plans.get(30, (99, 30))[0])
     wi_30d = int(WHITE_INTERNET_BASE_PRICE_RUB)
     wi_10gb = int(WHITE_INTERNET_TOPUP_PACKS.get(10, Decimal("40")))
     wi_25gb = int(WHITE_INTERNET_TOPUP_PACKS.get(25, Decimal("100")))

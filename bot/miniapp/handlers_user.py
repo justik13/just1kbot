@@ -34,7 +34,6 @@ from config.constants import (
     REFERRAL_ACTIVE_MIN_TOPUP_RUB,
     REFERRAL_TIERS,
     REFERRAL_WELCOME_DISCOUNT_PERCENT,
-    STANDARD_PLANS,
     VPN_ACCESS_GRACE_HOURS,
     WHITE_INTERNET_BASE_PRICE_RUB,
     WHITE_INTERNET_BASE_TRAFFIC_BYTES,
@@ -48,6 +47,7 @@ from config.tariffs import (
     calculate_standard_price,
     calculate_wi_add_slot_quote,
     calculate_wi_tier_price,
+    get_active_standard_plans,
 )
 from database.connection import session_scope
 from database.models import Order, User
@@ -343,7 +343,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
         std_pending_limit = getattr(vless_sub, "pending_device_limit", None) if vless_sub else None
         std_pending_from = getattr(vless_sub, "pending_from", None) if vless_sub else None
         eff_std_renew_limit = max(2, min(10, int(std_pending_limit or std_limit or 2)))
-        std_base_renew = Decimal(calculate_standard_price(eff_std_renew_limit, 30))
+        std_base_renew = Decimal(calculate_standard_price(eff_std_renew_limit, 30, now=now))
         std_due, _, _, _, _ = calculate_effective_discount(
             std_base_renew,
             promo_pct=promo_pct,
@@ -516,7 +516,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                 "standard_durations": [7, 30, 90],
                 "standard_plans": {
                     str(days): {"base_rub": int(base), "step_rub": int(step)}
-                    for days, (base, step) in sorted(STANDARD_PLANS.items())
+                    for days, (base, step) in sorted(get_active_standard_plans(now).items())
                 },
                 "wi_base_price_rub": int(WHITE_INTERNET_BASE_PRICE_RUB),
                 "wi_base_traffic_gb": max(1, int(WHITE_INTERNET_BASE_TRAFFIC_BYTES // (1024**3))),
