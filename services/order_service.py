@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
-from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 import logging
 import math
 import uuid
@@ -48,6 +48,10 @@ from integrations.payment_gateways.base import PaymentCreationAmbiguousError, Pa
 from integrations.payment_gateways.factory import get_payment_gateway
 from services.fulfillment_service import FulfillmentFailedError, FulfillmentService
 from services.order_notifications import mark_notify_pending
+from services.promo_discount import (
+    calculate_effective_discount,
+    load_promo_discount_config,
+)
 from utils.datetime_helpers import is_permanent_subscription, now_utc
 
 logger = logging.getLogger(__name__)
@@ -195,15 +199,28 @@ class OrderService:
         )
 
     @staticmethod
-    async def _apply_welcome_discount(
-        session: AsyncSession, user_id: int, base_cost: Decimal
-    ) -> tuple[Decimal, Decimal]:
-        if await is_eligible_for_referral_first_discount(session, user_id):
-            discount = (base_cost * REFERRAL_WELCOME_DISCOUNT_PERCENT).quantize(
-                Decimal(1), rounding=ROUND_DOWN
-            )
-            return max(Decimal(1), base_cost - discount), discount
-        return base_cost, Decimal(0)
+    async def _apply_effective_discount(
+        session: AsyncSession,
+        user_id: int,
+        base_cost: Decimal,
+        *,
+        allow_welcome: bool = True,
+        promo_ref_time: datetime | None = None,
+    ) -> tuple[Decimal, Decimal, str | None, int, str]:
+        promo_cfg = await load_promo_discount_config(session, now=promo_ref_time)
+        promo_pct = int(promo_cfg["percent"]) if promo_cfg.get("active") else 0
+        promo_label = str(promo_cfg.get("label") or "")
+        welcome_pct = (
+            int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100)
+            if allow_welcome and await is_eligible_for_referral_first_discount(session, user_id)
+            else 0
+        )
+        return calculate_effective_discount(
+            base_cost,
+            promo_pct=promo_pct,
+            promo_label=promo_label,
+            welcome_pct=welcome_pct,
+        )
 
     @staticmethod
     async def _prepare_service_purchase(
@@ -216,6 +233,7 @@ class OrderService:
         gb: int | None = None,
         operation: str | None = None,
         allow_early_downgrade: bool = False,
+        promo_ref_time: datetime | None = None,
     ) -> dict:
         """Validate and compute authoritative price/parameters for a Standard or WI order."""
         order_meta: dict = {}
@@ -234,6 +252,7 @@ class OrderService:
                 d_days,
                 operation=operation,
                 allow_early_downgrade=allow_early_downgrade,
+                promo_ref_time=promo_ref_time,
             )
             if quote["operation"] == "downgrade":
                 raise ValueError("Use schedule_standard_downgrade for device downgrade")
@@ -246,7 +265,12 @@ class OrderService:
             if allow_early_downgrade:
                 order_meta["apply_pending_downgrade"] = True
             if quote.get("discount_rub"):
-                order_meta["is_referral_discount"] = True
+                disc_src = quote.get("discount_source")
+                if disc_src == "promo":
+                    order_meta["promo_discount_pct"] = int(quote.get("discount_pct") or 0)
+                    order_meta["promo_discount_label"] = str(quote.get("discount_label") or "")
+                else:
+                    order_meta["is_referral_discount"] = True
                 order_meta["discount_rub"] = quote["discount_rub"]
                 order_meta["original_price_rub"] = quote["original_price_rub"]
             if quote["operation"] == "upgrade":
@@ -267,12 +291,22 @@ class OrderService:
             )
             op = wi_quote["op"]
             base_cost = Decimal(wi_quote["base_cost"])
-            if wi_quote["welcome_eligible"]:
-                total_cost, discount = await OrderService._apply_welcome_discount(
-                    session, user_id, base_cost
+            if op in ("purchase", "renew"):
+                total_cost, discount, disc_src, disc_pct, disc_label = (
+                    await OrderService._apply_effective_discount(
+                        session,
+                        user_id,
+                        base_cost,
+                        allow_welcome=bool(wi_quote["welcome_eligible"]),
+                        promo_ref_time=promo_ref_time,
+                    )
                 )
                 if discount > 0:
-                    order_meta["is_referral_discount"] = True
+                    if disc_src == "promo":
+                        order_meta["promo_discount_pct"] = disc_pct
+                        order_meta["promo_discount_label"] = disc_label
+                    else:
+                        order_meta["is_referral_discount"] = True
                     order_meta["discount_rub"] = int(discount)
                     order_meta["original_price_rub"] = int(base_cost)
             else:
@@ -483,6 +517,7 @@ class OrderService:
                     duration_days=ap.get("duration_days"),
                     gb=ap.get("gb"),
                     operation=ap.get("operation"),
+                    promo_ref_time=getattr(topup_order, "created_at", None),
                 )
                 child_meta = dict(prepared["order_meta"])
                 child_meta["source_topup_order_id"] = str(topup_order.id)
@@ -1037,6 +1072,7 @@ class OrderService:
         *,
         operation: str | None = None,
         allow_early_downgrade: bool = False,
+        promo_ref_time: datetime | None = None,
     ) -> dict:
         """Calculate quote for Standard purchase, renewal, mid-term upgrade, or deferred downgrade."""
         if (
@@ -1100,8 +1136,14 @@ class OrderService:
             base_price = Decimal(
                 calculate_standard_price(target_device_limit, target_duration_days)
             )
-            due, discount = await OrderService._apply_welcome_discount(
-                session, user_id, base_price
+            due, discount, disc_src, disc_pct, disc_label = (
+                await OrderService._apply_effective_discount(
+                    session,
+                    user_id,
+                    base_price,
+                    allow_welcome=True,
+                    promo_ref_time=promo_ref_time,
+                )
             )
             projected_end = now + timedelta(days=target_duration_days)
             return {
@@ -1109,6 +1151,9 @@ class OrderService:
                 "due_rub": int(due),
                 "original_price_rub": int(base_price),
                 "discount_rub": int(discount),
+                "discount_source": disc_src,
+                "discount_pct": disc_pct,
+                "discount_label": disc_label,
                 "bonus_credit_rub": 0,
                 "days_left": 0,
                 "in_grace": False,
@@ -1158,8 +1203,14 @@ class OrderService:
             base_due = Decimal(
                 calculate_standard_price(target_device_limit, target_duration_days)
             )
-            due, discount = await OrderService._apply_welcome_discount(
-                session, user_id, base_due
+            due, discount, disc_src, disc_pct, disc_label = (
+                await OrderService._apply_effective_discount(
+                    session,
+                    user_id,
+                    base_due,
+                    allow_welcome=True,
+                    promo_ref_time=promo_ref_time,
+                )
             )
             max_expiry = now + timedelta(days=STANDARD_MAX_EXPIRY_DAYS)
             base_end = max(sub_end, now) if sub_end else now
@@ -1180,6 +1231,9 @@ class OrderService:
                 "due_rub": int(due),
                 "original_price_rub": int(base_due),
                 "discount_rub": int(discount),
+                "discount_source": disc_src,
+                "discount_pct": disc_pct,
+                "discount_label": disc_label,
                 "bonus_credit_rub": 0,
                 "days_left": max(
                     0, math.ceil((sub_end - now).total_seconds() / 86400.0)

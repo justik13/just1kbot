@@ -1081,6 +1081,24 @@ function _renderTariffsTab(body, d, reload, root) {
     const topupDisabled = Boolean(payDisabled || topupBlocked);
     const welcomeDiscountEligible = Boolean(ref.welcome_discount_eligible);
     const welcomeDiscountPct = Number(ref.welcome_discount_pct || 25);
+    const promo = d.promo_discount || {};
+    const promoPct = promo.active ? Math.max(0, Number(promo.percent || 0)) : 0;
+    const promoActive = promoPct > 0;
+    const promoLabel = String(promo.label || "Праздничная скидка").trim() || "Праздничная скидка";
+    const promoEndsLabel = String(promo.ends_label || "").trim();
+    const effBuyDiscountPct = Math.max(promoPct, welcomeDiscountEligible ? welcomeDiscountPct : 0);
+    const applyPlanDisc = (price) => {
+        if (price == null || effBuyDiscountPct <= 0) return price;
+        return Math.max(1, price - Math.floor((price * effBuyDiscountPct) / 100));
+    };
+    const renderPlanPriceTag = (prefix, basePrice, suffix) => {
+        if (basePrice == null) return "";
+        const disc = applyPlanDisc(basePrice);
+        if (disc != null && disc < basePrice) {
+            return `${prefix}<s style="opacity:0.55; font-weight:400;">${basePrice}</s> ${disc} ₽${suffix}`;
+        }
+        return `${prefix}${basePrice} ₽${suffix}`;
+    };
 
     const stdIsPermanent = isPermanentIso(std.expires_at);
     const stdLimit = Number(std.device_limit || 2);
@@ -1171,6 +1189,12 @@ function _renderTariffsTab(body, d, reload, root) {
         ` : ""}
 
         ${(neitherActive || (d.ny_event && d.ny_event.enabled && !d.ny_event.qualified)) ? renderNyEventBannerHtml(d.ny_event) : ""}
+        ${promoActive ? `
+            <div class="notice-box notice-info" style="margin-bottom:8px; flex-direction:column; align-items:flex-start; gap:3px;">
+                <strong style="color:var(--accent-emerald);">🎉 ${escapeHtml(promoLabel)} −${promoPct}%${promoEndsLabel ? ` · ${escapeHtml(promoEndsLabel)}` : ""}</strong>
+                <span style="font-size:12px;">Скидка применяется автоматически при покупке и продлении тарифов</span>
+            </div>
+        ` : ""}
         ${showBalanceBelowPlans ? "" : balanceCardHtml}
 
         <section class="plan-card ${std.active && !isStdGrace ? "plan-active" : ""} ${isStdGrace ? "plan-warn" : ""}">
@@ -1181,7 +1205,9 @@ function _renderTariffsTab(body, d, reload, root) {
                         <span class="chip ${isStdGrace ? "chip-warn" : "chip-ok"}">
                             ${isStdGrace ? `Продлить · ~${graceHoursLeft} ч.` : (stdIsPermanent ? "Бессрочно" : (stdExpStr ? `до ${stdExpStr}` : "Активен"))}
                         </span>
-                    ` : (welcomeDiscountEligible ? `<span class="promo-inline-text">−${welcomeDiscountPct}% на первый заказ</span>` : "")}
+                    ` : (promoActive
+                        ? `<span class="promo-inline-text">−${effBuyDiscountPct}%${promoEndsLabel ? ` ${escapeHtml(promoEndsLabel)}` : ""}</span>`
+                        : (welcomeDiscountEligible ? `<span class="promo-inline-text">−${welcomeDiscountPct}% на первый заказ</span>` : ""))}
                 </div>
                 <div class="plan-card-sub">${neitherActive ? "Для дома, Wi-Fi и повседневных задач · базовый выбор" : "Для дома, Wi-Fi и повседневных задач"}</div>
             </div>
@@ -1190,7 +1216,7 @@ function _renderTariffsTab(body, d, reload, root) {
                 <li>Скидка при оплате на 90 дней</li>
             </ul>
             ${std.active ? `
-                ${welcomeDiscountEligible ? `
+                ${!promoActive && welcomeDiscountEligible ? `
                     <div class="notice-box notice-info notice-compact">
                         <span>Скидка <strong>−${welcomeDiscountPct}%</strong> применится к вашему первому оплаченному заказу</span>
                     </div>
@@ -1228,8 +1254,8 @@ function _renderTariffsTab(body, d, reload, root) {
             ` : `
                 <div class="plan-meta-row">
                     <div class="plan-price-col">
-                        <span class="plan-price-tag">${stdMin7 != null ? `от ${stdMin7} ₽ / 7 дн.` : "7 дн."}</span>
-                        ${stdMin30 != null ? `<span class="plan-price-sub">от ${stdMin30} ₽ / 30 дн.</span>` : ""}
+                        <span class="plan-price-tag">${stdMin7 != null ? renderPlanPriceTag("от ", stdMin7, " / 7 дн.") : "7 дн."}</span>
+                        ${stdMin30 != null ? `<span class="plan-price-sub">${renderPlanPriceTag("от ", stdMin30, " / 30 дн.")}</span>` : ""}
                     </div>
                     <button id="stdBuyBtn" type="button" class="btn btn-primary" ${payDisabled ? "disabled" : ""}>Подключить</button>
                 </div>
@@ -1258,7 +1284,9 @@ function _renderTariffsTab(body, d, reload, root) {
                                             : "Не подключён"
                             }
                         </span>
-                    ` : (welcomeDiscountEligible ? `<span class="promo-inline-text">−${welcomeDiscountPct}% на первый заказ</span>` : "")}
+                    ` : (promoActive
+                        ? `<span class="promo-inline-text">−${effBuyDiscountPct}%${promoEndsLabel ? ` ${escapeHtml(promoEndsLabel)}` : ""}</span>`
+                        : (welcomeDiscountEligible ? `<span class="promo-inline-text">−${welcomeDiscountPct}% на первый заказ</span>` : ""))}
                 </div>
                 <div class="plan-card-sub">Для мобильной сети при жёстких ограничениях</div>
             </div>
@@ -1299,7 +1327,7 @@ function _renderTariffsTab(body, d, reload, root) {
             ` : `
                 <div class="plan-meta-row">
                     <div class="plan-price-col">
-                        <span class="plan-price-tag">от ${wiBase} ₽ / 30 дн.</span>
+                        <span class="plan-price-tag">${renderPlanPriceTag("от ", wiBase, " / 30 дн.")}</span>
                     </div>
                     <button id="wiBuyBtn" type="button" class="btn ${std.active ? "btn-primary" : "btn-secondary"}" ${payDisabled ? "disabled" : ""}>Подключить</button>
                 </div>

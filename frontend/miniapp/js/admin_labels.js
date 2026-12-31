@@ -81,6 +81,7 @@ export const AUDIT_ACTION_MAP = {
     TOGGLE_MAINTENANCE: "Техработы платежей",
     TOGGLE_NY_EVENT: "Настройки новогоднего ивента",
     TOGGLE_SERVER: "Переключение ноды",
+    UPDATE_PROMO_DISCOUNT: "Настройки акционной скидки",
     USER_REGISTER: "Регистрация",
     USER_RESTORED: "Восстановление пользователя",
     VLESS_HWID_RESET: "Сброс устройств (Стандарт)",
