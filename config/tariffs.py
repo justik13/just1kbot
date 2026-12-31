@@ -12,6 +12,8 @@ from config.constants import (
     STANDARD_MAX_DEVICES,
     STANDARD_MIN_DEVICES,
     STANDARD_PLANS,
+    STANDARD_PLANS_EFFECTIVE_AT,
+    STANDARD_PLANS_NEXT,
     WHITE_INTERNET_BASE_DURATION_DAYS,
     WHITE_INTERNET_BASE_PRICE_RUB,
     WHITE_INTERNET_BASE_TRAFFIC_BYTES,
@@ -23,17 +25,35 @@ from config.constants import (
 from utils.datetime_helpers import is_permanent_subscription, now_utc
 
 
-def calculate_standard_price(device_limit: int, duration_days: int) -> int:
+def get_active_standard_plans(
+    now: datetime | None = None,
+) -> dict[int, tuple[int, int]]:
+    """Return active Standard pricing table for the given timestamp (default: now UTC)."""
+    ref = now or now_utc()
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    if ref >= STANDARD_PLANS_EFFECTIVE_AT:
+        return STANDARD_PLANS_NEXT
+    return STANDARD_PLANS
+
+
+def calculate_standard_price(
+    device_limit: int,
+    duration_days: int,
+    *,
+    now: datetime | None = None,
+) -> int:
     """Calculate Standard plan price in RUB for given device_limit (2..10) and duration_days (7/30/90)."""
-    if duration_days not in STANDARD_PLANS:
+    plans = get_active_standard_plans(now)
+    if duration_days not in plans:
         raise ValueError(
-            f"Unsupported duration_days: {duration_days}. Allowed: {sorted(STANDARD_PLANS)}"
+            f"Unsupported duration_days: {duration_days}. Allowed: {sorted(plans)}"
         )
     if device_limit < STANDARD_MIN_DEVICES or device_limit > STANDARD_MAX_DEVICES:
         raise ValueError(
             f"Unsupported device_limit: {device_limit}. Allowed: {STANDARD_MIN_DEVICES}..{STANDARD_MAX_DEVICES}"
         )
-    base_price, step_price = STANDARD_PLANS[duration_days]
+    base_price, step_price = plans[duration_days]
     return base_price + (device_limit - STANDARD_MIN_DEVICES) * step_price
 
 
@@ -41,14 +61,16 @@ def calculate_standard_upgrade_price(
     current_device_limit: int,
     target_device_limit: int,
     days_left: int,
+    *,
+    now: datetime | None = None,
 ) -> int:
     """Calculate proportional mid-term Standard device upgrade cost in whole RUB."""
     if target_device_limit <= current_device_limit:
         raise ValueError("target_device_limit must be greater than current_device_limit")
     base_limit = max(STANDARD_MIN_DEVICES, int(current_device_limit))
-    diff_30 = calculate_standard_price(target_device_limit, 30) - calculate_standard_price(
-        base_limit, 30
-    )
+    diff_30 = calculate_standard_price(
+        target_device_limit, 30, now=now
+    ) - calculate_standard_price(base_limit, 30, now=now)
     eff_days = max(1, int(days_left))
     return max(1, math.ceil(eff_days * (diff_30 / 30.0)))
 
@@ -149,6 +171,7 @@ def get_referral_tier(active_count: int) -> ReferralTierInfo:
 __all__ = [
     "ReferralTierInfo",
     "get_referral_tier",
+    "get_active_standard_plans",
     "calculate_standard_price",
     "calculate_standard_upgrade_price",
     "calculate_wi_tier_price",
