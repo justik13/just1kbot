@@ -31,13 +31,14 @@ HIDDEN_CDNS_SETTING_KEY = "sub_hidden_cdns"
 VALID_BI_CDNS: tuple[str, ...] = ("cdn_yandex", "cdn_turboflare")
 
 SUBSCRIPTION_ROUTE_KEY_RE = re.compile(
-    r"^(?:bi:preset:(?:primary|backup|backup2)|exit:([1-9]\d*):(standard|cdn_yandex|cdn_turboflare))$"
+    r"^(?:bi:preset:(?:primary|backup|backup2|turboflare)|exit:([1-9]\d*):standard)$"
 )
 
 BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
     {
         "slot": "primary",
         "key": "bi:preset:primary",
+        "cdn": "cdn_yandex",
         "label": "Основная",
         "default_enabled": True,
         "default_title": "Основная",
@@ -49,6 +50,7 @@ BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
     {
         "slot": "backup",
         "key": "bi:preset:backup",
+        "cdn": "cdn_yandex",
         "label": "Резерв",
         "default_enabled": True,
         "default_title": "Резерв",
@@ -60,12 +62,25 @@ BI_PRESET_SPECS: tuple[dict[str, Any], ...] = (
     {
         "slot": "backup2",
         "key": "bi:preset:backup2",
+        "cdn": "cdn_yandex",
         "label": "Резерв 2",
         "default_enabled": True,
         "default_title": "Резерв 2",
         "default_badge": "Ускоренный",
         "default_address": "",
         "default_profile": "fast",
+        "default_exit_ids": [],
+    },
+    {
+        "slot": "turboflare",
+        "key": "bi:preset:turboflare",
+        "cdn": "cdn_turboflare",
+        "label": "Резерв TF",
+        "default_enabled": True,
+        "default_title": "Резерв TF",
+        "default_badge": "Резервный канал",
+        "default_address": "",
+        "default_profile": "prod",
         "default_exit_ids": [],
     },
 )
@@ -405,9 +420,8 @@ def _sanitize_bi_preset_text(value: object, *, max_len: int) -> str:
 
 
 def normalize_bi_presets_dict(raw_data: object) -> dict[str, Any]:
-    """Normalize stored server-side BI auto presets config with defaults."""
+    """Normalize stored server-side BI auto presets config (strict Auto-mode always enabled)."""
     data = _parse_json_dict(raw_data)
-    enabled = bool(data.get("enabled", False))
     raw_cards_obj = data.get("cards")
     cards_by_slot: dict[str, dict[str, Any]] = {}
     if isinstance(raw_cards_obj, dict):
@@ -422,6 +436,7 @@ def normalize_bi_presets_dict(raw_data: object) -> dict[str, Any]:
     cards: list[dict[str, Any]] = []
     for spec in BI_PRESET_SPECS:
         slot = spec["slot"]
+        is_tf = spec.get("cdn") == "cdn_turboflare"
         entry = cards_by_slot.get(slot, {})
         card_enabled = (
             bool(entry["enabled"])
@@ -446,17 +461,22 @@ def normalize_bi_presets_dict(raw_data: object) -> dict[str, Any]:
         else:
             cand_addr = str(raw_addr).strip()
             address = cand_addr if (not cand_addr or is_valid_bi_preset_address(cand_addr)) else spec["default_address"]
-        raw_profile = str(entry.get("profile") or "").strip().lower()
-        profile = (
-            raw_profile
-            if raw_profile in constants.VALID_BI_PRESET_PROFILES
-            else spec["default_profile"]
-        )
-        exit_ids = normalize_bi_preset_exit_ids(entry.get("exit_ids"))
+        if is_tf:
+            profile = "prod"
+            exit_ids: list[int] = []
+        else:
+            raw_profile = str(entry.get("profile") or "").strip().lower()
+            profile = (
+                raw_profile
+                if raw_profile in constants.VALID_BI_PRESET_PROFILES
+                else spec["default_profile"]
+            )
+            exit_ids = normalize_bi_preset_exit_ids(entry.get("exit_ids"))
         cards.append(
             {
                 "slot": slot,
                 "key": spec["key"],
+                "cdn": spec["cdn"],
                 "label": spec["label"],
                 "enabled": card_enabled,
                 "title": title,
@@ -474,7 +494,7 @@ def normalize_bi_presets_dict(raw_data: object) -> dict[str, Any]:
         )
 
     return {
-        "enabled": enabled,
+        "enabled": True,
         "cards": cards,
     }
 
@@ -515,13 +535,9 @@ async def save_bi_presets_config(
     updated_by: int | None = None,
     valid_exit_ids: set[int] | None = None,
 ) -> dict[str, Any]:
-    """Validate, merge, and persist server-side BI auto presets config."""
+    """Validate, merge, and persist server-side BI auto presets config (always Auto-mode)."""
     current = await load_bi_presets_config(session)
-    next_enabled = (
-        bool(patch["enabled"])
-        if "enabled" in patch and patch["enabled"] is not None
-        else bool(current["enabled"])
-    )
+    next_enabled = True
 
     patch_cards_raw = patch.get("cards")
     patch_by_slot: dict[str, dict[str, Any]] = {}
@@ -568,27 +584,31 @@ async def save_bi_presets_config(
         else:
             c_addr = cur["address"]
 
-        if "profile" in p and p["profile"] is not None:
-            c_profile = str(p["profile"]).strip().lower()
-            if c_profile not in constants.VALID_BI_PRESET_PROFILES:
-                raise ValueError(f"Некорректный профиль в «{spec['label']}»: {c_profile!r}")
+        if spec.get("cdn") == "cdn_turboflare":
+            c_profile = "prod"
+            c_exit_ids: list[int] = []
         else:
-            c_profile = cur["profile"]
+            if "profile" in p and p["profile"] is not None:
+                c_profile = str(p["profile"]).strip().lower()
+                if c_profile not in constants.VALID_BI_PRESET_PROFILES:
+                    raise ValueError(f"Некорректный профиль в «{spec['label']}»: {c_profile!r}")
+            else:
+                c_profile = cur["profile"]
 
-        if "exit_ids" in p and p["exit_ids"] is not None:
-            raw_exit_ids = p["exit_ids"]
-            if not isinstance(raw_exit_ids, (list, tuple, set, frozenset)):
-                raise ValueError(f"Некорректный список выходных нод в «{spec['label']}»")
-            cleaned_exit_ids: set[int] = set()
-            for item in raw_exit_ids:
-                if isinstance(item, bool) or not isinstance(item, int) or item <= 0:
-                    raise ValueError(f"Некорректный ID выходной ноды в «{spec['label']}»")
-                if valid_exit_ids is not None and item not in valid_exit_ids:
-                    raise ValueError(f"Выходная нода #{item} не найдена («{spec['label']}»)")
-                cleaned_exit_ids.add(item)
-            c_exit_ids = sorted(cleaned_exit_ids)
-        else:
-            c_exit_ids = normalize_bi_preset_exit_ids(cur.get("exit_ids"))
+            if "exit_ids" in p and p["exit_ids"] is not None:
+                raw_exit_ids = p["exit_ids"]
+                if not isinstance(raw_exit_ids, (list, tuple, set, frozenset)):
+                    raise ValueError(f"Некорректный список выходных нод в «{spec['label']}»")
+                cleaned_exit_ids: set[int] = set()
+                for item in raw_exit_ids:
+                    if isinstance(item, bool) or not isinstance(item, int) or item <= 0:
+                        raise ValueError(f"Некорректный ID выходной ноды в «{spec['label']}»")
+                    if valid_exit_ids is not None and item not in valid_exit_ids:
+                        raise ValueError(f"Выходная нода #{item} не найдена («{spec['label']}»)")
+                    cleaned_exit_ids.add(item)
+                c_exit_ids = sorted(cleaned_exit_ids)
+            else:
+                c_exit_ids = normalize_bi_preset_exit_ids(cur.get("exit_ids"))
 
         if c_enabled:
             enabled_count += 1
@@ -646,7 +666,7 @@ async def prune_exit_id_from_bi_presets(
     if not changed:
         return False
     _, encoded = _serialize_bi_presets_payload(
-        enabled=bool(current.get("enabled")),
+        enabled=True,
         cards_by_slot=cards_by_slot,
     )
     await set_system_setting(session, BI_PRESETS_SETTING_KEY, encoded, updated_by=updated_by)

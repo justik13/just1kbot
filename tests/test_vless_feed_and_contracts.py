@@ -6,7 +6,6 @@ import urllib.parse
 
 from bot.handlers.vless_web import (
     _make_inline_stub,
-    _sanitize_ascii_header,
     _sanitize_header_url,
 )
 from services.xray_node_client import TrafficSnapshot
@@ -22,12 +21,6 @@ def test_sanitize_header_url():
     assert _sanitize_header_url("data:text/html;base64,abc") == ""
     assert _sanitize_header_url("https://example.com/тест") == ""
     assert _sanitize_header_url("https://example.com/\r\nHeader-Injection: 1") == ""
-
-
-def test_sanitize_ascii_header():
-    assert _sanitize_ascii_header("tlshello") == "tlshello"
-    assert _sanitize_ascii_header("hello\r\nworld") == "hello  world"
-    assert _sanitize_ascii_header(None, fallback="default") == "default"
 
 
 def test_make_inline_stub_structure():
@@ -267,6 +260,14 @@ def test_bi_presets_normalize_and_address_validation():
     assert "icon" not in by_slot["backup2"]
     assert by_slot["backup2"]["title"] == "Резерв 2"
     assert by_slot["backup2"]["profile"] == "fast"
+    assert by_slot["turboflare"]["key"] == "bi:preset:turboflare"
+    assert by_slot["turboflare"]["cdn"] == "cdn_turboflare"
+    assert by_slot["turboflare"]["profile"] == "prod"
+    assert by_slot["turboflare"]["exit_ids"] == []
+
+    # Strict Auto-mode: enabled is always True even if legacy DB stored enabled=False
+    legacy_off = normalize_bi_presets_dict({"enabled": False})
+    assert legacy_off["enabled"] is True
 
     import urllib.parse
 
@@ -382,13 +383,13 @@ def test_bi_xhttp_link_entries_presets_multihub_and_failsafe(monkeypatch):
 
     presets_on = normalize_bi_presets_dict({"enabled": True})
 
-    # Turboflare-only hub must NOT hijack bi:preset:* even when WHITE_INTERNET_CDN_DOMAIN is set
+    # Turboflare-only hub emits bi:preset:turboflare (never hijacks Yandex slots)
     tf_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
         wi, tf_only_hub, exit_nodes=exits, bi_presets_cfg=presets_on
     )
-    assert [k for k, _ in tf_entries] == ["exit:26:cdn_turboflare"]
+    assert [k for k, _ in tf_entries] == ["bi:preset:turboflare"]
 
-    # Yandex hub emits 3 bi:preset:* entries instead of exit:26:cdn_yandex
+    # Yandex hub emits 3 bi:preset:* entries (primary, backup, backup2)
     ya_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
         wi, yandex_hub, exit_nodes=exits, bi_presets_cfg=presets_on
     )
@@ -398,7 +399,7 @@ def test_bi_xhttp_link_entries_presets_multihub_and_failsafe(monkeypatch):
         "bi:preset:backup2",
     ]
 
-    # Fail-safe: corrupted config with enabled=True and 0 enabled cards must fall back to regular locations
+    # Strict Auto-mode: 0 enabled cards yields empty list (no legacy per-country fallback)
     all_disabled_cfg = normalize_bi_presets_dict(
         {
             "enabled": True,
@@ -406,13 +407,14 @@ def test_bi_xhttp_link_entries_presets_multihub_and_failsafe(monkeypatch):
                 "primary": {"enabled": False},
                 "backup": {"enabled": False},
                 "backup2": {"enabled": False},
+                "turboflare": {"enabled": False},
             },
         }
     )
     fb_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
         wi, yandex_hub, exit_nodes=exits, bi_presets_cfg=all_disabled_cfg
     )
-    assert [k for k, _ in fb_entries] == ["exit:26:cdn_yandex"]
+    assert fb_entries == []
 
     # Hidden cdn_yandex disables presets cleanly
     hidden_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(

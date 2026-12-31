@@ -25,7 +25,10 @@ from database.repositories import (
     vless_subscription_repo,
     white_internet_repo,
 )
-from database.repositories.system_settings_repo import get_system_setting
+from database.repositories.system_settings_repo import (
+    as_bool_setting as _as_bool_setting,
+    get_system_setting,
+)
 from services.subscription import SubscriptionService
 from services.subscription_ui_config import (
     DEFAULT_ANNOUNCE_MODE,
@@ -199,26 +202,6 @@ def _sanitize_header_url(url: str | None, fallback: str = "") -> str:
             ):
                 return clean
     return ""
-
-
-def _sanitize_ascii_header(val: str | None, fallback: str = "", *, max_len: int = 256) -> str:
-    """Sanitize plain header value to safe printable ASCII without CR/LF."""
-    for candidate in (val, fallback):
-        if candidate and isinstance(candidate, str):
-            clean = candidate.strip().replace("\r", " ").replace("\n", " ")[:max_len]
-            if clean and clean.isascii() and all(32 <= ord(c) < 127 for c in clean):
-                return clean
-    return ""
-
-
-def _as_bool_setting(val: object, default: bool = False) -> bool:
-    if val is None:
-        return default
-    if isinstance(val, bool):
-        return val
-    if isinstance(val, str):
-        return val.strip().lower() in ("1", "true", "yes", "on")
-    return bool(val)
 
 
 async def _load_subscription_ui_settings(session) -> dict[str, object]:
@@ -602,6 +585,365 @@ def _compute_wi_traffic_stats(wi_sub) -> tuple[int, int]:
     return total_quota, max(0, total_quota - used_val)
 
 
+async def _resolve_feed_subscriptions(session, token: str, token_source: str):
+    vless_sub = None
+    wi_sub = None
+    if token_source == "white_internet":
+        wi_sub = await white_internet_repo.get_subscription_by_token(session, token)
+        if wi_sub is None:
+            vless_sub = await vless_subscription_repo.get_subscription_by_token(session, token)
+    else:
+        vless_sub = await vless_subscription_repo.get_subscription_by_token(session, token)
+        if vless_sub is None:
+            wi_sub = await white_internet_repo.get_subscription_by_token(session, token)
+    matched_sub = vless_sub or wi_sub
+    if matched_sub is None:
+        return None, None, None
+    user = await users_repo.get_user_by_id(session, matched_sub.user_id)
+    if user is None or getattr(user, "is_deleted", False) is True:
+        return None, None, None
+    if vless_sub is None:
+        vless_sub = await vless_subscription_repo.get_subscription_by_user_id(session, user.id)
+    if wi_sub is None:
+        wi_sub = await white_internet_repo.get_subscription_by_user_id(session, user.id)
+    return user, vless_sub, wi_sub
+
+
+async def _render_inactive_feed_response(
+    *,
+    request: web.Request,
+    session,
+    raw_hwid: str,
+    now,
+    user_is_hold: bool,
+    vless_sub,
+    wi_sub,
+    wi_is_exhausted: bool,
+    wi_is_expired: bool,
+    wi_is_disabled: bool,
+    std_active: bool,
+    stubs_map: dict[str, dict[str, object]],
+    common_headers: dict[str, str],
+    bot_username: str,
+    support_url: str,
+    channel_url: str,
+    upload_bytes: int,
+    download_bytes: int,
+    ui_settings: dict[str, object],
+) -> web.Response:
+    if not raw_hwid and _is_browser_request(request):
+        raw_mtproto = await get_system_setting(session, "mtproto_proxy_url", "")
+        std_expired = bool(
+            vless_sub is not None
+            and getattr(vless_sub, "expires_at", None) is not None
+            and vless_sub.expires_at <= now
+        )
+        if user_is_hold:
+            badge = texts.LANDING_INACTIVE_BADGE_PAUSED
+            title = texts.LANDING_INACTIVE_TITLE_DEFAULT
+            desc = texts.LANDING_INACTIVE_DESC_DEFAULT
+        elif wi_sub is not None and wi_is_exhausted and not wi_is_expired:
+            badge = texts.LANDING_INACTIVE_BADGE_EXHAUSTED
+            title = texts.LANDING_INACTIVE_TITLE_EXHAUSTED
+            desc = (
+                "Срок действия «Стандарт» истёк, а трафик «Белого интернета» закончился. Для возобновления перейдите в бота."
+                if std_expired
+                else texts.LANDING_INACTIVE_DESC_EXHAUSTED
+            )
+        elif wi_sub is not None and wi_is_disabled and not std_active:
+            badge = texts.LANDING_INACTIVE_BADGE_DISABLED
+            title = texts.LANDING_INACTIVE_TITLE_DISABLED
+            desc = texts.LANDING_INACTIVE_DESC_DISABLED
+        else:
+            badge = texts.LANDING_INACTIVE_BADGE_EXPIRED
+            title = texts.LANDING_INACTIVE_TITLE_EXPIRED
+            desc = texts.LANDING_INACTIVE_DESC_EXPIRED
+
+        html_body = _render_vless_landing_html(
+            bot_username=bot_username,
+            is_active=False,
+            status_badge=badge,
+            status_title=title,
+            status_description=desc,
+            mtproto_proxy_url=str(raw_mtproto or ""),
+        )
+        landing_headers = {
+            **common_headers,
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Security-Policy": "default-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:;",
+        }
+        return web.Response(status=200, text=html_body, headers=landing_headers)
+
+    fallback_exp_ts = 0
+    if vless_sub and getattr(vless_sub, "expires_at", None):
+        fallback_exp_ts = max(fallback_exp_ts, int(vless_sub.expires_at.timestamp()))
+    if wi_sub and getattr(wi_sub, "expires_at", None):
+        fallback_exp_ts = max(fallback_exp_ts, int(wi_sub.expires_at.timestamp()))
+
+    if user_is_hold:
+        stub_key = "financial_hold"
+    elif wi_sub is not None and wi_is_exhausted and not wi_is_expired and not std_active:
+        stub_key = "wi_exhausted"
+    elif wi_sub is not None and wi_is_disabled and not std_active:
+        stub_key = "wi_disabled"
+    else:
+        stub_key = "expired"
+    stub_title, stub_desc, stub_notice = _resolve_stub_entry(
+        stubs_map, stub_key, bot_username=bot_username
+    )
+    return _build_unified_notice_response(
+        title_text=stub_title,
+        notice_text=stub_notice,
+        desc_text=stub_desc,
+        common_headers=common_headers,
+        bot_username=bot_username,
+        support_url=support_url,
+        channel_url=channel_url,
+        announce_url=channel_url,
+        upload_bytes=upload_bytes,
+        download_bytes=download_bytes,
+        expire_ts=fallback_exp_ts,
+        ui_settings=ui_settings,
+    )
+
+
+def _render_active_no_hwid_response(
+    *,
+    request: web.Request,
+    token: str,
+    now,
+    std_active: bool,
+    wi_active: bool,
+    vless_sub,
+    wi_sub,
+    wi_is_exhausted: bool,
+    wi_is_expired: bool,
+    std_limit: int,
+    max_devices: int,
+    bot_username: str,
+    common_headers: dict[str, str],
+) -> web.Response:
+    if _is_browser_request(request):
+        from utils.links import build_backup_sub_url
+
+        landing_std_limit = max(1, std_limit) if std_active else max_devices
+        tariff_clean = _clean_standard_tariff_label() if std_active else ""
+        std_in_grace = bool(
+            std_active
+            and vless_sub is not None
+            and getattr(vless_sub, "expires_at", None) is not None
+            and not is_permanent_subscription(vless_sub.expires_at)
+            and vless_sub.expires_at <= now
+        )
+        wi_combo_exhausted = bool(std_active and wi_sub is not None and wi_is_exhausted and not wi_is_expired)
+        if std_active:
+            tier = "pro" if landing_std_limit > 5 else ("family" if landing_std_limit > 2 else "basic")
+            prefix = tariff_clean if tariff_clean else "Стандарт"
+            device_str = format_plural(landing_std_limit, texts.LANDING_DEVICE_FORMS_LABELS)
+            tariff_badge = f"{prefix} · {device_str}"
+            page_title = texts.LANDING_VLESS_PAGE_TITLE
+        else:
+            tier = "white_internet"
+            tariff_badge = texts.LANDING_SPECIAL_ACCESS_BADGE
+            page_title = texts.LANDING_WHITE_INTERNET_PAGE_TITLE
+
+        if std_in_grace and not wi_active:
+            pill_text = texts.LANDING_GRACE_BADGE
+            pill_cls = "status-pill status-pill-warn"
+            notice_text = "Срок подписки истёк — действует льготный период. Продлите доступ в боте."
+        elif wi_combo_exhausted:
+            pill_text = "Активный доступ"
+            pill_cls = "status-pill"
+            notice_text = texts.LANDING_COMBO_EXHAUSTED_NOTE
+        else:
+            pill_text = "Активный доступ"
+            pill_cls = "status-pill"
+            notice_text = ""
+
+        backup_sub_url = build_backup_sub_url(token)
+        if backup_sub_url:
+            req_host = (request.host or "").split(":", 1)[0].lower()
+            backup_host = urllib.parse.urlparse(backup_sub_url).hostname or ""
+            if req_host and backup_host.lower() == req_host:
+                backup_sub_url = None
+
+        html_body = _render_vless_landing_html(
+            bot_username=bot_username,
+            is_active=True,
+            page_title=page_title,
+            tier=tier,
+            tariff_badge=tariff_badge,
+            device_limit=landing_std_limit,
+            backup_sub_url=backup_sub_url,
+            status_pill_text=pill_text,
+            status_pill_cls=pill_cls,
+            status_notice_text=notice_text,
+        )
+        landing_headers = {
+            **common_headers,
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Security-Policy": "default-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:;",
+        }
+        return web.Response(status=200, text=html_body, headers=landing_headers)
+
+    headers = dict(common_headers)
+    headers["x-hwid-required"] = "true"
+    return web.Response(status=403, text="HWID required", headers=headers)
+
+
+async def _collect_feed_route_entries(
+    *,
+    session,
+    user,
+    now,
+    vless_sub,
+    wi_sub,
+    std_active: bool,
+    wi_active: bool,
+    is_std_assigned: bool,
+    is_bi_assigned: bool,
+    is_bi_explicitly_disabled: bool,
+    is_new_device: bool,
+    device_client_uuid: str | None,
+    client_type: str,
+    std_limit: int,
+    wi_limit: int,
+    wi_is_exhausted: bool,
+    wi_is_expired: bool,
+    wi_is_disabled: bool,
+    hidden_cdns: list[str],
+    all_bi_cdns_hidden: bool,
+    stubs_map: dict[str, dict[str, object]],
+    ui_settings: dict[str, object],
+) -> tuple[list[str], list[tuple[str | None, str]]]:
+    stub_links: list[str] = []
+    route_entries: list[tuple[str | None, str]] = []
+    exit_nodes: list[Server] = []
+    if std_active and is_std_assigned and vless_sub is not None:
+        exit_nodes = await VlessSubscriptionService.get_eligible_exit_nodes(session)
+
+    if std_active and vless_sub is not None:
+        if is_std_assigned:
+            std_servers = await VlessSubscriptionService.get_eligible_vless_servers(session)
+            route_entries.extend(
+                VlessSubscriptionService.generate_vless_link_entries(
+                    vless_sub,
+                    std_servers,
+                    exit_nodes=exit_nodes,
+                    client_uuid=device_client_uuid,
+                    client_type=client_type,
+                )
+            )
+            if is_new_device:
+                locked_vless = await vless_subscription_repo.bump_subscription_version(
+                    session, vless_sub.id
+                )
+                if locked_vless is not None:
+                    vless_sub.version = locked_vless.version
+
+            last_synced_version = getattr(vless_sub, "last_synced_version", None)
+            current_version = getattr(vless_sub, "version", 1) or 1
+            needs_sync = (
+                is_new_device
+                or vless_sub.last_synced_at is None
+                or (now - vless_sub.last_synced_at).total_seconds() > 1800
+                or (last_synced_version is not None and last_synced_version < current_version)
+            )
+            if needs_sync:
+                VlessSubscriptionService.ensure_synced_background(
+                    user.id, session=session, cooldown=not is_new_device
+                )
+        elif not (wi_active and is_bi_assigned):
+            s_title, s_desc, _ = _resolve_stub_entry(
+                stubs_map, "inline_std_limit", limit=std_limit
+            )
+            stub_links.append(_make_inline_stub(s_title, s_desc))
+    elif vless_sub and getattr(vless_sub, "expires_at", None) is not None and wi_active:
+        s_title, s_desc, _ = _resolve_stub_entry(stubs_map, "inline_std_expired")
+        stub_links.append(_make_inline_stub(s_title, s_desc))
+
+    if wi_active and wi_sub is not None:
+        if is_bi_assigned:
+            from database.repositories import servers_repo
+
+            wi_hubs = await servers_repo.get_wi_capable_ru_hubs(session)
+            bi_exit_nodes = (
+                await VlessSubscriptionService.get_configured_exit_nodes(session)
+                if wi_hubs
+                else []
+            )
+            bi_presets_cfg: dict[str, Any] = ui_settings.get("bi_presets") or {}  # type: ignore[assignment]
+            if wi_hubs:
+                wi_hubs_for_links = sorted(
+                    wi_hubs,
+                    key=lambda srv: (
+                        servers_repo.has_server_ingress_problem(srv)
+                        or servers_repo.has_server_cdn_problem(srv)
+                        or servers_repo.has_server_bridge_problem(srv),
+                        int(srv.id or 0),
+                    ),
+                )
+                seen_bi_preset_keys: set[str] = set()
+                for wi_server in wi_hubs_for_links:
+                    bi_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
+                        wi_sub,
+                        wi_server,
+                        exit_nodes=bi_exit_nodes,
+                        client_uuid=device_client_uuid,
+                        client_type=client_type,
+                        hidden_cdns=hidden_cdns,
+                        bi_presets_cfg=bi_presets_cfg,
+                    )
+                    for route_key, lk in bi_entries:
+                        if route_key and route_key in seen_bi_preset_keys:
+                            continue
+                        if route_key:
+                            seen_bi_preset_keys.add(route_key)
+                        route_entries.append((route_key, lk))
+
+            last_wi_synced_ver = getattr(wi_sub, "last_synced_version", None)
+            cur_wi_ver = getattr(wi_sub, "desired_version", 1) or 1
+            if is_new_device and device_client_uuid:
+                locked_wi = await white_internet_repo.get_subscription_with_lock(
+                    session, wi_sub.id
+                )
+                if locked_wi is not None:
+                    locked_wi.desired_version = (locked_wi.desired_version or 1) + 1
+                    cur_wi_ver = locked_wi.desired_version
+                    wi_sub.desired_version = cur_wi_ver
+                    await session.flush()
+            wi_needs_sync = (
+                is_new_device
+                or wi_sub.last_synced_at is None
+                or (now - wi_sub.last_synced_at).total_seconds() > 1800
+                or (last_wi_synced_ver is not None and last_wi_synced_ver < cur_wi_ver)
+            )
+            if device_client_uuid and is_bi_assigned and wi_needs_sync:
+                await WhiteInternetService.queue_inline_sync(
+                    session,
+                    wi_sub,
+                    reason="feed_new_device" if is_new_device else "feed_resync",
+                    hub_nodes=None,
+                    force=True,
+                )
+        elif not all_bi_cdns_hidden and not (is_bi_explicitly_disabled and std_active and is_std_assigned):
+            s_title, s_desc, _ = _resolve_stub_entry(
+                stubs_map, "inline_wi_limit", limit=wi_limit
+            )
+            stub_links.append(_make_inline_stub(s_title, s_desc))
+    elif wi_sub is not None and std_active and not all_bi_cdns_hidden:
+        if wi_is_exhausted and not wi_is_expired:
+            wi_stub_key = "inline_wi_exhausted"
+        elif wi_is_disabled:
+            wi_stub_key = "inline_wi_disabled"
+        else:
+            wi_stub_key = "inline_wi_expired"
+        s_title, s_desc, _ = _resolve_stub_entry(stubs_map, wi_stub_key)
+        stub_links.append(_make_inline_stub(s_title, s_desc))
+
+    return stub_links, route_entries
+
+
 async def serve_unified_subscription_feed(
     request: web.Request,
     *,
@@ -666,29 +1008,9 @@ async def serve_unified_subscription_feed(
     is_happ = bool((client_name and "happ" in client_name.lower()) or ("happ" in user_agent.lower()))
 
     async with session_scope() as session:
-        vless_sub = None
-        wi_sub = None
-        if token_source == "white_internet":
-            wi_sub = await white_internet_repo.get_subscription_by_token(session, token)
-            if wi_sub is None:
-                vless_sub = await vless_subscription_repo.get_subscription_by_token(session, token)
-        else:
-            vless_sub = await vless_subscription_repo.get_subscription_by_token(session, token)
-            if vless_sub is None:
-                wi_sub = await white_internet_repo.get_subscription_by_token(session, token)
-
-        matched_sub = vless_sub or wi_sub
-        if matched_sub is None:
+        user, vless_sub, wi_sub = await _resolve_feed_subscriptions(session, token, token_source)
+        if user is None:
             return web.Response(status=404, text="Not Found", headers=common_headers)
-
-        user = await users_repo.get_user_by_id(session, matched_sub.user_id)
-        if user is None or getattr(user, "is_deleted", False) is True:
-            return web.Response(status=404, text="Not Found", headers=common_headers)
-
-        if vless_sub is None:
-            vless_sub = await vless_subscription_repo.get_subscription_by_user_id(session, user.id)
-        if wi_sub is None:
-            wi_sub = await white_internet_repo.get_subscription_by_user_id(session, user.id)
 
         is_financial_hold = bool(getattr(user, "financial_hold", False))
         is_std_access = SubscriptionService.check_vpn_access(user, vless_sub=vless_sub)
@@ -774,79 +1096,25 @@ async def serve_unified_subscription_feed(
 
         # 1. Neither option is active -> return expired/inactive stub
         if not std_active and not wi_active:
-            if not raw_hwid and _is_browser_request(request):
-                raw_mtproto = await get_system_setting(session, "mtproto_proxy_url", "")
-                std_expired = bool(
-                    vless_sub is not None
-                    and getattr(vless_sub, "expires_at", None) is not None
-                    and vless_sub.expires_at <= now
-                )
-                if is_financial_hold:
-                    badge = texts.LANDING_INACTIVE_BADGE_PAUSED
-                    title = texts.LANDING_INACTIVE_TITLE_DEFAULT
-                    desc = texts.LANDING_INACTIVE_DESC_DEFAULT
-                elif wi_sub is not None and wi_is_exhausted and not wi_is_expired:
-                    badge = texts.LANDING_INACTIVE_BADGE_EXHAUSTED
-                    title = texts.LANDING_INACTIVE_TITLE_EXHAUSTED
-                    desc = (
-                        "Срок действия «Стандарт» истёк, а трафик «Белого интернета» закончился. Для возобновления перейдите в бота."
-                        if std_expired
-                        else texts.LANDING_INACTIVE_DESC_EXHAUSTED
-                    )
-                elif wi_sub is not None and wi_is_disabled and not std_active:
-                    badge = texts.LANDING_INACTIVE_BADGE_DISABLED
-                    title = texts.LANDING_INACTIVE_TITLE_DISABLED
-                    desc = texts.LANDING_INACTIVE_DESC_DISABLED
-                else:
-                    badge = texts.LANDING_INACTIVE_BADGE_EXPIRED
-                    title = texts.LANDING_INACTIVE_TITLE_EXPIRED
-                    desc = texts.LANDING_INACTIVE_DESC_EXPIRED
-
-                html_body = _render_vless_landing_html(
-                    bot_username=bot_username,
-                    is_active=False,
-                    status_badge=badge,
-                    status_title=title,
-                    status_description=desc,
-                    mtproto_proxy_url=str(raw_mtproto or ""),
-                )
-                landing_headers = {
-                    **common_headers,
-                    "Content-Type": "text/html; charset=utf-8",
-                    "Content-Security-Policy": "default-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:;",
-                }
-                return web.Response(status=200, text=html_body, headers=landing_headers)
-
-            fallback_exp_ts = 0
-            if vless_sub and getattr(vless_sub, "expires_at", None):
-                fallback_exp_ts = max(fallback_exp_ts, int(vless_sub.expires_at.timestamp()))
-            if wi_sub and getattr(wi_sub, "expires_at", None):
-                fallback_exp_ts = max(fallback_exp_ts, int(wi_sub.expires_at.timestamp()))
-
-            if is_financial_hold:
-                stub_key = "financial_hold"
-            elif wi_sub is not None and wi_is_exhausted and not wi_is_expired and not std_active:
-                stub_key = "wi_exhausted"
-            elif wi_sub is not None and wi_is_disabled and not std_active:
-                stub_key = "wi_disabled"
-            else:
-                stub_key = "expired"
-            stub_title, stub_desc, stub_notice = _resolve_stub_entry(
-                stubs_map, stub_key, bot_username=bot_username
-            )
-
-            return _build_unified_notice_response(
-                title_text=stub_title,
-                notice_text=stub_notice,
-                desc_text=stub_desc,
+            return await _render_inactive_feed_response(
+                request=request,
+                session=session,
+                raw_hwid=raw_hwid,
+                now=now,
+                user_is_hold=is_financial_hold,
+                vless_sub=vless_sub,
+                wi_sub=wi_sub,
+                wi_is_exhausted=wi_is_exhausted,
+                wi_is_expired=wi_is_expired,
+                wi_is_disabled=wi_is_disabled,
+                std_active=std_active,
+                stubs_map=stubs_map,
                 common_headers=common_headers,
                 bot_username=bot_username,
                 support_url=support_url,
                 channel_url=channel_url,
-                announce_url=channel_url,
                 upload_bytes=upload_bytes,
                 download_bytes=download_bytes,
-                expire_ts=fallback_exp_ts,
                 ui_settings=ui_settings,
             )
 
@@ -854,11 +1122,7 @@ async def serve_unified_subscription_feed(
         wi_has_period = bool(
             wi_sub is not None
             and not is_financial_hold
-            and wi_sub.status
-            in (
-                WhiteInternetStatus.ACTIVE,
-                WhiteInternetStatus.EXHAUSTED,
-            )
+            and wi_sub.status in (WhiteInternetStatus.ACTIVE, WhiteInternetStatus.EXHAUSTED)
             and wi_sub.expires_at
             and wi_sub.expires_at > now
         )
@@ -868,77 +1132,21 @@ async def serve_unified_subscription_feed(
         max_devices = max(std_limit + wi_slot_limit, 1)
 
         if not raw_hwid:
-            if _is_browser_request(request):
-                from utils.links import build_backup_sub_url
-
-                landing_std_limit = max(1, std_limit) if std_active else max_devices
-                tariff_clean = _clean_standard_tariff_label() if std_active else ""
-                std_in_grace = bool(
-                    std_active
-                    and vless_sub is not None
-                    and getattr(vless_sub, "expires_at", None) is not None
-                    and not is_permanent_subscription(vless_sub.expires_at)
-                    and vless_sub.expires_at <= now
-                )
-                wi_combo_exhausted = bool(std_active and wi_sub is not None and wi_is_exhausted and not wi_is_expired)
-                if std_active:
-                    if landing_std_limit > 5:
-                        tier = "pro"
-                    elif landing_std_limit > 2:
-                        tier = "family"
-                    else:
-                        tier = "basic"
-                    prefix = tariff_clean if tariff_clean else "Стандарт"
-                    device_str = format_plural(landing_std_limit, texts.LANDING_DEVICE_FORMS_LABELS)
-                    tariff_badge = f"{prefix} · {device_str}"
-                    page_title = texts.LANDING_VLESS_PAGE_TITLE
-                else:
-                    tier = "white_internet"
-                    tariff_badge = texts.LANDING_SPECIAL_ACCESS_BADGE
-                    page_title = texts.LANDING_WHITE_INTERNET_PAGE_TITLE
-
-                if std_in_grace and not wi_active:
-                    pill_text = texts.LANDING_GRACE_BADGE
-                    pill_cls = "status-pill status-pill-warn"
-                    notice_text = "Срок подписки истёк — действует льготный период. Продлите доступ в боте."
-                elif wi_combo_exhausted:
-                    pill_text = "Активный доступ"
-                    pill_cls = "status-pill"
-                    notice_text = texts.LANDING_COMBO_EXHAUSTED_NOTE
-                else:
-                    pill_text = "Активный доступ"
-                    pill_cls = "status-pill"
-                    notice_text = ""
-
-                backup_sub_url = build_backup_sub_url(token)
-                if backup_sub_url:
-                    req_host = (request.host or "").split(":", 1)[0].lower()
-                    backup_host = urllib.parse.urlparse(backup_sub_url).hostname or ""
-                    if req_host and backup_host.lower() == req_host:
-                        backup_sub_url = None
-
-                html_body = _render_vless_landing_html(
-                    bot_username=bot_username,
-                    is_active=True,
-                    page_title=page_title,
-                    tier=tier,
-                    tariff_badge=tariff_badge,
-                    device_limit=landing_std_limit,
-                    backup_sub_url=backup_sub_url,
-                    status_pill_text=pill_text,
-                    status_pill_cls=pill_cls,
-                    status_notice_text=notice_text,
-                )
-                landing_headers = {
-                    **common_headers,
-                    "Content-Type": "text/html; charset=utf-8",
-                    "Content-Security-Policy": "default-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:;",
-                }
-                return web.Response(status=200, text=html_body, headers=landing_headers)
-
-            headers = dict(common_headers)
-            headers["x-hwid-required"] = "true"
-            return web.Response(status=403, text="HWID required", headers=headers)
+            return _render_active_no_hwid_response(
+                request=request,
+                token=token,
+                now=now,
+                std_active=std_active,
+                wi_active=wi_active,
+                vless_sub=vless_sub,
+                wi_sub=wi_sub,
+                wi_is_exhausted=wi_is_exhausted,
+                wi_is_expired=wi_is_expired,
+                std_limit=std_limit,
+                max_devices=max_devices,
+                bot_username=bot_username,
+                common_headers=common_headers,
+            )
 
         # 3. Unified HWID registration + priority-based BI slot assignment
         device_meta = extract_device_metadata(request.headers)
@@ -949,10 +1157,7 @@ async def serve_unified_subscription_feed(
             if block_reason == "churn_limit":
                 churn_cap = user_devices_repo.calculate_daily_churn_limit(effective_limit)
                 limit_title, limit_desc, limit_msg = _resolve_stub_entry(
-                    stubs_map,
-                    "churn_limit",
-                    bot_username=bot_username,
-                    limit=churn_cap,
+                    stubs_map, "churn_limit", bot_username=bot_username, limit=churn_cap
                 )
             else:
                 limit_title, limit_desc, limit_msg = _resolve_stub_entry(
@@ -991,7 +1196,6 @@ async def serve_unified_subscription_feed(
             wi_device_limit=wi_limit if wi_active else 0,
             std_device_limit=std_limit if std_active else 0,
         )
-
         current_dev_info = next((d for d in devices_list if d.get("hwid") == raw_hwid), None)
         is_std_assigned = bool(std_active and current_dev_info and current_dev_info.get("is_std_assigned"))
         is_bi_assigned = bool(wi_active and current_dev_info and current_dev_info.get("is_bi_assigned"))
@@ -999,138 +1203,31 @@ async def serve_unified_subscription_feed(
             current_dev_info is not None and int(current_dev_info.get("bi_priority") or 0) < 0
         )
 
-        client_type = "happ" if is_happ else "incy"
-
         # 4. Generate links for active options (with independent per-option stubs)
-        stub_links: list[str] = []
-        route_entries: list[tuple[str | None, str]] = []
-        exit_nodes: list[Server] = []
-        device_client_uuid = current_dev_info.get("device_uuid") if current_dev_info else None
-
-        if (std_active and is_std_assigned and vless_sub is not None) or (wi_active and is_bi_assigned and wi_sub is not None):
-            exit_nodes = await VlessSubscriptionService.get_eligible_exit_nodes(session)
-
-        if std_active and vless_sub is not None:
-            if is_std_assigned:
-                std_servers = await VlessSubscriptionService.get_eligible_vless_servers(session)
-                std_entries = VlessSubscriptionService.generate_vless_link_entries(
-                    vless_sub,
-                    std_servers,
-                    exit_nodes=exit_nodes,
-                    client_uuid=device_client_uuid,
-                    client_type=client_type,
-                )
-                route_entries.extend(std_entries)
-
-                if is_new_device:
-                    locked_vless = await vless_subscription_repo.bump_subscription_version(
-                        session, vless_sub.id
-                    )
-                    if locked_vless is not None:
-                        vless_sub.version = locked_vless.version
-
-                last_synced_version = getattr(vless_sub, "last_synced_version", None)
-                current_version = getattr(vless_sub, "version", 1) or 1
-                needs_sync = (
-                    is_new_device
-                    or vless_sub.last_synced_at is None
-                    or (now - vless_sub.last_synced_at).total_seconds() > 1800
-                    or (last_synced_version is not None and last_synced_version < current_version)
-                )
-                if needs_sync:
-                    VlessSubscriptionService.ensure_synced_background(
-                        user.id, session=session, cooldown=not is_new_device
-                    )
-            elif not (wi_active and is_bi_assigned):
-                s_title, s_desc, _ = _resolve_stub_entry(
-                    stubs_map, "inline_std_limit", limit=std_limit
-                )
-                stub_links.append(_make_inline_stub(s_title, s_desc))
-        elif vless_sub and getattr(vless_sub, "expires_at", None) is not None and wi_active:
-            s_title, s_desc, _ = _resolve_stub_entry(stubs_map, "inline_std_expired")
-            stub_links.append(_make_inline_stub(s_title, s_desc))
-
-        if wi_active and wi_sub is not None:
-            if is_bi_assigned:
-                from database.repositories import servers_repo
-
-                wi_hubs = await servers_repo.get_wi_capable_ru_hubs(session)
-                bi_presets_cfg: dict[str, Any] = ui_settings.get("bi_presets") or {}  # type: ignore[assignment]
-                if wi_hubs:
-                    # Keep deterministic primary hub selection among healthy hubs so shared CDN links
-                    # do not flap per-node fingerprints on transient CPU/RAM load changes.
-                    wi_hubs_for_links = sorted(
-                        wi_hubs,
-                        key=lambda srv: (
-                            servers_repo.has_server_ingress_problem(srv)
-                            or servers_repo.has_server_cdn_problem(srv)
-                            or servers_repo.has_server_bridge_problem(srv),
-                            int(srv.id or 0),
-                        ),
-                    )
-                    seen_bi_fragments: set[str] = set()
-                    seen_bi_preset_keys: set[str] = set()
-                    for wi_server in wi_hubs_for_links:
-                        bi_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
-                            wi_sub,
-                            wi_server,
-                            exit_nodes=exit_nodes,
-                            client_uuid=device_client_uuid,
-                            client_type=client_type,
-                            hidden_cdns=hidden_cdns,
-                            bi_presets_cfg=bi_presets_cfg,
-                        )
-                        for route_key, lk in bi_entries:
-                            frag = lk.split("#", 1)[-1] if "#" in lk else lk
-                            if route_key and route_key.startswith("bi:preset:"):
-                                if route_key not in seen_bi_preset_keys:
-                                    seen_bi_preset_keys.add(route_key)
-                                    seen_bi_fragments.add(frag)
-                                    route_entries.append((route_key, lk))
-                                continue
-                            if frag not in seen_bi_fragments:
-                                seen_bi_fragments.add(frag)
-                                route_entries.append((route_key, lk))
-
-                last_wi_synced_ver = getattr(wi_sub, "last_synced_version", None)
-                cur_wi_ver = getattr(wi_sub, "desired_version", 1) or 1
-                if is_new_device and device_client_uuid:
-                    locked_wi = await white_internet_repo.get_subscription_with_lock(
-                        session, wi_sub.id
-                    )
-                    if locked_wi is not None:
-                        locked_wi.desired_version = (locked_wi.desired_version or 1) + 1
-                        cur_wi_ver = locked_wi.desired_version
-                        wi_sub.desired_version = cur_wi_ver
-                        await session.flush()
-                wi_needs_sync = (
-                    is_new_device
-                    or wi_sub.last_synced_at is None
-                    or (now - wi_sub.last_synced_at).total_seconds() > 1800
-                    or (last_wi_synced_ver is not None and last_wi_synced_ver < cur_wi_ver)
-                )
-                if device_client_uuid and is_bi_assigned and wi_needs_sync:
-                    await WhiteInternetService.queue_inline_sync(
-                        session,
-                        wi_sub,
-                        reason="feed_new_device" if is_new_device else "feed_resync",
-                        hub_nodes=None,
-                        force=True,
-                    )
-            elif not all_bi_cdns_hidden and not (is_bi_explicitly_disabled and std_active and is_std_assigned):
-                s_title, s_desc, _ = _resolve_stub_entry(
-                    stubs_map, "inline_wi_limit", limit=wi_limit
-                )
-                stub_links.append(_make_inline_stub(s_title, s_desc))
-        elif wi_sub is not None and std_active and not all_bi_cdns_hidden:
-            if wi_is_exhausted and not wi_is_expired:
-                wi_stub_key = "inline_wi_exhausted"
-            elif wi_is_disabled:
-                wi_stub_key = "inline_wi_disabled"
-            else:
-                wi_stub_key = "inline_wi_expired"
-            s_title, s_desc, _ = _resolve_stub_entry(stubs_map, wi_stub_key)
-            stub_links.append(_make_inline_stub(s_title, s_desc))
+        stub_links, route_entries = await _collect_feed_route_entries(
+            session=session,
+            user=user,
+            now=now,
+            vless_sub=vless_sub,
+            wi_sub=wi_sub,
+            std_active=std_active,
+            wi_active=wi_active,
+            is_std_assigned=is_std_assigned,
+            is_bi_assigned=is_bi_assigned,
+            is_bi_explicitly_disabled=is_bi_explicitly_disabled,
+            is_new_device=is_new_device,
+            device_client_uuid=current_dev_info.get("device_uuid") if current_dev_info else None,
+            client_type="happ" if is_happ else "incy",
+            std_limit=std_limit,
+            wi_limit=wi_limit,
+            wi_is_exhausted=wi_is_exhausted,
+            wi_is_expired=wi_is_expired,
+            wi_is_disabled=wi_is_disabled,
+            hidden_cdns=hidden_cdns,
+            all_bi_cdns_hidden=all_bi_cdns_hidden,
+            stubs_map=stubs_map,
+            ui_settings=ui_settings,
+        )
 
         has_std_feed = bool(std_active and is_std_assigned and vless_sub is not None)
         has_bi_feed = bool(wi_active and is_bi_assigned and wi_sub is not None)

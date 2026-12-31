@@ -390,275 +390,150 @@ class VlessSubscriptionService:
             or DEFAULT_WHITE_INTERNET_PATH
         )
 
-        has_exit_filter = False
-        wi_exit_meta: dict[str, dict[str, str]] = {}
-        loc_code_to_exit_id: dict[str, int] = {}
+        # Build active BI exit universe (do NOT exclude transient PROBLEM exits so
+        # preset_pools routing stays aligned with topology_sync_service.py).
+        available_exit_id_to_code: dict[int, str] = {}
         if exit_nodes:
-            active_exits = [
-                ex for ex in exit_nodes
-                if (
+            seen_loc_codes: set[str] = set()
+            for ex in exit_nodes:
+                if not (
                     ex.is_active
-                    and ex.health_state == ServerHealthState.ONLINE
                     and getattr(ex, "lifecycle_status", None) in (None, ServerLifecycleStatus.ACTIVE)
                     and get_server_role(ex) == "exit_node"
-                )
-            ]
-            if active_exits:
-                has_exit_filter = True
-                for ex in active_exits:
-                    ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
-                    if not bool(ex_extra.get("in_white_internet", False)):
-                        continue
-                    loc_code = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
-                    if not loc_code:
-                        continue
-                    if loc_code in wi_exit_meta and getattr(ex, "id", None) is not None:
-                        loc_code = f"{loc_code}-{ex.id}"
-                    if getattr(ex, "id", None) is not None:
-                        loc_code_to_exit_id[loc_code] = int(ex.id)
-                    raw_flag = (ex.country_flag or "").strip()
-                    flag = "" if raw_flag == "🌐" else raw_flag
-                    raw_name = str(ex_extra.get("vless_name") or ex.name or loc_code).strip()
-                    raw_name = re.sub(r"(?i)\s*\bexit\b", "", raw_name)
-                    for ch in ("?", "&", "\r", "\n"):
-                        raw_name = raw_name.replace(ch, " ")
-                    raw_name = raw_name.strip()
-                    wi_exit_meta[loc_code] = {
-                        "flag": flag,
-                        "base_name": raw_name,
-                        "wi_yandex_name": str(ex_extra.get("wi_yandex_name") or "").strip(),
-                        "wi_yandex_badge": str(ex_extra.get("wi_yandex_badge") or "").strip()[:30],
-                        "wi_turboflare_name": str(ex_extra.get("wi_turboflare_name") or "").strip(),
-                        "wi_turboflare_badge": str(ex_extra.get("wi_turboflare_badge") or "").strip()[:30],
-                    }
+                ):
+                    continue
+                ex_extra = ex.extra_data if isinstance(ex.extra_data, dict) else {}
+                if not bool(ex_extra.get("in_white_internet", False)):
+                    continue
+                loc_code = str(ex_extra.get("location_code") or f"exit{ex.id}").strip().lower()
+                if not loc_code:
+                    continue
+                if loc_code in seen_loc_codes and getattr(ex, "id", None) is not None:
+                    loc_code = f"{loc_code}-{ex.id}"
+                seen_loc_codes.add(loc_code)
+                if getattr(ex, "id", None) is not None:
+                    available_exit_id_to_code[int(ex.id)] = loc_code
+
+        if exit_nodes is not None and not available_exit_id_to_code:
+            return []
 
         xhttp_locations = extra.get("xhttp_locations")
         has_explicit_yandex_cdn = bool(
             normalize_public_domain(cdn_domains.get("cdn_yandex") or extra.get("cdn_domain"))
         )
+        has_explicit_tf_cdn = bool(
+            normalize_public_domain(cdn_domains.get("cdn_turboflare") or extra.get("turboflare_domain"))
+        )
         yandex_default_path: str | None = None
-        yandex_loc_paths: dict[str, str] = {}
+        yandex_preset_paths: dict[str, str] = {}
+        tf_default_path: str | None = None
         has_yandex_xhttp_loc = False
+        has_tf_xhttp_loc = False
         if isinstance(xhttp_locations, list) and xhttp_locations:
             for loc in xhttp_locations:
                 if not isinstance(loc, dict) or not loc.get("path"):
                     continue
                 cdn_hint = str(loc.get("cdn") or "").strip().lower()
-                cdn_type = "cdn_turboflare" if cdn_hint == "cdn_turboflare" else "cdn_yandex"
-                if cdn_type == "cdn_yandex":
+                ib_tag = str(loc.get("inbound_tag") or "").strip().lower()
+                loc_code_raw = str(loc.get("location_code") or "").strip().lower()
+                loc_path_raw = str(loc["path"]).strip()
+                if cdn_hint == "cdn_turboflare" or ib_tag == "just1k-wl-turboflare":
+                    has_tf_xhttp_loc = True
+                    if ib_tag == "just1k-wl-turboflare" or (
+                        not loc_code_raw and tf_default_path is None
+                    ):
+                        tf_default_path = loc_path_raw or None
+                else:
                     has_yandex_xhttp_loc = True
-                    ib_tag = str(loc.get("inbound_tag") or "").strip().lower()
-                    loc_code_raw = str(loc.get("location_code") or "").strip().lower()
-                    loc_path_raw = str(loc["path"]).strip()
-                    if loc_code_raw and loc_path_raw:
-                        yandex_loc_paths[loc_code_raw] = loc_path_raw
+                    if loc_code_raw.startswith("preset_") and loc_path_raw:
+                        yandex_preset_paths[loc_code_raw] = loc_path_raw
                     if ib_tag == "just1k-wl-default" or (
                         not loc_code_raw and yandex_default_path is None
                     ):
                         yandex_default_path = loc_path_raw or None
 
-        hub_supports_yandex = (
-            has_explicit_yandex_cdn
-            or has_yandex_xhttp_loc
-            or not (isinstance(xhttp_locations, list) and xhttp_locations)
-        )
-        wants_yandex_presets = bool(
-            isinstance(bi_presets_cfg, dict)
-            and bi_presets_cfg.get("enabled")
-            and default_cdn
+        no_xhttp_meta = not (isinstance(xhttp_locations, list) and xhttp_locations)
+        hub_supports_yandex = bool(
+            default_cdn
             and "cdn_yandex" not in hidden_set
-            and hub_supports_yandex
+            and (has_explicit_yandex_cdn or has_yandex_xhttp_loc or no_xhttp_meta)
+        )
+        hub_supports_tf = bool(
+            turboflare_cdn
+            and "cdn_turboflare" not in hidden_set
+            and (has_explicit_tf_cdn or has_tf_xhttp_loc)
         )
 
-        if has_exit_filter and not wi_exit_meta:
-            return []
+        from services.subscription_ui_config import normalize_bi_presets_dict
 
-        preset_entries: list[tuple[str | None, str]] = []
-        if wants_yandex_presets:
-            raw_cards = bi_presets_cfg.get("cards") if isinstance(bi_presets_cfg, dict) else []
-            available_exit_id_to_code = {
-                eid: lc for lc, eid in loc_code_to_exit_id.items() if lc in wi_exit_meta
-            }
-            for card in raw_cards or []:
-                if not isinstance(card, dict) or not card.get("enabled"):
+        eff_presets = (
+            bi_presets_cfg
+            if isinstance(bi_presets_cfg, dict) and isinstance(bi_presets_cfg.get("cards"), list)
+            else normalize_bi_presets_dict(None)
+        )
+        raw_cards = eff_presets.get("cards") or []
+        entries: list[tuple[str | None, str]] = []
+        for card in raw_cards:
+            if not isinstance(card, dict) or not card.get("enabled"):
+                continue
+            route_key = str(card.get("key") or "").strip() or None
+            slot = str(card.get("slot") or "").strip().lower()
+            card_cdn = str(
+                card.get("cdn") or ("cdn_turboflare" if slot == "turboflare" else "cdn_yandex")
+            ).strip().lower()
+            title = str(card.get("title") or "").strip()
+            if not title:
+                continue
+
+            if card_cdn == "cdn_turboflare":
+                if not hub_supports_tf:
                     continue
-                route_key = str(card.get("key") or "").strip() or None
-                slot = str(card.get("slot") or "").strip().lower()
-                title = str(card.get("title") or "").strip()
-                if not title:
-                    continue
-                card_path = yandex_default_path
-                raw_eids = card.get("exit_ids")
-                if isinstance(raw_eids, list) and raw_eids and available_exit_id_to_code:
-                    matched_codes = [
-                        available_exit_id_to_code[eid]
-                        for eid in dict.fromkeys(raw_eids)
-                        if isinstance(eid, int) and not isinstance(eid, bool) and eid in available_exit_id_to_code
-                    ]
-                    if len(matched_codes) == 1:
-                        card_path = yandex_loc_paths.get(matched_codes[0]) or yandex_default_path
-                    elif 2 <= len(matched_codes) < len(available_exit_id_to_code) and slot:
-                        card_path = yandex_loc_paths.get(f"preset_{slot}") or yandex_default_path
                 lk = WhiteInternetService.generate_bi_preset_link(
                     subscription,
-                    cdn_domain=default_cdn,
+                    cdn_domain=turboflare_cdn,
                     path=base_path,
-                    default_path=card_path,
+                    default_path=tf_default_path,
                     title=title,
                     badge=card.get("badge"),
                     address_override=str(card.get("address") or "").strip(),
-                    profile=str(card.get("profile") or "prod").strip().lower(),
+                    profile="prod",
+                    cdn_type="cdn_turboflare",
                     client_uuid=client_uuid,
                     node_extra=extra,
                     client_type=client_type,
                 )
-                preset_entries.append((route_key, lk))
-
-        use_yandex_presets = bool(preset_entries)
-
-        if isinstance(xhttp_locations, list) and xhttp_locations:
-            entries: list[tuple[str | None, str]] = list(preset_entries)
-            by_cdn: dict[tuple[str, str], list[dict]] = {}
-            direct_hub_entries: list[tuple[str, str, str]] = []
-            seen_direct_hubs: set[tuple[str, str, str]] = set()
-            for loc in xhttp_locations:
-                if not isinstance(loc, dict) or not loc.get("path"):
-                    continue
-                loc_code = str(loc.get("location_code") or "").strip().lower()
-                if loc_code.startswith("preset_"):
-                    continue
-                if has_exit_filter and loc_code and loc_code not in wi_exit_meta:
-                    continue
-                cdn_hint = str(loc.get("cdn") or "").strip().lower()
-                cdn_type = "cdn_turboflare" if cdn_hint == "cdn_turboflare" else "cdn_yandex"
-                if use_yandex_presets and cdn_type == "cdn_yandex":
-                    continue
-                loc_cdn = turboflare_cdn if cdn_type == "cdn_turboflare" else default_cdn
-                if not loc_cdn:
-                    continue
-                loc_path = str(loc["path"])
-                if loc_code:
-                    by_cdn.setdefault((cdn_type, loc_cdn), []).append({
-                        "code": loc_code,
-                        "path": loc_path,
-                    })
-                elif not has_exit_filter:
-                    hub_key = (cdn_type, loc_cdn, loc_path)
-                    if hub_key not in seen_direct_hubs:
-                        seen_direct_hubs.add(hub_key)
-                        direct_hub_entries.append(hub_key)
-
-            for (cdn_type, loc_cdn), cdn_locs in by_cdn.items():
-                cdn_label = "Turboflare" if cdn_type == "cdn_turboflare" else "Yandex"
-                eff_names: dict[str, str] = {}
-                eff_badges: dict[str, str] = {}
-                if wi_exit_meta:
-                    for loc_code, meta in wi_exit_meta.items():
-                        flag = meta["flag"]
-                        custom_name = (
-                            meta["wi_turboflare_name"]
-                            if cdn_type == "cdn_turboflare"
-                            else meta["wi_yandex_name"]
-                        )
-                        for ch in ("?", "&", "\r", "\n"):
-                            custom_name = custom_name.replace(ch, " ")
-                        custom_name = custom_name.strip()
-                        if custom_name:
-                            eff_names[loc_code] = (
-                                f"{flag} {custom_name}".strip()
-                                if (flag and not custom_name.startswith(flag))
-                                else custom_name
-                            )
-                        else:
-                            base_name = meta["base_name"]
-                            base_label = (
-                                f"{flag} {base_name}".strip()
-                                if (flag and not base_name.startswith(flag))
-                                else base_name
-                            )
-                            eff_names[loc_code] = f"{base_label} {cdn_label}".strip()
-
-                        custom_badge = (
-                            meta["wi_turboflare_badge"]
-                            if cdn_type == "cdn_turboflare"
-                            else meta["wi_yandex_badge"]
-                        )
-                        if custom_badge:
-                            eff_badges[loc_code] = custom_badge[:30]
-
-                batch_links = WhiteInternetService.generate_xhttp_links(
-                    subscription,
-                    cdn_domain=loc_cdn,
-                    path=base_path,
-                    relays=cdn_locs,
-                    include_direct_hub=False,
-                    relay_names=eff_names or None,
-                    relay_badges=eff_badges or None,
-                    cdn_type=cdn_type,
-                    client_uuid=client_uuid,
-                    node_extra=extra,
-                    client_type=client_type,
-                )
-                for idx, lk in enumerate(batch_links):
-                    loc_info = cdn_locs[idx] if idx < len(cdn_locs) else None
-                    ex_id = loc_code_to_exit_id.get(loc_info["code"]) if isinstance(loc_info, dict) else None
-                    route_key = f"exit:{ex_id}:{cdn_type}" if ex_id is not None else None
-                    entries.append((route_key, lk))
-
-            for cdn_type, loc_cdn, hub_path in direct_hub_entries:
-                for lk in WhiteInternetService.generate_xhttp_links(
-                    subscription,
-                    cdn_domain=loc_cdn,
-                    path=base_path,
-                    include_direct_hub=True,
-                    cdn_type=cdn_type,
-                    direct_hub_path=hub_path,
-                    client_uuid=client_uuid,
-                    node_extra=extra,
-                    client_type=client_type,
-                ):
-                    entries.append((None, lk))
-
-            if not entries and not has_exit_filter:
-                for fallback_cdn, fallback_type in (
-                    (default_cdn, "cdn_yandex"),
-                    (turboflare_cdn, "cdn_turboflare"),
-                ):
-                    if use_yandex_presets and fallback_type == "cdn_yandex":
-                        continue
-                    if fallback_cdn:
-                        for lk in WhiteInternetService.generate_xhttp_links(
-                            subscription,
-                            cdn_domain=fallback_cdn,
-                            path=base_path,
-                            include_direct_hub=True,
-                            cdn_type=fallback_type,
-                            client_uuid=client_uuid,
-                            node_extra=extra,
-                            client_type=client_type,
-                        ):
-                            entries.append((None, lk))
-            return entries
-
-        entries = list(preset_entries)
-        for fallback_cdn, fallback_type in (
-            (default_cdn, "cdn_yandex"),
-            (turboflare_cdn, "cdn_turboflare"),
-        ):
-            if use_yandex_presets and fallback_type == "cdn_yandex":
+                entries.append((route_key, lk))
                 continue
-            if fallback_cdn:
-                for lk in WhiteInternetService.generate_xhttp_links(
-                    subscription,
-                    cdn_domain=fallback_cdn,
-                    path=base_path,
-                    include_direct_hub=True,
-                    cdn_type=fallback_type,
-                    client_uuid=client_uuid,
-                    node_extra=extra,
-                    client_type=client_type,
-                ):
-                    entries.append((None, lk))
+
+            if not hub_supports_yandex:
+                continue
+            card_path = yandex_default_path
+            raw_eids = card.get("exit_ids")
+            if isinstance(raw_eids, list) and raw_eids and available_exit_id_to_code:
+                matched_codes = [
+                    available_exit_id_to_code[eid]
+                    for eid in dict.fromkeys(raw_eids)
+                    if isinstance(eid, int) and not isinstance(eid, bool) and eid in available_exit_id_to_code
+                ]
+                # Route 1 <= len < total via preset_<slot> (falling back to /default on older nodes).
+                if 1 <= len(matched_codes) < len(available_exit_id_to_code) and slot:
+                    card_path = yandex_preset_paths.get(f"preset_{slot}") or yandex_default_path
+            lk = WhiteInternetService.generate_bi_preset_link(
+                subscription,
+                cdn_domain=default_cdn,
+                path=base_path,
+                default_path=card_path,
+                title=title,
+                badge=card.get("badge"),
+                address_override=str(card.get("address") or "").strip(),
+                profile=str(card.get("profile") or "prod").strip().lower(),
+                cdn_type="cdn_yandex",
+                client_uuid=client_uuid,
+                node_extra=extra,
+                client_type=client_type,
+            )
+            entries.append((route_key, lk))
+
         return entries
 
     @classmethod

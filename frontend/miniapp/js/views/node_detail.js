@@ -874,17 +874,9 @@ function _renderExitSubscriptionCard(node) {
     const stdLine = node.in_standard !== false
         ? `<div class="detail-sub-line"><b>Стандарт:</b> ${flagHtml} <span>${escapeHtml(baseName)}${node.server_description ? ` (${escapeHtml(node.server_description)})` : ""}</span></div>`
         : "";
-    let wiLines = "";
-    if (node.in_white_internet) {
-        const yanName = String(node.wi_yandex_name || "").trim() || (baseName ? `${baseName} Yandex` : "Yandex");
-        const yanBadge = String(node.wi_yandex_badge || "").trim();
-        const tfName = String(node.wi_turboflare_name || "").trim() || (baseName ? `${baseName} Turboflare` : "Turboflare");
-        const tfBadge = String(node.wi_turboflare_badge || "").trim();
-        wiLines = `
-            <div class="detail-sub-line"><b>БИ Yandex:</b> ${flagHtml} <span>${escapeHtml(yanName)}${yanBadge ? ` (${escapeHtml(yanBadge)})` : ""}</span></div>
-            <div class="detail-sub-line"><b>БИ Turboflare:</b> ${flagHtml} <span>${escapeHtml(tfName)}${tfBadge ? ` (${escapeHtml(tfBadge)})` : ""}</span></div>
-        `;
-    }
+    const wiLines = node.in_white_internet
+        ? `<div class="detail-sub-line"><b>БИ:</b> <span>Участвует в авто-пуле</span></div>`
+        : "";
     const summaryHtml = stdLine || wiLines
         ? `${stdLine}${wiLines}`
         : `<div class="muted">Локация скрыта из клиентских подписок.</div>`;

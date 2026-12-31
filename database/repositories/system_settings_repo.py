@@ -11,6 +11,16 @@ CACHE_TTL_SECONDS = 60.0
 _SETTINGS_CACHE: TTLCache[str, str | None] = TTLCache(maxsize=1000, ttl=CACHE_TTL_SECONDS)
 
 
+def as_bool_setting(val: object, default: bool = False) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true", "yes", "on")
+    return bool(val)
+
+
 async def get_system_setting(
     session: AsyncSession,
     key: str,

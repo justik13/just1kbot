@@ -1,0 +1,1878 @@
+import { api } from "../api.js?v=2.8.0";
+import {
+    escapeHtml,
+    openModal,
+    renderCountryFlagField,
+    renderFlagHtml,
+    showConfirmModal,
+    showToast,
+    wireCountryFlagFields,
+    wireTwoTapReset,
+    withButtonLoading,
+} from "../ui.js?v=2.8.0";
+
+const _DRAG_ICON = `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="9" x2="18" y2="9"/><line x1="6" y1="15" x2="18" y2="15"/></svg>`;
+const _CHEVRON_ICON = `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>`;
+const _BOLT_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`;
+
+const _UPDATE_INTERVAL_PRESETS = [
+    { value: 1, label: "1 ч (каждый час)" },
+    { value: 2, label: "2 ч" },
+    { value: 3, label: "3 ч" },
+    { value: 6, label: "6 ч (рекомендуется)" },
+    { value: 12, label: "12 ч" },
+    { value: 24, label: "24 ч (раз в сутки)" },
+];
+const _PROFILE_LABELS = {
+    combo: "Стандарт + БИ",
+    standard: "Стандарт",
+    bi: "БИ",
+};
+const _PROFILE_HINTS = {
+    combo: "Выдача для пользователей, у которых активны оба тарифа.",
+    standard: "Выдача для пользователей только с тарифом «Стандарт».",
+    bi: "Выдача для пользователей только с тарифом «Белый Интернет».",
+};
+
+let currentOrderProfile = "combo";
+let currentStubGroup = "full";
+let _subSettingsReqId = 0;
+let _subViewAbortCtrl = null;
+
+function _isNodeActiveExit(n) {
+    return Boolean(
+        n
+        && n.role === "exit_node"
+        && n.is_active
+        && (!n.lifecycle_status || n.lifecycle_status === "ACTIVE")
+    );
+}
+
+function _composeAnnouncePreviewText({ mode, customText, showDev }) {
+    const devStd = showDev ? " • устр. 1/2" : "";
+    const devBi = showDev ? " • устр. 1/1" : "";
+    const autoText = `Стандарт: 6 дн. • ∞${devStd}\nБелый интернет: 29 дн. • 0/50 ГБ${devBi}`;
+    const custom = String(customText || "").trim();
+    if (!custom) return autoText.slice(0, 200);
+    if (mode === "replace") return custom.slice(0, 200);
+    return `${autoText}\n${custom}`.slice(0, 200);
+}
+
+function _formatStubPreviewText(raw, botName = "just1k_bot") {
+    return String(raw || "")
+        .replaceAll("{bot_username}", botName)
+        .replaceAll("{active}", "4")
+        .replaceAll("{limit}", "5");
+}
+
+export function openLocationSubModal(node, onDone, { focusRoute = null } = {}) {
+    const inStdChecked = node.in_standard !== false;
+    const inWiChecked = Boolean(node.in_white_internet);
+    const isNodeActiveChecked = Boolean(node.is_active);
+    const focusStd = focusRoute === "standard";
+    const focusPill = `<span class="chip chip-ok" style="padding:1px 8px; font-size:11px;">Открыта из списка</span>`;
+
+    const box = document.createElement("form");
+    box.className = "field";
+    box.style.gap = "12px";
+    box.autocomplete = "off";
+    box.innerHTML = `
+        <label for="locNodeActive" class="checkbox-row">
+            <input id="locNodeActive" name="is_active" type="checkbox" ${isNodeActiveChecked ? "checked" : ""}>
+            <span>Нода включена (выдаётся клиентам)</span>
+        </label>
+        <div id="locInactiveWarn" class="meta-text" style="color:var(--accent-amber); margin-top:-6px;" ${isNodeActiveChecked ? "hidden" : ""}>Нода выключена — в клиент не попадёт (помечена «Выкл»), но место в списке сохранится.</div>
+        ${renderCountryFlagField({ value: node.country_flag || "" })}
+        <label for="locInStd" class="checkbox-row">
+            <input id="locInStd" name="in_standard" type="checkbox" ${inStdChecked ? "checked" : ""}>
+            <span>Входит в Стандарт</span>
+        </label>
+        <label for="locInWi" class="checkbox-row">
+            <input id="locInWi" name="in_white_internet" type="checkbox" ${inWiChecked ? "checked" : ""}>
+            <span>Участвует в авто-пуле БИ</span>
+        </label>
+        <hr style="border:none; border-top:1px solid var(--border-subtle); margin:2px 0;">
+        <div class="route-section-box ${focusStd ? "is-focused" : ""}">
+            <div class="route-section-head">
+                <span class="meta-text" style="font-weight:600; color:var(--text-primary);">Стандарт</span>
+                ${focusStd ? focusPill : ""}
+            </div>
+            <div class="grid-2">
+                <div class="field">
+                    <label for="locStdName">Название</label>
+                    <input id="locStdName" name="vless_name" class="input" maxlength="120" value="${escapeHtml(node.vless_name || "")}" placeholder="${escapeHtml(node.name)}" autocomplete="off">
+                </div>
+                <div class="field">
+                    <label for="locStdBadge">Бейдж (до 30 симв.)</label>
+                    <input id="locStdBadge" name="server_description" class="input" maxlength="30" value="${escapeHtml(node.server_description || "")}" placeholder="Опционально" autocomplete="off">
+                </div>
+            </div>
+        </div>
+        <div id="locPreviewBox" class="notice-box" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;"></div>
+        <button type="submit" class="btn btn-primary">Сохранить локацию</button>
+    `;
+    const previewEl = box.querySelector("#locPreviewBox");
+    const refreshLocPreview = () => {
+        const flagVal = String(box.querySelector("input[name='country_flag']")?.value || "").trim();
+        const stdOn = Boolean(box.querySelector("input[name='in_standard']")?.checked);
+        const wiOn = Boolean(box.querySelector("input[name='in_white_internet']")?.checked);
+        const activeOn = Boolean(box.querySelector("input[name='is_active']")?.checked);
+        const warnEl = box.querySelector("#locInactiveWarn");
+        if (warnEl) warnEl.hidden = activeOn;
+        const stdNameRaw = String(box.querySelector("input[name='vless_name']")?.value || "").trim();
+        const stdName = stdNameRaw || node.name || "";
+        const stdBadge = String(box.querySelector("input[name='server_description']")?.value || "").trim();
+        const lines = [];
+        if (stdOn) {
+            lines.push(`<div><b>Стандарт:</b> ${renderFlagHtml(flagVal, 16)} ${escapeHtml(stdName)}${stdBadge ? ` <span class="muted">(${escapeHtml(stdBadge)})</span>` : ""}</div>`);
+        }
+        if (wiOn) {
+            lines.push(`<div><b>БИ:</b> Участвует в авто-пуле</div>`);
+        }
+        if (!lines.length) {
+            lines.push(`<div class="muted">Локация скрыта из всех подписок</div>`);
+        } else if (!activeOn) {
+            lines.push(`<div style="color:var(--accent-amber);">Нода выключена — клиентам сейчас не выдаётся</div>`);
+        }
+        previewEl.innerHTML = `<div class="meta-text">Как будет выглядеть в клиенте:</div>${lines.join("")}`;
+    };
+    wireCountryFlagFields(box);
+    box.addEventListener("input", refreshLocPreview);
+    box.addEventListener("change", refreshLocPreview);
+    refreshLocPreview();
+    const close = openModal(`${node.name} (#${node.id})`, box);
+
+    const saveLocRequest = async () => {
+        const fd = new FormData(box);
+        const btn = box.querySelector("button[type='submit']");
+        const nextActive = Boolean(box.querySelector("input[name='is_active']")?.checked);
+        const prevActive = Boolean(node.is_active);
+        await withButtonLoading(btn, "Сохранение...", async () => {
+            let didMutate = false;
+            try {
+                const res = await api.patchNode(node.id, {
+                    country_flag: String(fd.get("country_flag") || "").trim(),
+                    in_standard: Boolean(box.querySelector("input[name='in_standard']")?.checked),
+                    in_white_internet: Boolean(box.querySelector("input[name='in_white_internet']")?.checked),
+                    vless_name: String(fd.get("vless_name") || "").trim(),
+                    server_description: String(fd.get("server_description") || "").trim(),
+                });
+                didMutate = true;
+                if (res && res.node && typeof res.node === "object") {
+                    Object.assign(node, res.node);
+                }
+                if (nextActive !== prevActive) {
+                    const toggleRes = await api.toggleNode(node.id, nextActive);
+                    if (toggleRes && toggleRes.node && typeof toggleRes.node === "object") {
+                        Object.assign(node, toggleRes.node);
+                    } else {
+                        node.is_active = nextActive;
+                    }
+                }
+                showToast("Локация обновлена");
+                close();
+                if (typeof onDone === "function") {
+                    await onDone(res?.node || node);
+                }
+            } catch (err) {
+                if (didMutate && typeof onDone === "function") {
+                    await onDone(node);
+                }
+                showToast(err.message || "Ошибка обновления локации", "error");
+            }
+        });
+    };
+
+    box.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const nextActive = Boolean(box.querySelector("input[name='is_active']")?.checked);
+        if (node.is_active && !nextActive) {
+            showConfirmModal({
+                title: `Выключить ноду «${node.vless_name || node.name}»?`,
+                message: "Нода пропадёт из подписок у всех клиентов до повторного включения.",
+                confirmText: "Выключить",
+                cancelText: "Отмена",
+                isDestructive: true,
+                onConfirm: saveLocRequest,
+            });
+            return;
+        }
+        await saveLocRequest();
+    });
+}
+
+function _openStubModal(stub, settingsState, onDone) {
+    const hasAnnounce = stub.default_announce != null;
+    const box = document.createElement("form");
+    box.className = "field";
+    box.style.gap = "12px";
+    box.autocomplete = "off";
+    box.innerHTML = `
+        <div class="modal-subhead-row">
+            <span class="meta-text" style="font-weight:600;">${escapeHtml(stub.group === "full" ? "Экран без активных серверов" : "Строка внутри активного списка")}</span>
+            <button type="button" id="resetStubDefaultsBtn" class="btn-link-reset">↺ Сбросить до дефолта</button>
+        </div>
+        ${stub.vars_hint ? `<div class="meta-text">Подстановки: <span class="mono">${escapeHtml(stub.vars_hint)}</span></div>` : ""}
+        <div class="field">
+            <label for="stubTitleInput">Название строки в клиенте</label>
+            <input id="stubTitleInput" name="title" class="input" maxlength="100" required value="${escapeHtml(stub.title)}" placeholder="${escapeHtml(stub.default_title)}" autocomplete="off">
+        </div>
+        <div class="field">
+            <label for="stubDescInput">Подпись справа / бейдж (до 30 симв.)</label>
+            <input id="stubDescInput" name="desc" class="input" maxlength="30" value="${escapeHtml(stub.desc || "")}" placeholder="${escapeHtml(stub.default_desc)}" autocomplete="off">
+        </div>
+        ${hasAnnounce ? `
+            <div class="field">
+                <label for="stubAnnounceInput">Текст баннера сверху (Announce, до 200 симв.)</label>
+                <textarea id="stubAnnounceInput" name="announce" class="textarea" maxlength="200" style="min-height:68px;" placeholder="${escapeHtml(stub.default_announce)}" autocomplete="off">${escapeHtml(stub.announce || "")}</textarea>
+            </div>
+        ` : ""}
+        <div id="stubPreviewBox" class="notice-box" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;"></div>
+        <button type="submit" class="btn btn-primary">Сохранить текст</button>
+    `;
+    const previewEl = box.querySelector("#stubPreviewBox");
+    const refreshStubPreview = () => {
+        const tVal = String(box.querySelector("#stubTitleInput")?.value || "").trim() || stub.default_title;
+        const dVal = String(box.querySelector("#stubDescInput")?.value || "").trim();
+        const aVal = hasAnnounce
+            ? (String(box.querySelector("#stubAnnounceInput")?.value || "").trim() || stub.default_announce)
+            : "";
+        previewEl.innerHTML = `
+            <div class="meta-text">Как увидит пользователь (пример подстановок):</div>
+            <div><b>Строка:</b> ${escapeHtml(_formatStubPreviewText(tVal))}${dVal ? ` <span class="muted">(${escapeHtml(_formatStubPreviewText(dVal))})</span>` : ""}</div>
+            ${hasAnnounce ? `<div><b>Баннер:</b> <i>${escapeHtml(_formatStubPreviewText(aVal))}</i></div>` : ""}
+        `;
+    };
+    wireTwoTapReset(box.querySelector("#resetStubDefaultsBtn"), "↺ Сбросить до дефолта", () => {
+        box.querySelector("#stubTitleInput").value = stub.default_title;
+        box.querySelector("#stubDescInput").value = stub.default_desc;
+        if (hasAnnounce) box.querySelector("#stubAnnounceInput").value = stub.default_announce;
+        refreshStubPreview();
+        showToast("Текст заглушки сброшен до дефолта");
+    });
+    box.addEventListener("input", refreshStubPreview);
+    refreshStubPreview();
+    const close = openModal(stub.label, box);
+
+    box.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const btn = box.querySelector("button[type='submit']");
+        const patch = {
+            title: String(box.querySelector("#stubTitleInput")?.value || "").trim() || stub.default_title,
+            desc: String(box.querySelector("#stubDescInput")?.value || "").trim(),
+        };
+        if (hasAnnounce) {
+            patch.announce = String(box.querySelector("#stubAnnounceInput")?.value || "").trim() || stub.default_announce;
+        }
+        await withButtonLoading(btn, "Сохранение...", async () => {
+            try {
+                const res = await api.updateIncySettings({ stub_texts: { [stub.key]: patch } });
+                if (res && res.settings) Object.assign(settingsState, res.settings);
+                showToast("Заглушка сохранена");
+                close();
+                if (typeof onDone === "function") onDone();
+            } catch (err) {
+                showToast(err.message || "Ошибка сохранения заглушки", "error");
+            }
+        });
+    });
+}
+
+function _detectActiveBiCdns(nodes) {
+    const ruHubs = (nodes || []).filter((n) => n.role === "ru_hub" && n.is_active);
+    const cdns = new Set();
+    ruHubs.forEach((hub) => {
+        const cdnDomains = hub.cdn_domains && typeof hub.cdn_domains === "object" ? hub.cdn_domains : {};
+        if (cdnDomains.cdn_yandex || cdnDomains.yandex || hub.cdn_domain) cdns.add("cdn_yandex");
+        if (cdnDomains.cdn_turboflare || cdnDomains.turboflare) cdns.add("cdn_turboflare");
+        const xlocs = Array.isArray(hub.xhttp_locations) ? hub.xhttp_locations : [];
+        xlocs.forEach((loc) => {
+            if (!loc || typeof loc !== "object") return;
+            const hint = String(loc.cdn || loc.cdn_type || "").trim().toLowerCase();
+            if (hint === "cdn_turboflare" || String(loc.inbound_tag || "").toLowerCase() === "just1k-wl-turboflare") {
+                cdns.add("cdn_turboflare");
+            } else if (hint) {
+                cdns.add("cdn_yandex");
+            }
+        });
+    });
+    if (!cdns.size) {
+        cdns.add("cdn_yandex");
+        cdns.add("cdn_turboflare");
+    }
+    return ["cdn_yandex", "cdn_turboflare"].filter((c) => cdns.has(c));
+}
+
+function _detectCdnDomain(nodes, cdnKey) {
+    const ruHubs = (nodes || []).filter((n) => n.role === "ru_hub" && n.is_active);
+    for (const hub of ruHubs) {
+        const cdnDomains = hub.cdn_domains && typeof hub.cdn_domains === "object" ? hub.cdn_domains : {};
+        const dom = cdnKey === "cdn_turboflare"
+            ? String(cdnDomains.cdn_turboflare || cdnDomains.turboflare || "").trim()
+            : String(cdnDomains.cdn_yandex || cdnDomains.yandex || hub.cdn_domain || "").trim();
+        if (dom) return dom;
+    }
+    return "";
+}
+
+const _BI_PRESET_DEFAULT_CARDS = [
+    {
+        slot: "primary",
+        key: "bi:preset:primary",
+        cdn: "cdn_yandex",
+        label: "Основная",
+        enabled: true,
+        title: "Основная",
+        badge: "Автовыбор",
+        address: "",
+        profile: "prod",
+        exit_ids: [],
+        default_enabled: true,
+        default_title: "Основная",
+        default_badge: "Автовыбор",
+        default_address: "",
+        default_profile: "prod",
+        default_exit_ids: [],
+    },
+    {
+        slot: "backup",
+        key: "bi:preset:backup",
+        cdn: "cdn_yandex",
+        label: "Резерв",
+        enabled: true,
+        title: "Резерв",
+        badge: "Запасной канал",
+        address: "188.72.112.2",
+        profile: "prod",
+        exit_ids: [],
+        default_enabled: true,
+        default_title: "Резерв",
+        default_badge: "Запасной канал",
+        default_address: "188.72.112.2",
+        default_profile: "prod",
+        default_exit_ids: [],
+    },
+    {
+        slot: "backup2",
+        key: "bi:preset:backup2",
+        cdn: "cdn_yandex",
+        label: "Резерв 2",
+        enabled: true,
+        title: "Резерв 2",
+        badge: "Ускоренный",
+        address: "",
+        profile: "fast",
+        exit_ids: [],
+        default_enabled: true,
+        default_title: "Резерв 2",
+        default_badge: "Ускоренный",
+        default_address: "",
+        default_profile: "fast",
+        default_exit_ids: [],
+    },
+    {
+        slot: "turboflare",
+        key: "bi:preset:turboflare",
+        cdn: "cdn_turboflare",
+        label: "Резерв TF",
+        enabled: true,
+        title: "Резерв TF",
+        badge: "Резервный канал",
+        address: "",
+        profile: "prod",
+        exit_ids: [],
+        default_enabled: true,
+        default_title: "Резерв TF",
+        default_badge: "Резервный канал",
+        default_address: "",
+        default_profile: "prod",
+        default_exit_ids: [],
+    },
+];
+
+function _normalizeBiPresets(raw) {
+    const bySlot = new Map();
+    if (raw && Array.isArray(raw.cards)) {
+        raw.cards.forEach((c) => {
+            if (c && typeof c === "object" && c.slot) bySlot.set(String(c.slot), c);
+        });
+    }
+    const cards = _BI_PRESET_DEFAULT_CARDS.map((def) => {
+        const src = bySlot.get(def.slot) || {};
+        const isTf = def.cdn === "cdn_turboflare";
+        const defaultEnabled = src.default_enabled !== undefined ? Boolean(src.default_enabled) : def.default_enabled;
+        const defaultTitle = String(src.default_title || "").trim() || def.default_title;
+        const defaultBadge = src.default_badge !== undefined && src.default_badge !== null ? String(src.default_badge).trim() : def.default_badge;
+        const defaultAddress = src.default_address !== undefined && src.default_address !== null ? String(src.default_address).trim() : def.default_address;
+        const defaultProfile = isTf
+            ? "prod"
+            : (src.default_profile === "fast" ? "fast" : (src.default_profile === "prod" ? "prod" : def.default_profile));
+        const normExitIds = (arr) => (
+            Array.isArray(arr)
+                ? Array.from(new Set(arr.filter((x) => Number.isInteger(x) && x > 0))).sort((a, b) => a - b)
+                : []
+        );
+        return {
+            ...def,
+            default_enabled: defaultEnabled,
+            default_title: defaultTitle,
+            default_badge: defaultBadge,
+            default_address: defaultAddress,
+            default_profile: defaultProfile,
+            default_exit_ids: [],
+            enabled: src.enabled !== undefined ? Boolean(src.enabled) : defaultEnabled,
+            title: String(src.title || "").trim() || defaultTitle,
+            badge: src.badge !== undefined && src.badge !== null ? String(src.badge).trim() : defaultBadge,
+            address: src.address !== undefined && src.address !== null ? String(src.address).trim() : defaultAddress,
+            profile: isTf ? "prod" : (src.profile === "fast" ? "fast" : (src.profile === "prod" ? "prod" : defaultProfile)),
+            exit_ids: isTf ? [] : normExitIds(src.exit_ids),
+        };
+    });
+    return { enabled: true, cards };
+}
+
+function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {}, onDone) {
+    const cur = _normalizeBiPresets(settingsState.bi_presets);
+    const activeBiExits = (nodes || [])
+        .filter((n) => _isNodeActiveExit(n) && Boolean(n.in_white_internet))
+        .slice()
+        .sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
+    const activeBiExitIdSet = new Set(activeBiExits.map((n) => Number(n.id)));
+    const yandexCdnPlaceholder = _detectCdnDomain(nodes, "cdn_yandex") || "CNAME-домен Yandex";
+    const tfCdnPlaceholder = _detectCdnDomain(nodes, "cdn_turboflare") || "CNAME-домен Turboflare";
+    const box = document.createElement("form");
+    box.className = "field";
+    box.style.gap = "12px";
+    box.setAttribute("autocomplete", "off");
+
+    const _IPV4_RE = /^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+    const _FQDN_RE = /^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{2,59})$/;
+    const isPublicIpv4 = (val) => {
+        if (!_IPV4_RE.test(val)) return false;
+        const [a, b, c] = val.split(".").map(Number);
+        if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+        if (a === 100 && b >= 64 && b <= 127) return false;
+        if (a === 169 && b === 254) return false;
+        if (a === 172 && b >= 16 && b <= 31) return false;
+        if (a === 192 && b === 168) return false;
+        if (a === 192 && b === 88 && c === 99) return false;
+        if (a === 192 && b === 0 && (c === 0 || c === 2)) return false;
+        if (a === 198 && (b === 18 || b === 19)) return false;
+        if (a === 198 && b === 51 && c === 100) return false;
+        if (a === 203 && b === 0 && c === 113) return false;
+        return true;
+    };
+    const isValidEdgeAddress = (val) => {
+        const clean = String(val || "").trim();
+        return !clean || isPublicIpv4(clean) || _FQDN_RE.test(clean);
+    };
+    const sanitizePresetText = (val, maxLen) =>
+        String(val || "").replace(/[?&\r\n]/g, " ").trim().slice(0, maxLen);
+
+    const renderCardEditorHtml = (card) => {
+        const s = card.slot;
+        const isTf = card.cdn === "cdn_turboflare";
+        const isFocused = focusSlot === s;
+        const cdnPlaceholder = isTf ? tfCdnPlaceholder : yandexCdnPlaceholder;
+        const quickPillsHtml = isTf
+            ? `
+                <button type="button" class="pill-btn" data-bp-quick-addr="" data-bp-slot="${s}">CNAME</button>
+                <button type="button" class="pill-btn" data-bp-quick-addr="151.236.109.225" data-bp-slot="${s}">.225</button>
+                <button type="button" class="pill-btn" data-bp-quick-addr="62.152.61.236" data-bp-slot="${s}">.236</button>
+            `
+            : `
+                <button type="button" class="pill-btn" data-bp-quick-addr="" data-bp-slot="${s}">CNAME</button>
+                <button type="button" class="pill-btn" data-bp-quick-addr="188.72.112.2" data-bp-slot="${s}">.2</button>
+                <button type="button" class="pill-btn" data-bp-quick-addr="188.72.112.3" data-bp-slot="${s}">.3</button>
+                <button type="button" class="pill-btn" data-bp-quick-addr="188.72.112.4" data-bp-slot="${s}">.4</button>
+            `;
+
+        const savedIds = Array.isArray(card.exit_ids) ? card.exit_ids : [];
+        const hasExplicitFilter = savedIds.length > 0;
+        const exitChecksHtml = activeBiExits.length > 0
+            ? activeBiExits.map((ex) => {
+                const exId = Number(ex.id);
+                const checked = !hasExplicitFilter || savedIds.includes(exId);
+                return `
+                    <label class="checkbox-row" style="margin:0; color:var(--text-primary);">
+                        <input type="checkbox" name="${s}_exit_ids" value="${exId}" ${checked ? "checked" : ""}>
+                        <span>${escapeHtml(ex.name || `#${exId}`)}</span>
+                    </label>
+                `;
+            }).join("")
+            : `<span class="meta-text">Нет активных выходных нод с включённым БИ</span>`;
+
+        const routingSectionHtml = isTf
+            ? `<div class="meta-text">Маршрутизация: общий сбалансированный пул <span class="mono">/turboflare</span>.</div>`
+            : `
+                <hr style="border:none; border-top:1px solid var(--border-subtle); margin:2px 0;">
+                <div class="field" style="gap:6px;">
+                    <label>Выходные ноды</label>
+                    <div style="display:flex; flex-wrap:wrap; gap:10px 14px; padding-top:2px;">${exitChecksHtml}</div>
+                </div>
+            `;
+
+        return `
+            <div class="notice-box" data-bp-card="${s}" style="flex-direction:column; align-items:stretch; gap:8px; transition:opacity 150ms ease; ${isFocused ? "border-color:var(--border-focus);" : ""}">
+                <div class="row" style="gap:8px;">
+                    <label class="checkbox-row" style="margin:0;">
+                        <input type="checkbox" name="${s}_enabled" ${card.enabled ? "checked" : ""}>
+                        <span><b>${escapeHtml(card.label)}</b></span>
+                    </label>
+                    <span class="meta-text mono">${escapeHtml(card.key)}</span>
+                </div>
+                <div class="grid-2">
+                    <div class="field">
+                        <label for="bp_${s}_title">Название</label>
+                        <input id="bp_${s}_title" name="${s}_title" class="input" maxlength="60" value="${escapeHtml(card.title)}" placeholder="${escapeHtml(card.default_title)}" autocomplete="off" enterkeyhint="next" aria-invalid="false">
+                    </div>
+                    <div class="field">
+                        <label for="bp_${s}_badge">Бейдж (до 30 симв.)</label>
+                        <input id="bp_${s}_badge" name="${s}_badge" class="input" maxlength="30" value="${escapeHtml(card.badge)}" placeholder="Пусто = без бейджа" autocomplete="off" enterkeyhint="next" aria-invalid="false">
+                    </div>
+                </div>
+                <div class="${isTf ? "field" : "grid-2"}">
+                    <div class="field">
+                        <label for="bp_${s}_address">Адрес / Edge IP</label>
+                        <input id="bp_${s}_address" name="${s}_address" class="input mono" maxlength="253" value="${escapeHtml(card.address)}" placeholder="Пусто = ${escapeHtml(cdnPlaceholder)}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" aria-invalid="false">
+                        <div class="sub-order-presets-row" style="gap:6px; margin-top:4px;">${quickPillsHtml}</div>
+                    </div>
+                    ${isTf ? "" : `
+                        <div class="field">
+                            <label for="bp_${s}_profile">Профиль</label>
+                            <select id="bp_${s}_profile" name="${s}_profile" class="input">
+                                <option value="prod" ${card.profile === "prod" ? "selected" : ""}>Прод (16 КБ · 10 мс · 2 конн.)</option>
+                                <option value="fast" ${card.profile === "fast" ? "selected" : ""}>Ускоренный (32 КБ · 20 мс · 8 конн.)</option>
+                            </select>
+                        </div>
+                    `}
+                </div>
+                ${routingSectionHtml}
+            </div>
+        `;
+    };
+
+    box.innerHTML = `
+        <div class="row">
+            <span class="meta-text" style="font-weight:600; color:var(--text-primary);">Авто-карточки БИ (Yandex + Turboflare)</span>
+            <button id="resetBiPresetsBtn" type="button" class="btn-link-reset">↺ Сбросить до дефолта</button>
+        </div>
+        <div class="meta-text">Выдача работает строго в авто-режиме через серверные входы <span class="mono">/default</span> и <span class="mono">/turboflare</span>.</div>
+        <div id="bpContextWarnings" class="notice-box notice-warn" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;" hidden></div>
+        <div id="bpCardsWrap" class="field" style="gap:10px;">
+            ${cur.cards.map(renderCardEditorHtml).join("")}
+        </div>
+        <button type="submit" class="btn btn-primary">Сохранить настройки</button>
+    `;
+
+    const syncBiPresetsVisualState = () => {
+        const warnEl = box.querySelector("#bpContextWarnings");
+        if (warnEl) {
+            const warnings = [];
+            const hiddenSet = new Set(Array.isArray(settingsState.hidden_cdns) ? settingsState.hidden_cdns : []);
+            if (hiddenSet.has("cdn_yandex")) {
+                warnings.push("Канал Yandex сейчас скрыт в «Каналы БИ» — карточки Yandex не появятся у пользователей.");
+            }
+            if (hiddenSet.has("cdn_turboflare")) {
+                warnings.push("Канал Turboflare сейчас скрыт в «Каналы БИ» — карточка Turboflare не появится у пользователей.");
+            }
+            if (activeBiExits.length > 0) {
+                cur.cards.forEach((def) => {
+                    if (def.cdn === "cdn_turboflare") return;
+                    const cb = box.querySelector(`input[name="${def.slot}_enabled"]`);
+                    if (!cb || !cb.checked) return;
+                    const checkedExits = box.querySelectorAll(`input[name="${def.slot}_exit_ids"]:checked`).length;
+                    if (checkedExits === 0) {
+                        warnings.push(`В «${def.label}» должна быть выбрана хотя бы 1 выходная нода.`);
+                    }
+                    const savedIds = Array.isArray(def.exit_ids) ? def.exit_ids : [];
+                    if (savedIds.length > 0 && savedIds.every((id) => !activeBiExitIdSet.has(id))) {
+                        warnings.push(`Ранее выбранные ноды в «${def.label}» сейчас неактивны — до пересохранения используется общий вход /default.`);
+                    }
+                });
+            }
+            warnEl.hidden = warnings.length === 0;
+            warnEl.innerHTML = warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join("");
+        }
+        cur.cards.forEach((def) => {
+            const s = def.slot;
+            const cardEl = box.querySelector(`[data-bp-card="${s}"]`);
+            const cb = box.querySelector(`input[name="${s}_enabled"]`);
+            if (cardEl && cb) cardEl.style.opacity = cb.checked ? "1" : "0.52";
+            const addrVal = String(box.querySelector(`#bp_${s}_address`)?.value || "").trim();
+            box.querySelectorAll(`[data-bp-quick-addr][data-bp-slot="${s}"]`).forEach((btn) => {
+                btn.classList.toggle("active", (btn.dataset.bpQuickAddr || "") === addrVal);
+            });
+        });
+    };
+
+    box.querySelectorAll("[data-bp-quick-addr]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const slot = btn.dataset.bpSlot;
+            const inp = box.querySelector(`#bp_${slot}_address`);
+            if (inp) {
+                inp.value = btn.dataset.bpQuickAddr || "";
+                inp.setAttribute("aria-invalid", "false");
+            }
+            syncBiPresetsVisualState();
+        });
+    });
+
+    box.addEventListener("input", (e) => {
+        const el = e.target;
+        if (el && el.matches && el.matches("input")) el.setAttribute("aria-invalid", "false");
+        syncBiPresetsVisualState();
+    });
+    box.addEventListener("change", syncBiPresetsVisualState);
+    syncBiPresetsVisualState();
+
+    wireTwoTapReset(box.querySelector("#resetBiPresetsBtn"), "↺ Сбросить до дефолта", () => {
+        cur.cards.forEach((def) => {
+            const cb = box.querySelector(`input[name="${def.slot}_enabled"]`);
+            if (cb) cb.checked = def.default_enabled;
+            const t = box.querySelector(`#bp_${def.slot}_title`);
+            if (t) { t.value = def.default_title; t.setAttribute("aria-invalid", "false"); }
+            const b = box.querySelector(`#bp_${def.slot}_badge`);
+            if (b) { b.value = def.default_badge; b.setAttribute("aria-invalid", "false"); }
+            const a = box.querySelector(`#bp_${def.slot}_address`);
+            if (a) { a.value = def.default_address; a.setAttribute("aria-invalid", "false"); }
+            const p = box.querySelector(`#bp_${def.slot}_profile`);
+            if (p) p.value = def.default_profile;
+            box.querySelectorAll(`input[name="${def.slot}_exit_ids"]`).forEach((ecb) => {
+                ecb.checked = true;
+            });
+        });
+        syncBiPresetsVisualState();
+        showToast("Параметры карточек сброшены до дефолта");
+    });
+
+    const close = openModal("Авто-карточки БИ", box, {
+        restoreFocusSelector: "[data-sub-bi-presets-open]",
+    });
+
+    const collectAndValidateBiPresets = () => {
+        const fd = new FormData(box);
+        const cardsPatch = {};
+        const seenLabels = new Set();
+        let enabledCount = 0;
+        for (const def of cur.cards) {
+            const isTf = def.cdn === "cdn_turboflare";
+            const cEn = Boolean(fd.get(`${def.slot}_enabled`));
+            const cTitle = sanitizePresetText(fd.get(`${def.slot}_title`), 60) || def.default_title;
+            const cBadge = sanitizePresetText(fd.get(`${def.slot}_badge`), 30);
+            const cAddr = String(fd.get(`${def.slot}_address`) || "").trim();
+            const cProf = isTf ? "prod" : (String(fd.get(`${def.slot}_profile`) || def.default_profile) === "fast" ? "fast" : "prod");
+            const addrEl = box.querySelector(`#bp_${def.slot}_address`);
+            const titleEl = box.querySelector(`#bp_${def.slot}_title`);
+            if (cAddr && !isValidEdgeAddress(cAddr)) {
+                if (addrEl) {
+                    addrEl.setAttribute("aria-invalid", "true");
+                    addrEl.focus();
+                }
+                showToast(`Некорректный адрес в «${def.label}»: укажите публичный IPv4, домен или оставьте пустым`, "error");
+                return null;
+            }
+            if (cEn) {
+                enabledCount += 1;
+                const normBadge = cBadge.toLowerCase() === "none" ? "" : cBadge.toLowerCase();
+                const lk = `${cTitle.toLowerCase()}\u0000${normBadge}`;
+                if (seenLabels.has(lk)) {
+                    if (titleEl) {
+                        titleEl.setAttribute("aria-invalid", "true");
+                        titleEl.focus();
+                    }
+                    showToast(`Дублируется название и бейдж: «${cTitle}» — сделайте их разными`, "error");
+                    return null;
+                }
+                seenLabels.add(lk);
+            }
+            let cExitIds = [];
+            if (!isTf && activeBiExits.length > 0) {
+                const selectedIds = Array.from(
+                    box.querySelectorAll(`input[name="${def.slot}_exit_ids"]:checked`)
+                )
+                    .map((el) => Number(el.value))
+                    .filter((id) => Number.isInteger(id) && id > 0)
+                    .sort((a, b) => a - b);
+                if (cEn && selectedIds.length === 0) {
+                    box.querySelector(`input[name="${def.slot}_exit_ids"]`)?.focus();
+                    showToast(`В «${def.label}» выберите хотя бы 1 выходную ноду`, "error");
+                    return null;
+                }
+                cExitIds = selectedIds.length === activeBiExits.length ? [] : selectedIds;
+            }
+            cardsPatch[def.slot] = {
+                enabled: cEn,
+                title: cTitle,
+                badge: cBadge,
+                address: cAddr,
+                profile: cProf,
+                exit_ids: cExitIds,
+            };
+        }
+        if (enabledCount === 0) {
+            box.querySelector(`input[name="${cur.cards[0].slot}_enabled"]`)?.focus();
+            showToast("Выберите хотя бы 1 активную карточку", "error");
+            return null;
+        }
+        return { enabled: true, cards: cardsPatch };
+    };
+
+    box.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const biPresetsPayload = collectAndValidateBiPresets();
+        if (!biPresetsPayload) return;
+        const btn = box.querySelector("button[type='submit']");
+        await withButtonLoading(btn, "Сохранение...", async () => {
+            try {
+                const res = await api.updateIncySettings({ bi_presets: biPresetsPayload });
+                if (res && res.settings) Object.assign(settingsState, res.settings);
+                showToast("Настройки авто-карточек БИ сохранены");
+                if (typeof onDone === "function") onDone();
+                close();
+            } catch (err) {
+                showToast((err && err.message) || "Ошибка сохранения", "error");
+            }
+        });
+    });
+}
+
+function _buildSubscriptionRouteItems(nodes, savedOrders, draftOrders, settings, profileKey = "combo") {
+    const includeStd = profileKey === "combo" || profileKey === "standard";
+    const includeBi = profileKey === "combo" || profileKey === "bi";
+
+    const exitNodes = (nodes || [])
+        .filter((n) => n.role === "exit_node")
+        .slice()
+        .sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
+    const hiddenCdns = new Set(Array.isArray(settings.hidden_cdns) ? settings.hidden_cdns : []);
+    const biCdns = _detectActiveBiCdns(nodes).filter((c) => !hiddenCdns.has(c));
+
+    const itemsMap = new Map();
+    const naturalKeys = [];
+
+    if (includeStd) {
+        exitNodes.forEach((node) => {
+            if (node.in_standard === false) return;
+            const key = `exit:${node.id}:standard`;
+            const flag = node.country_flag || node.location_code || "";
+            itemsMap.set(key, {
+                key,
+                node,
+                contour: "standard",
+                cdn: null,
+                isActive: Boolean(node.is_active),
+                flag,
+                title: String(node.vless_name || node.name || `#${node.id}`).trim(),
+                badge: String(node.server_description || "").trim().slice(0, 30),
+                tierLabel: "Стандарт",
+                tierClass: "chip-standard",
+            });
+            naturalKeys.push(key);
+        });
+    }
+
+    const biPresets = _normalizeBiPresets(settings.bi_presets);
+    if (includeBi) {
+        biPresets.cards.forEach((card, idx) => {
+            if (!card.enabled) return;
+            if (!biCdns.includes(card.cdn)) return;
+            const isTf = card.cdn === "cdn_turboflare";
+            const tierLabel = isTf
+                ? "БИ · Авто · TF"
+                : `БИ · Авто · ${card.profile === "fast" ? "Ускор." : "Прод"}`;
+            itemsMap.set(card.key, {
+                key: card.key,
+                isBiPreset: true,
+                presetCard: card,
+                presetIdx: idx,
+                contour: "bi",
+                cdn: card.cdn,
+                isActive: true,
+                flag: "",
+                title: card.title,
+                badge: card.badge,
+                tierLabel,
+                tierClass: "chip-wi",
+            });
+            naturalKeys.push(card.key);
+        });
+    }
+
+    const normalizeOrder = (src) => {
+        const list = Array.isArray(src) ? src : [];
+        const kept = [];
+        const seen = new Set();
+        list.forEach((k) => {
+            if (itemsMap.has(k) && !seen.has(k)) {
+                seen.add(k);
+                kept.push(k);
+            }
+        });
+        const newRest = naturalKeys.filter((k) => !seen.has(k));
+        return [...kept, ...newRest];
+    };
+
+    const savedList = savedOrders?.[profileKey];
+    const effectiveSaved = Array.isArray(savedList) && savedList.length
+        ? savedList
+        : (profileKey !== "combo" && Array.isArray(savedOrders?.combo) ? savedOrders.combo : []);
+    const normalizedSaved = normalizeOrder(effectiveSaved);
+    const draftList = draftOrders?.[profileKey];
+    const activeOrder = Array.isArray(draftList) ? normalizeOrder(draftList) : [...normalizedSaved];
+    const hiddenNodes = exitNodes.filter((n) => {
+        const stdVis = includeStd && n.in_standard !== false;
+        const biVis = includeBi && biCdns.length > 0 && Boolean(n.in_white_internet);
+        return !stdVis && !biVis;
+    });
+    return { itemsMap, activeOrder, normalizedSaved, hiddenNodes };
+}
+
+function _moveNodeAtomically(container, node, referenceNode) {
+    if (typeof container.moveBefore === "function") {
+        container.moveBefore(node, referenceNode);
+    } else if (referenceNode) {
+        referenceNode.before(node);
+    } else {
+        container.append(node);
+    }
+}
+
+function _buildSubSettingsViewHtml(current, intervalOptionsHtml) {
+    return `
+        <section class="card">
+            <h2 class="card-title">Оформление подписки (INCY / Happ)</h2>
+            <div class="notice-box" id="subCardNoticePreview" style="flex-direction:column; align-items:flex-start; gap:4px; font-size:12px;"></div>
+            <form id="subSettingsForm" class="field" style="gap:12px;" autocomplete="off">
+                <div class="grid-2">
+                    <div class="field">
+                        <label for="subProfileTitle">Название (Profile-Title)</label>
+                        <input id="subProfileTitle" name="profile_title" class="input" maxlength="120" value="${escapeHtml(current.profile_title || "")}" placeholder="\u2726 Just1k" autocomplete="off">
+                    </div>
+                    <div class="field">
+                        <label for="subUpdateInterval">Автообновление (INCY / Happ)</label>
+                        <select id="subUpdateInterval" name="profile_update_interval" class="input">${intervalOptionsHtml}</select>
+                        <div class="meta-text">Заголовок Profile-Update-Interval (целые часы в INCY / Happ).</div>
+                    </div>
+                </div>
+                <label for="subShowDevices" class="checkbox-row">
+                    <input id="subShowDevices" name="profile_show_devices" type="checkbox" ${current.profile_show_devices ? "checked" : ""}>
+                    <span>Показывать счётчик устройств в авто-статусе</span>
+                </label>
+                <div class="field">
+                    <label for="subAnnounceMode">Баннер / Анонс (Announce)</label>
+                    <select id="subAnnounceMode" name="announce_mode" class="input">
+                        <option value="append" ${(current.announce_mode || "append") === "append" ? "selected" : ""}>Авто-статус (дни + ГБ) + дописать ваш текст</option>
+                        <option value="replace" ${current.announce_mode === "replace" ? "selected" : ""}>Только ваш текст (заменить авто-статус)</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <div class="row">
+                        <label id="subAnnounceTextLabel" for="subAnnounce">Дополнительный текст баннера</label>
+                        <span id="subAnnounceCounter" class="meta-text tabular">0 / 200</span>
+                    </div>
+                    <textarea id="subAnnounce" name="announce" class="textarea" maxlength="200" style="min-height:64px;" placeholder="Оставьте пустым — будет только авто-статус (дни + ГБ). Напишете текст — допишется снизу." autocomplete="off">${escapeHtml(current.announce || "")}</textarea>
+                    <div id="subAnnounceHint" class="meta-text">Максимум 200 символов суммарно в Happ.</div>
+                </div>
+                <div class="field">
+                    <label for="subAnnounceUrl">Ссылка анонса (Announce-Url)</label>
+                    <input id="subAnnounceUrl" name="announce_url" class="input" maxlength="500" value="${escapeHtml(current.announce_url || "")}" placeholder="https://t.me/..." autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+                </div>
+                <div class="grid-2">
+                    <div class="field">
+                        <label for="subSupportUrl">Support-Url (кнопка «Поддержка»)</label>
+                        <input id="subSupportUrl" name="support_url" class="input" maxlength="500" value="${escapeHtml(current.support_url || "")}" placeholder="По умолчанию из настроек бота" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+                    </div>
+                    <div class="field">
+                        <label for="subWebPageUrl">Profile-Web-Page-Url (сайт/бот)</label>
+                        <input id="subWebPageUrl" name="web_page_url" class="input" maxlength="500" value="${escapeHtml(current.web_page_url || "")}" placeholder="По умолчанию ссылка на бота" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+                    </div>
+                </div>
+                <button type="submit" class="btn btn-primary">Сохранить оформление</button>
+            </form>
+        </section>
+
+        <section id="subOrderCard" class="card" aria-labelledby="subOrderCardTitle">
+            <div class="row">
+                <h2 id="subOrderCardTitle" class="card-title">Сервера в подписке</h2>
+                <span id="subOrderTotalChip" class="chip chip-muted tabular">0 поз.</span>
+            </div>
+            <div class="seg-tabs" role="tablist" aria-label="Для какого тарифа настраивается выдача">
+                <button type="button" role="tab" class="seg-tab-btn" data-sub-order-profile="combo" aria-selected="false">
+                    <span>Стандарт + БИ</span>
+                    <span class="seg-dirty-dot" data-sub-dirty-dot="combo" hidden></span>
+                </button>
+                <button type="button" role="tab" class="seg-tab-btn" data-sub-order-profile="standard" aria-selected="false">
+                    <span>Стандарт</span>
+                    <span class="seg-dirty-dot" data-sub-dirty-dot="standard" hidden></span>
+                </button>
+                <button type="button" role="tab" class="seg-tab-btn" data-sub-order-profile="bi" aria-selected="false">
+                    <span>БИ</span>
+                    <span class="seg-dirty-dot" data-sub-dirty-dot="bi" hidden></span>
+                </button>
+            </div>
+            <div id="subOrderProfileHint" class="meta-text"></div>
+            <div id="subBiCdnsRow" class="sub-order-presets-row" style="gap:12px;" role="group" aria-label="Каналы БИ в выдаче" hidden></div>
+            <div id="subOrderPresetsRow" class="sub-order-presets-row" role="group" aria-label="Быстрые шаблоны сортировки"></div>
+            <p id="subOrderLiveStatus" role="status" class="visually-hidden" aria-live="polite"></p>
+            <div id="subOrderList" class="sub-order-list" role="list" aria-label="Порядок серверов в подписке"></div>
+            <div id="subHiddenNodesBlock" class="sub-hidden-nodes-block" hidden></div>
+            <div id="subOrderSaveBar" class="sub-save-bar" hidden>
+                <span class="sub-save-bar-status">Порядок изменён</span>
+                <div class="sub-save-bar-actions">
+                    <button id="subOrderResetBtn" type="button" class="btn btn-sm">Сбросить</button>
+                    <button id="subOrderSaveBtn" type="button" class="btn btn-sm btn-primary">Сохранить порядок</button>
+                </div>
+            </div>
+        </section>
+
+        <section class="card" aria-labelledby="subStubsCardTitle">
+            <div class="row">
+                <h2 id="subStubsCardTitle" class="card-title">Тексты заглушек</h2>
+                <button id="resetAllStubsBtn" type="button" class="btn-link-reset">↺ Сбросить все</button>
+            </div>
+            <div class="meta-text">Что видит пользователь в приложении, когда закончился трафик, срок подписки или лимит устройств.</div>
+            <div class="seg-tabs seg-tabs-2" role="tablist" aria-label="Группы заглушек">
+                <button type="button" role="tab" class="seg-tab-btn" data-sub-stub-group="full" aria-selected="false">Нет доступа (экран)</button>
+                <button type="button" role="tab" class="seg-tab-btn" data-sub-stub-group="inline" aria-selected="false">Второй тариф в списке</button>
+            </div>
+            <div id="subStubsList" class="stub-list"></div>
+        </section>
+    `;
+}
+
+function _renderSubNoticePreview(body) {
+    const noticeEl = body.querySelector("#subCardNoticePreview");
+    const announceModeEl = body.querySelector("#subAnnounceMode");
+    const announceTextareaEl = body.querySelector("#subAnnounce");
+    const announceLabelEl = body.querySelector("#subAnnounceTextLabel");
+    const announceCounterEl = body.querySelector("#subAnnounceCounter");
+    const announceHintEl = body.querySelector("#subAnnounceHint");
+
+    const title = String(body.querySelector("#subProfileTitle")?.value || "\u2726 Just1k").trim() || "\u2726 Just1k";
+    const interval = Number(body.querySelector("#subUpdateInterval")?.value ?? 6);
+    const showDev = Boolean(body.querySelector("#subShowDevices")?.checked);
+    const annMode = String(announceModeEl?.value || "append");
+    const customAnnounce = String(announceTextareaEl?.value || "").trim();
+
+    if (annMode === "replace") {
+        announceLabelEl.textContent = "Текст баннера (вместо авто-статуса)";
+        announceTextareaEl.placeholder = "Заменит авто-статус полностью. Пусто = останется авто-статус.";
+    } else {
+        announceLabelEl.textContent = "Дополнительный текст баннера";
+        announceTextareaEl.placeholder = "Оставьте пустым — будет только авто-статус (дни + ГБ). Напишете текст — допишется снизу.";
+    }
+
+    const composed = _composeAnnouncePreviewText({ mode: annMode, customText: customAnnounce, showDev });
+    announceCounterEl.textContent = `${composed.length} / 200`;
+    announceCounterEl.style.color = composed.length >= 200 ? "var(--accent-amber)" : "";
+    if (annMode === "append" && customAnnounce && composed.length >= 200) {
+        announceHintEl.textContent = "В сумме с авто-статусом достигнут лимит Happ (200 симв.) — хвост обрежется.";
+        announceHintEl.style.color = "var(--accent-amber)";
+    } else {
+        announceHintEl.textContent = "Максимум 200 символов суммарно в Happ.";
+        announceHintEl.style.color = "";
+    }
+
+    const annHtml = escapeHtml(composed).replaceAll("\n", "<br>");
+    noticeEl.innerHTML = `
+        <strong>Пример карточки в INCY / Happ:</strong>
+        <span><b>${escapeHtml(title)}</b> <span class="muted">(Profile-Title, автообновление ${escapeHtml(String(interval))} ч)</span></span>
+        <span><span class="mono">${annHtml}</span> <span class="muted">(Announce)</span></span>
+        <span>Кнопки: <b>Поддержка</b> (Support-Url) • <b>Канал / Бот</b> (Announce-Url)</span>
+    `;
+}
+
+function _createSubOrderSortable({
+    body,
+    orderListEl,
+    saveBarEl,
+    totalChipEl,
+    liveStatusEl,
+    draftOrders,
+    onEditItem,
+    signal,
+    abortCtrl,
+}) {
+    const moveMenuEl = document.createElement("div");
+    moveMenuEl.id = "subOrderMoveMenu";
+    moveMenuEl.className = "sub-move-menu";
+    moveMenuEl.setAttribute("role", "menu");
+    moveMenuEl.hidden = true;
+    moveMenuEl.innerHTML = `
+        <button type="button" class="sub-move-menu-btn" data-sub-menu-move="top">В начало списка</button>
+        <button type="button" class="sub-move-menu-btn" data-sub-menu-move="up">Поднять выше</button>
+        <button type="button" class="sub-move-menu-btn" data-sub-menu-move="down">Опустить ниже</button>
+        <button type="button" class="sub-move-menu-btn" data-sub-menu-move="bottom">В конец списка</button>
+    `;
+    document.body.appendChild(moveMenuEl);
+
+    let currentItemsMap = new Map();
+    let baselineOrder = [];
+    let activeDrag = null;
+    let autoScrollRaf = null;
+    let announceTimer = null;
+    let menuTargetRow = null;
+    let menuTriggerHandle = null;
+    let menuHideTimer = null;
+
+    const getOrderRows = () => [...orderListEl.children].filter((el) => el.dataset && el.dataset.key);
+    const getCurrentKeys = () => getOrderRows().map((el) => el.dataset.key);
+    const isOrderDirty = () => {
+        const cur = getCurrentKeys();
+        return cur.length !== baselineOrder.length || cur.some((k, idx) => k !== baselineOrder[idx]);
+    };
+
+    const syncPositionsAndControls = () => {
+        const rows = getOrderRows();
+        rows.forEach((row, idx) => {
+            const posEl = row.querySelector(".sub-order-pos");
+            if (posEl) posEl.textContent = String(idx + 1);
+        });
+        const dirty = isOrderDirty();
+        draftOrders[currentOrderProfile] = dirty ? getCurrentKeys() : null;
+        saveBarEl.hidden = !dirty;
+        totalChipEl.textContent = `${rows.length} поз.`;
+        body.querySelectorAll("[data-sub-dirty-dot]").forEach((dot) => {
+            dot.hidden = !Array.isArray(draftOrders[dot.dataset.subDirtyDot]);
+        });
+        body.querySelectorAll("[data-sub-preset]").forEach((btn) => {
+            btn.disabled = rows.length < 2;
+        });
+    };
+
+    const announce = (text) => {
+        clearTimeout(announceTimer);
+        liveStatusEl.textContent = "";
+        announceTimer = setTimeout(() => {
+            if (liveStatusEl.isConnected) liveStatusEl.textContent = text;
+        }, 60);
+    };
+
+    const moveRowToIndex = (row, targetIdx) => {
+        const rows = getOrderRows();
+        const idx = rows.indexOf(row);
+        const clamped = Math.max(0, Math.min(rows.length - 1, targetIdx));
+        if (idx < 0 || clamped === idx) return false;
+        const refNode = clamped < idx ? rows[clamped] : rows[clamped].nextElementSibling;
+        _moveNodeAtomically(orderListEl, row, refNode);
+        syncPositionsAndControls();
+        row.scrollIntoView({ block: "nearest", inline: "nearest" });
+        const item = currentItemsMap.get(row.dataset.key);
+        announce(`${item ? item.title : "Сервер"} на позиции ${clamped + 1}`);
+        return true;
+    };
+
+    const closeMoveMenu = ({ restoreFocus = false } = {}) => {
+        clearTimeout(menuHideTimer);
+        const handleToFocus = restoreFocus ? menuTriggerHandle : null;
+        moveMenuEl.classList.remove("is-open");
+        menuTargetRow = null;
+        menuTriggerHandle = null;
+        if (handleToFocus && handleToFocus.isConnected) handleToFocus.focus({ preventScroll: true });
+        menuHideTimer = setTimeout(() => {
+            if (!moveMenuEl.classList.contains("is-open")) moveMenuEl.hidden = true;
+        }, 160);
+    };
+
+    const openMoveMenu = (handle, row) => {
+        clearTimeout(menuHideTimer);
+        const rows = getOrderRows();
+        const idx = rows.indexOf(row);
+        menuTargetRow = row;
+        menuTriggerHandle = handle;
+        moveMenuEl.querySelector('[data-sub-menu-move="top"]').disabled = idx === 0;
+        moveMenuEl.querySelector('[data-sub-menu-move="up"]').disabled = idx === 0;
+        moveMenuEl.querySelector('[data-sub-menu-move="down"]').disabled = idx === rows.length - 1;
+        moveMenuEl.querySelector('[data-sub-menu-move="bottom"]').disabled = idx === rows.length - 1;
+        moveMenuEl.hidden = false;
+        const rect = handle.getBoundingClientRect();
+        const menuRect = moveMenuEl.getBoundingClientRect();
+        moveMenuEl.style.left = `${Math.min(rect.left, Math.max(8, window.innerWidth - menuRect.width - 8))}px`;
+        moveMenuEl.style.top = `${Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - menuRect.height - 8))}px`;
+        requestAnimationFrame(() => {
+            if (!orderListEl.isConnected) return;
+            moveMenuEl.classList.add("is-open");
+            const firstEnabled = [...moveMenuEl.querySelectorAll(".sub-move-menu-btn")].find((b) => !b.disabled);
+            firstEnabled?.focus({ preventScroll: true });
+        });
+    };
+
+    moveMenuEl.addEventListener("keydown", (e) => {
+        const btns = [...moveMenuEl.querySelectorAll(".sub-move-menu-btn")].filter((b) => !b.disabled);
+        if (!btns.length) return;
+        const curIdx = btns.indexOf(document.activeElement);
+        if (e.key === "ArrowDown") {
+            e.preventDefault();
+            btns[(curIdx + 1) % btns.length].focus({ preventScroll: true });
+        } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            btns[(curIdx - 1 + btns.length) % btns.length].focus({ preventScroll: true });
+        } else if (e.key === "Tab" || e.key === "Escape") {
+            e.preventDefault();
+            closeMoveMenu({ restoreFocus: e.key === "Escape" });
+        }
+    }, { signal });
+
+    moveMenuEl.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-sub-menu-move]");
+        if (!btn || !menuTargetRow || !orderListEl.contains(menuTargetRow)) return;
+        const rows = getOrderRows();
+        const idx = rows.indexOf(menuTargetRow);
+        const action = btn.dataset.subMenuMove;
+        if (action === "top") moveRowToIndex(menuTargetRow, 0);
+        else if (action === "up") moveRowToIndex(menuTargetRow, idx - 1);
+        else if (action === "down") moveRowToIndex(menuTargetRow, idx + 1);
+        else if (action === "bottom") moveRowToIndex(menuTargetRow, rows.length - 1);
+        closeMoveMenu({ restoreFocus: true });
+    }, { signal });
+
+    document.addEventListener("pointerdown", (e) => {
+        if (!orderListEl.isConnected) {
+            abortCtrl.abort();
+            moveMenuEl.remove();
+            return;
+        }
+        if (!moveMenuEl.hidden && !moveMenuEl.contains(e.target) && !e.target.closest(".sub-drag-handle")) {
+            closeMoveMenu();
+        }
+    }, { signal });
+
+    const DRAG_THRESHOLD_PX = 5;
+    const computeDropReferenceByLayout = (clientY) => {
+        const listRect = orderListEl.getBoundingClientRect();
+        const pointerInListY = clientY - listRect.top - orderListEl.clientTop;
+        const rows = getOrderRows().filter((el) => el !== activeDrag.row);
+        for (const sibling of rows) {
+            if (pointerInListY < sibling.offsetTop + sibling.offsetHeight / 2) return sibling;
+        }
+        return null;
+    };
+
+    const updateDropMarker = (refNode) => {
+        const rows = getOrderRows();
+        const dragged = activeDrag.row;
+        if (refNode === dragged || refNode === dragged.nextElementSibling) {
+            orderListEl.removeAttribute("data-drop");
+            return;
+        }
+        const listRect = orderListEl.getBoundingClientRect();
+        let markerY;
+        if (refNode) {
+            const prev = refNode.previousElementSibling === dragged
+                ? dragged.previousElementSibling
+                : refNode.previousElementSibling;
+            const refRect = refNode.getBoundingClientRect();
+            markerY = prev ? (prev.getBoundingClientRect().bottom + refRect.top) / 2 : refRect.top - 4;
+        } else {
+            const last = rows[rows.length - 1] === dragged ? dragged.previousElementSibling : rows[rows.length - 1];
+            markerY = last ? last.getBoundingClientRect().bottom + 4 : listRect.bottom;
+        }
+        orderListEl.setAttribute("data-drop", "");
+        orderListEl.style.setProperty("--drop-x", `${listRect.left + 8}px`);
+        orderListEl.style.setProperty("--drop-w", `${Math.max(40, listRect.width - 16)}px`);
+        orderListEl.style.setProperty("--drop-y", `${markerY}px`);
+    };
+
+    const stopAutoScroll = () => {
+        if (autoScrollRaf !== null) {
+            cancelAnimationFrame(autoScrollRaf);
+            autoScrollRaf = null;
+        }
+    };
+
+    const tickAutoScroll = () => {
+        if (!activeDrag || !activeDrag.started || !orderListEl.isConnected) {
+            autoScrollRaf = null;
+            return;
+        }
+        const zone = 56;
+        const y = activeDrag.lastY;
+        const vh = window.innerHeight;
+        let delta = 0;
+        if (y < zone) delta = -Math.ceil(((zone - y) / zone) * 10);
+        else if (y > vh - zone) delta = Math.ceil(((y - (vh - zone)) / zone) * 10);
+        if (delta !== 0) {
+            window.scrollBy(0, delta);
+            const scrollDelta = window.scrollY - activeDrag.startScrollY;
+            activeDrag.row.style.transform = `translateY(${activeDrag.lastY - activeDrag.startY + scrollDelta}px) scale(1.01)`;
+            activeDrag.refNode = computeDropReferenceByLayout(activeDrag.lastY);
+            updateDropMarker(activeDrag.refNode);
+        }
+        autoScrollRaf = requestAnimationFrame(tickAutoScroll);
+    };
+
+    const endPointerDrag = (commit) => {
+        if (!activeDrag) return;
+        const { row, handle, started, refNode, pointerId } = activeDrag;
+        activeDrag = null;
+        stopAutoScroll();
+        document.body.classList.remove("is-reordering");
+        orderListEl.removeAttribute("data-drop");
+        row.classList.remove("is-dragging");
+        if (handle.hasPointerCapture && handle.hasPointerCapture(pointerId)) {
+            handle.releasePointerCapture(pointerId);
+        }
+        if (!started) {
+            if (commit) openMoveMenu(handle, row);
+            return;
+        }
+        row.style.transform = "";
+        if (commit && refNode !== row && refNode !== row.nextElementSibling) {
+            _moveNodeAtomically(orderListEl, row, refNode);
+            syncPositionsAndControls();
+        }
+    };
+
+    window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+            if (activeDrag) {
+                e.preventDefault();
+                endPointerDrag(false);
+                announce("Перетаскивание отменено");
+            } else if (!moveMenuEl.hidden) {
+                e.preventDefault();
+                closeMoveMenu({ restoreFocus: true });
+            }
+        }
+    }, { signal });
+
+    const buildOrderRow = (item) => {
+        const row = document.createElement("div");
+        row.className = `sub-order-item${item.isActive ? "" : " is-disabled-node"}`;
+        row.setAttribute("role", "listitem");
+        row.dataset.key = item.key;
+
+        const handleBtn = document.createElement("button");
+        handleBtn.type = "button";
+        handleBtn.className = "sub-drag-handle";
+        handleBtn.setAttribute("aria-label", `Переместить ${item.title} (${item.tierLabel})`);
+        handleBtn.setAttribute("aria-pressed", "false");
+        handleBtn.innerHTML = _DRAG_ICON;
+
+        const iconHtml = item.isBiPreset
+            ? `<span class="auto-bolt-badge" aria-hidden="true">${_BOLT_ICON}</span>`
+            : renderFlagHtml(item.flag, 18);
+        const metaChips = item.isBiPreset
+            ? `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span>${item.presetCard?.address ? `<span class="chip chip-muted mono">${escapeHtml(item.presetCard.address)}</span>` : ""}`
+            : `<span class="chip ${item.tierClass}">${escapeHtml(item.tierLabel)}</span>${!item.isActive ? `<span class="chip chip-warn">Выкл</span>` : ""}`;
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "sub-order-edit-btn";
+        editBtn.setAttribute("aria-label", `Настроить ${item.title}`);
+        editBtn.innerHTML = `
+            <span class="sub-order-main-col">
+                <span class="sub-order-title-group">
+                    <span class="sub-order-pos">1</span>
+                    ${iconHtml}
+                    <span class="sub-order-title">${escapeHtml(item.title)}</span>
+                </span>
+                <span class="sub-order-meta">
+                    ${metaChips}
+                    ${item.badge ? `<span class="sub-order-badge-note" title="${escapeHtml(item.badge)}">${escapeHtml(item.badge)}</span>` : ""}
+                </span>
+                <span class="sub-order-kbd-hint" aria-hidden="true">Space — захватить · ↑↓ — сдвиг · Esc — отмена</span>
+            </span>
+            <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
+        `;
+        editBtn.addEventListener("click", () => onEditItem(item));
+
+        handleBtn.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0 || activeDrag) return;
+            e.preventDefault();
+            closeMoveMenu();
+            handleBtn.setPointerCapture(e.pointerId);
+            activeDrag = {
+                pointerId: e.pointerId,
+                row,
+                handle: handleBtn,
+                started: false,
+                startX: e.clientX,
+                startY: e.clientY,
+                lastY: e.clientY,
+                startScrollY: window.scrollY,
+                refNode: row.nextElementSibling,
+            };
+        });
+        handleBtn.addEventListener("pointermove", (e) => {
+            if (!activeDrag || e.pointerId !== activeDrag.pointerId) return;
+            activeDrag.lastY = e.clientY;
+            if (!activeDrag.started) {
+                if (Math.hypot(e.clientX - activeDrag.startX, e.clientY - activeDrag.startY) < DRAG_THRESHOLD_PX) return;
+                activeDrag.started = true;
+                document.body.classList.add("is-reordering");
+                row.classList.add("is-dragging");
+                autoScrollRaf = requestAnimationFrame(tickAutoScroll);
+            }
+            const dy = e.clientY - activeDrag.startY + (window.scrollY - activeDrag.startScrollY);
+            activeDrag.row.style.transform = `translateY(${dy}px) scale(1.01)`;
+            activeDrag.refNode = computeDropReferenceByLayout(e.clientY);
+            updateDropMarker(activeDrag.refNode);
+        });
+        handleBtn.addEventListener("pointerup", (e) => {
+            if (activeDrag && e.pointerId === activeDrag.pointerId) endPointerDrag(true);
+        });
+        handleBtn.addEventListener("pointercancel", (e) => {
+            if (activeDrag && e.pointerId === activeDrag.pointerId) endPointerDrag(false);
+        });
+        handleBtn.addEventListener("lostpointercapture", (e) => {
+            if (activeDrag && e.pointerId === activeDrag.pointerId) endPointerDrag(false);
+        });
+
+        let grabbed = false;
+        let originRef = null;
+        const setGrabbed = (val) => {
+            grabbed = val;
+            handleBtn.setAttribute("aria-pressed", val ? "true" : "false");
+            const hint = row.querySelector(".sub-order-kbd-hint");
+            if (hint) {
+                hint.textContent = val
+                    ? "↑↓ — переместить · Space — поставить · Esc — отмена"
+                    : "Space — захватить · ↑↓ — сдвиг · Esc — отмена";
+            }
+        };
+        handleBtn.addEventListener("keydown", (e) => {
+            if (e.key === " " || e.key === "Enter") {
+                e.preventDefault();
+                if (!grabbed) {
+                    originRef = row.nextElementSibling;
+                    setGrabbed(true);
+                    announce(`${item.title} захвачен`);
+                } else {
+                    setGrabbed(false);
+                    announce(`Позиция ${getOrderRows().indexOf(row) + 1} зафиксирована`);
+                }
+                return;
+            }
+            if (!grabbed) return;
+            if (e.key === "ArrowUp") {
+                e.preventDefault();
+                moveRowToIndex(row, getOrderRows().indexOf(row) - 1);
+                handleBtn.focus({ preventScroll: true });
+            } else if (e.key === "ArrowDown") {
+                e.preventDefault();
+                moveRowToIndex(row, getOrderRows().indexOf(row) + 1);
+                handleBtn.focus({ preventScroll: true });
+            } else if (e.key === "Escape") {
+                e.preventDefault();
+                _moveNodeAtomically(orderListEl, row, originRef);
+                syncPositionsAndControls();
+                setGrabbed(false);
+                handleBtn.focus({ preventScroll: true });
+                announce("Перемещение отменено");
+            }
+        });
+        handleBtn.addEventListener("blur", () => {
+            if (grabbed) setGrabbed(false);
+        });
+
+        row.append(handleBtn, editBtn);
+        return row;
+    };
+
+    const applySortedOrder = (newKeys) => {
+        const rowByKey = new Map(getOrderRows().map((el) => [el.dataset.key, el]));
+        newKeys.forEach((k) => {
+            const row = rowByKey.get(k);
+            if (row) _moveNodeAtomically(orderListEl, row, null);
+        });
+        syncPositionsAndControls();
+    };
+
+    return {
+        closeMoveMenu,
+        getCurrentKeys,
+        getCurrentItemsMap: () => currentItemsMap,
+        getBaselineOrder: () => baselineOrder,
+        applySortedOrder,
+        renderList(itemsMap, activeOrder, normalizedSaved) {
+            currentItemsMap = itemsMap;
+            baselineOrder = normalizedSaved;
+            orderListEl.innerHTML = "";
+            if (!activeOrder.length) {
+                orderListEl.innerHTML = `<div class="muted" style="text-align:center; padding:16px;">Нет маршрутов для этого тарифа. Включите Стандарт или авто-карточки БИ.</div>`;
+            } else {
+                activeOrder.forEach((key) => {
+                    const item = itemsMap.get(key);
+                    if (item) orderListEl.appendChild(buildOrderRow(item));
+                });
+            }
+            syncPositionsAndControls();
+        },
+    };
+}
+
+function _renderHiddenSubNodesBlock({
+    hiddenNodesEl,
+    hiddenNodes,
+    prof,
+    handleLocationSaved,
+}) {
+    if (!hiddenNodes.length) {
+        hiddenNodesEl.hidden = true;
+        hiddenNodesEl.innerHTML = "";
+        return;
+    }
+    hiddenNodesEl.hidden = false;
+    hiddenNodesEl.innerHTML = `<div class="meta-text">Скрыты для «${escapeHtml(_PROFILE_LABELS[prof] || prof)}» (тап — настроить)</div>`;
+    hiddenNodes.forEach((node) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "sub-hidden-node-row";
+        btn.innerHTML = `
+            <span style="display:flex; align-items:center; gap:8px; min-width:0;">
+                ${renderFlagHtml(node.country_flag || node.location_code || "", 18)}
+                <span style="font-weight:600; color:var(--text-primary);">${escapeHtml(node.vless_name || node.name)}</span>
+                <span class="chip chip-muted" style="padding:2px 8px; font-size:11px;">Скрыта</span>
+            </span>
+            <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
+        `;
+        btn.addEventListener("click", () => openLocationSubModal(node, handleLocationSaved));
+        hiddenNodesEl.appendChild(btn);
+    });
+}
+
+function _presetSortRank(preset, item) {
+    if (preset === "std_first") return item.contour === "standard" ? 1 : item.cdn === "cdn_yandex" ? 3 : 4;
+    if (preset === "bi_first") return item.cdn === "cdn_yandex" ? 1 : item.cdn === "cdn_turboflare" ? 2 : 4;
+    return item.contour === "standard" ? 2 : item.cdn === "cdn_yandex" ? 3 : 4;
+}
+
+function _renderSubStubsSection(body, current) {
+    const stubsListEl = body.querySelector("#subStubsList");
+    const resetAllStubsBtn = body.querySelector("#resetAllStubsBtn");
+    const activeGroup = currentStubGroup || "full";
+    body.querySelectorAll("[data-sub-stub-group]").forEach((btn) => {
+        const active = btn.dataset.subStubGroup === activeGroup;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", String(active));
+    });
+    const allStubs = Array.isArray(current.stubs) ? current.stubs : [];
+    const anyModified = allStubs.some(
+        (s) =>
+            s.title !== s.default_title
+            || (s.desc || "") !== (s.default_desc || "")
+            || (s.announce ?? null) !== (s.default_announce ?? null)
+    );
+    if (resetAllStubsBtn) resetAllStubsBtn.disabled = !anyModified;
+
+    const items = allStubs.filter((s) => s.group === activeGroup);
+    stubsListEl.innerHTML = "";
+    items.forEach((stub) => {
+        const isModified =
+            stub.title !== stub.default_title
+            || (stub.desc || "") !== (stub.default_desc || "")
+            || (stub.announce ?? null) !== (stub.default_announce ?? null);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "stub-row";
+        const subLine =
+            stub.default_announce != null
+                ? `${_formatStubPreviewText(stub.title)} · ${_formatStubPreviewText(stub.announce)}`
+                : `${_formatStubPreviewText(stub.title)} (${_formatStubPreviewText(stub.desc)})`;
+        btn.innerHTML = `
+            <span class="stub-row-main">
+                <span class="stub-row-title">
+                    <span>${escapeHtml(stub.label)}</span>
+                    ${isModified ? `<span class="chip chip-ok" style="padding:1px 6px; font-size:10px;">Изменено</span>` : ""}
+                </span>
+                <span class="stub-row-sub">${escapeHtml(subLine)}</span>
+            </span>
+            <span class="sub-order-chevron" aria-hidden="true">${_CHEVRON_ICON}</span>
+        `;
+        btn.addEventListener("click", () => _openStubModal(stub, current, () => _renderSubStubsSection(body, current)));
+        stubsListEl.appendChild(btn);
+    });
+}
+
+function _bindSubSettingsForm(body, current, renderOrderSection) {
+    const form = body.querySelector("#subSettingsForm");
+    const onInputChange = () => _renderSubNoticePreview(body);
+    form?.addEventListener("input", onInputChange);
+    form?.addEventListener("change", onInputChange);
+    _renderSubNoticePreview(body);
+
+    form?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const intervalInput = form.querySelector("#subUpdateInterval");
+        const rawInterval = String(fd.get("profile_update_interval") ?? "").trim();
+        if (!/^\d+$/.test(rawInterval)) {
+            showToast("Интервал автообновления должен быть целым числом от 1 до 24 часов", "error");
+            intervalInput?.focus();
+            return;
+        }
+        const intervalVal = Number(rawInterval);
+        if (!Number.isInteger(intervalVal) || intervalVal < 1 || intervalVal > 24) {
+            showToast("Интервал автообновления должен быть от 1 до 24 часов", "error");
+            intervalInput?.focus();
+            return;
+        }
+        const payload = {
+            profile_title: String(fd.get("profile_title") || "").trim(),
+            profile_update_interval: intervalVal,
+            profile_show_devices: Boolean(fd.get("profile_show_devices")),
+            announce_mode: String(fd.get("announce_mode") || "append"),
+            announce: String(fd.get("announce") || "").trim(),
+            announce_url: String(fd.get("announce_url") || "").trim(),
+            support_url: String(fd.get("support_url") || "").trim(),
+            web_page_url: String(fd.get("web_page_url") || "").trim(),
+        };
+        const btn = form.querySelector("button[type='submit']");
+        await withButtonLoading(btn, "Сохранение...", async () => {
+            try {
+                const res = await api.updateIncySettings(payload);
+                Object.assign(current, (res && res.settings) || payload);
+                _renderSubNoticePreview(body);
+                renderOrderSection();
+                showToast("Настройки оформления сохранены");
+            } catch (err) {
+                showToast(err.message || "Ошибка сохранения", "error");
+            }
+        });
+    });
+}
+
+export async function renderSubscriptionSettingsView(body, state = null, onReloadNodes = null) {
+    const reqId = ++_subSettingsReqId;
+    if (_subViewAbortCtrl) {
+        _subViewAbortCtrl.abort();
+        _subViewAbortCtrl = null;
+    }
+    document.body?.classList.remove("is-reordering");
+    document.getElementById("subOrderMoveMenu")?.remove();
+
+    body.innerHTML = `<section class="card card-center"><div class="muted">Загрузка настроек подписки...</div></section>`;
+
+    const [incyResult, orderResult] = await Promise.allSettled([
+        api.getIncySettings(),
+        api.getSubscriptionOrder(),
+    ]);
+    if (reqId !== _subSettingsReqId || !body.isConnected || (state && (state.adminTab !== "subscription" || state.mode !== "admin"))) {
+        return;
+    }
+
+    if (incyResult.status !== "fulfilled") {
+        const err = incyResult.reason;
+        if (err && err.code === "init_data_expired") return;
+        showToast((err && err.message) || "Не удалось загрузить настройки подписки", "error");
+        body.innerHTML = `
+            <section class="card card-center">
+                <h2 class="card-title">Не удалось загрузить настройки подписки</h2>
+                <p class="muted">${escapeHtml((err && err.message) || "Ошибка запроса")}</p>
+                <button id="subSettingsRetryBtn" type="button" class="btn btn-primary btn-sm">Повторить</button>
+            </section>
+        `;
+        body.querySelector("#subSettingsRetryBtn")?.addEventListener("click", () => {
+            renderSubscriptionSettingsView(body, state, onReloadNodes);
+        });
+        return;
+    }
+
+    const current = (incyResult.value && incyResult.value.settings) || {};
+    const savedOrders = { combo: [], standard: [], bi: [] };
+    if (orderResult.status === "fulfilled") {
+        const rawOrders = orderResult.value?.orders;
+        if (rawOrders && typeof rawOrders === "object") {
+            savedOrders.combo = Array.isArray(rawOrders.combo) ? [...rawOrders.combo] : [];
+            savedOrders.standard = Array.isArray(rawOrders.standard) ? [...rawOrders.standard] : [];
+            savedOrders.bi = Array.isArray(rawOrders.bi) ? [...rawOrders.bi] : [];
+        } else if (Array.isArray(orderResult.value?.order)) {
+            savedOrders.combo = [...orderResult.value.order];
+        }
+    } else {
+        const orderErr = orderResult.reason;
+        if (orderErr && orderErr.code === "init_data_expired") return;
+        showToast("Не удалось загрузить сохранённый порядок серверов", "error");
+    }
+
+    const draftOrders = { combo: null, standard: null, bi: null };
+    const intervalValNum = Number(current.profile_update_interval || 6);
+    const hasPreset = _UPDATE_INTERVAL_PRESETS.some((p) => p.value === intervalValNum);
+    const intervalOptions = _UPDATE_INTERVAL_PRESETS.map(
+        (p) => `<option value="${p.value}" ${p.value === intervalValNum ? "selected" : ""}>${escapeHtml(p.label)}</option>`
+    );
+    if (!hasPreset) {
+        intervalOptions.unshift(`<option value="${intervalValNum}" selected>${intervalValNum} ч (текущее)</option>`);
+    }
+
+    body.innerHTML = _buildSubSettingsViewHtml(current, intervalOptions.join(""));
+
+    const abortCtrl = new AbortController();
+    _subViewAbortCtrl = abortCtrl;
+    const { signal } = abortCtrl;
+    const getAllNodes = () => (state && Array.isArray(state.nodes) ? state.nodes : []);
+
+    const orderListEl = body.querySelector("#subOrderList");
+    const hiddenNodesEl = body.querySelector("#subHiddenNodesBlock");
+    const saveBarEl = body.querySelector("#subOrderSaveBar");
+    const saveOrderBtn = body.querySelector("#subOrderSaveBtn");
+    const resetOrderBtn = body.querySelector("#subOrderResetBtn");
+    const totalChipEl = body.querySelector("#subOrderTotalChip");
+    const liveStatusEl = body.querySelector("#subOrderLiveStatus");
+    const profileHintEl = body.querySelector("#subOrderProfileHint");
+    const biCdnsRowEl = body.querySelector("#subBiCdnsRow");
+    const presetsRowEl = body.querySelector("#subOrderPresetsRow");
+    const resetAllStubsBtn = body.querySelector("#resetAllStubsBtn");
+
+    let sortable;
+    async function handleLocationSaved() {
+        renderOrderSection();
+        if (state && Array.isArray(state.nodes)) {
+            try {
+                const res = await api.listNodes();
+                if (reqId !== _subSettingsReqId || !body.isConnected || state.adminTab !== "subscription" || state.mode !== "admin") {
+                    return;
+                }
+                if (res && Array.isArray(res.nodes)) {
+                    state.nodes = res.nodes;
+                    state.nodesLoaded = true;
+                    renderOrderSection();
+                }
+            } catch {
+                // Local updated node fields are already rendered above
+            }
+        } else if (typeof onReloadNodes === "function") {
+            await onReloadNodes({ skipRender: true });
+        }
+    }
+
+    function renderOrderSection() {
+        if (!orderListEl.isConnected) return;
+        sortable.closeMoveMenu();
+        const prof = currentOrderProfile || "combo";
+        body.querySelectorAll("[data-sub-order-profile]").forEach((btn) => {
+            const active = btn.dataset.subOrderProfile === prof;
+            btn.classList.toggle("active", active);
+            btn.setAttribute("aria-selected", String(active));
+        });
+        if (profileHintEl) profileHintEl.textContent = _PROFILE_HINTS[prof] || "";
+        if (biCdnsRowEl) {
+            const showBiCdns = prof === "combo" || prof === "bi";
+            biCdnsRowEl.hidden = !showBiCdns;
+            if (showBiCdns) {
+                const hiddenSet = new Set(Array.isArray(current.hidden_cdns) ? current.hidden_cdns : []);
+                const cdnItems = [
+                    ["cdn_yandex", "Yandex"],
+                    ["cdn_turboflare", "Turboflare"],
+                ];
+                const allHidden = cdnItems.every(([id]) => hiddenSet.has(id));
+                const togglesHtml = cdnItems.map(([id, label]) => {
+                    const isVisible = !hiddenSet.has(id);
+                    return `<label class="checkbox-row"><input type="checkbox" data-sub-cdn-toggle="${id}" ${isVisible ? "checked" : ""}><span>${escapeHtml(label)}</span></label>`;
+                }).join("");
+                const biPresetsCfg = _normalizeBiPresets(current.bi_presets);
+                const enabledPresetsCount = biPresetsCfg.cards.filter((c) => c.enabled && !hiddenSet.has(c.cdn)).length;
+                const biAutoBtnHtml = `<button type="button" class="pill-btn" data-sub-bi-presets-open="1">⚡ Авто-карточки БИ (${enabledPresetsCount})</button>`;
+                const warnHtml = allHidden
+                    ? `<span class="meta-text" style="color:var(--accent-amber);">Оба канала скрыты. Выдача БИ пуста.</span>`
+                    : "";
+                biCdnsRowEl.innerHTML = `<span class="meta-text">Каналы БИ:</span>${togglesHtml}${biAutoBtnHtml}${warnHtml}`;
+            }
+        }
+        if (presetsRowEl) {
+            const presetButtons = prof === "combo"
+                ? [["std_first", "Стандарт, затем БИ"], ["bi_first", "БИ, затем Стандарт"], ["by_country", "По странам"]]
+                : prof === "standard"
+                    ? [["by_country", "По странам"]]
+                    : [];
+            presetsRowEl.hidden = presetButtons.length === 0;
+            presetsRowEl.innerHTML = presetButtons.length
+                ? `<span class="meta-text">Собрать:</span>${presetButtons.map(([id, label]) => `<button type="button" class="pill-btn" data-sub-preset="${id}">${escapeHtml(label)}</button>`).join("")}`
+                : "";
+        }
+
+        const { itemsMap, activeOrder, normalizedSaved, hiddenNodes } = _buildSubscriptionRouteItems(
+            getAllNodes(),
+            savedOrders,
+            draftOrders,
+            current,
+            prof
+        );
+        sortable.renderList(itemsMap, activeOrder, normalizedSaved);
+        _renderHiddenSubNodesBlock({
+            hiddenNodesEl,
+            hiddenNodes,
+            prof,
+            handleLocationSaved,
+        });
+    }
+
+    sortable = _createSubOrderSortable({
+        body,
+        orderListEl,
+        saveBarEl,
+        totalChipEl,
+        liveStatusEl,
+        draftOrders,
+        signal,
+        abortCtrl,
+        onEditItem: (item) => {
+            if (item.isBiPreset) {
+                _openBiPresetsModal(current, { focusSlot: item.presetCard?.slot || null, nodes: getAllNodes() }, renderOrderSection);
+            } else {
+                const focusRoute = item.contour === "standard" ? "standard" : item.cdn;
+                openLocationSubModal(item.node, handleLocationSaved, { focusRoute });
+            }
+        },
+    });
+
+    body.querySelectorAll("[data-sub-order-profile]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const nextProfile = btn.dataset.subOrderProfile;
+            if (!nextProfile || nextProfile === currentOrderProfile) return;
+            currentOrderProfile = nextProfile;
+            renderOrderSection();
+        });
+    });
+
+    biCdnsRowEl?.addEventListener("click", (e) => {
+        const openBtn = e.target.closest("[data-sub-bi-presets-open]");
+        if (!openBtn) return;
+        _openBiPresetsModal(current, { nodes: getAllNodes() }, renderOrderSection);
+    });
+
+    biCdnsRowEl?.addEventListener("change", async (e) => {
+        const input = e.target.closest("[data-sub-cdn-toggle]");
+        if (!input || input.disabled) return;
+        const cdnId = input.dataset.subCdnToggle;
+        if (cdnId !== "cdn_yandex" && cdnId !== "cdn_turboflare") return;
+        const isVisible = Boolean(input.checked);
+        const nextSet = new Set(Array.isArray(current.hidden_cdns) ? current.hidden_cdns : []);
+        if (isVisible) nextSet.delete(cdnId);
+        else nextSet.add(cdnId);
+        const nextHidden = ["cdn_yandex", "cdn_turboflare"].filter((id) => nextSet.has(id));
+        const inputs = [...biCdnsRowEl.querySelectorAll("[data-sub-cdn-toggle]")];
+        inputs.forEach((el) => { el.disabled = true; });
+        try {
+            const res = await api.updateIncySettings({ hidden_cdns: nextHidden });
+            if (reqId !== _subSettingsReqId || !body.isConnected) return;
+            current.hidden_cdns = Array.isArray(res?.settings?.hidden_cdns)
+                ? res.settings.hidden_cdns
+                : nextHidden;
+            renderOrderSection();
+            const label = cdnId === "cdn_turboflare" ? "Turboflare" : "Yandex";
+            showToast(isVisible ? `${label} включён` : `${label} скрыт`);
+        } catch (err) {
+            showToast((err && err.message) || "Ошибка обновления каналов БИ", "error");
+            renderOrderSection();
+        }
+    });
+
+    presetsRowEl?.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-sub-preset]");
+        if (!btn || btn.disabled) return;
+        const curKeys = sortable.getCurrentKeys();
+        const itemsMap = sortable.getCurrentItemsMap();
+        const cur = curKeys.map((k) => itemsMap.get(k)).filter(Boolean);
+        const preset = btn.dataset.subPreset;
+        const sorted = [...cur].sort((a, b) => {
+            if (preset === "by_country") {
+                if (a.isBiPreset !== b.isBiPreset) return a.isBiPreset ? 1 : -1;
+                if (a.isBiPreset && b.isBiPreset) return Number(a.presetIdx || 0) - Number(b.presetIdx || 0);
+                return Number(a.node?.id || 0) - Number(b.node?.id || 0) || _presetSortRank(preset, a) - _presetSortRank(preset, b);
+            }
+            return _presetSortRank(preset, a) - _presetSortRank(preset, b)
+                || (a.isBiPreset && b.isBiPreset ? Number(a.presetIdx || 0) - Number(b.presetIdx || 0) : Number(a.node?.id || 0) - Number(b.node?.id || 0));
+        });
+        const nextKeys = sorted.map((x) => x.key);
+        const unchanged = nextKeys.length === curKeys.length && nextKeys.every((k, i) => k === curKeys[i]);
+        if (unchanged) {
+            showToast("Список уже отсортирован по этому шаблону");
+            return;
+        }
+        showConfirmModal({
+            title: `Собрать список: «${btn.textContent.trim()}»?`,
+            message: `Текущий порядок на вкладке «${_PROFILE_LABELS[currentOrderProfile]}» будет перестроен (изменения применятся после нажатия «Сохранить порядок»).`,
+            confirmText: "Применить шаблон",
+            cancelText: "Отмена",
+            onConfirm: () => {
+                sortable.applySortedOrder(nextKeys);
+                showToast(`Применён шаблон «${btn.textContent.trim()}»`);
+            },
+        });
+    });
+
+    saveOrderBtn.addEventListener("click", async () => {
+        const orderToSave = sortable.getCurrentKeys();
+        const targetProfile = currentOrderProfile || "combo";
+        await withButtonLoading(saveOrderBtn, "Сохранение...", async () => {
+            try {
+                const res = await api.updateSubscriptionOrder(orderToSave, targetProfile);
+                savedOrders[targetProfile] = Array.isArray(res?.order) ? [...res.order] : [...orderToSave];
+                draftOrders[targetProfile] = null;
+                renderOrderSection();
+                showToast(`Порядок для «${_PROFILE_LABELS[targetProfile]}» сохранён`);
+            } catch (err) {
+                showToast((err && err.message) || "Ошибка сохранения порядка", "error");
+            }
+        });
+    });
+
+    resetOrderBtn.addEventListener("click", () => {
+        showConfirmModal({
+            title: "Сбросить несохранённый порядок?",
+            message: `Перестановки на вкладке «${_PROFILE_LABELS[currentOrderProfile]}» вернутся к последнему сохранённому варианту.`,
+            confirmText: "Сбросить",
+            cancelText: "Отмена",
+            isDestructive: true,
+            onConfirm: () => {
+                draftOrders[currentOrderProfile] = null;
+                sortable.applySortedOrder(sortable.getBaselineOrder());
+                showToast("Изменения порядка сброшены");
+            },
+        });
+    });
+
+    body.querySelectorAll("[data-sub-stub-group]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            currentStubGroup = btn.dataset.subStubGroup;
+            _renderSubStubsSection(body, current);
+        });
+    });
+
+    resetAllStubsBtn?.addEventListener("click", () => {
+        const allStubs = Array.isArray(current.stubs) ? current.stubs : [];
+        if (!allStubs.length) return;
+        showConfirmModal({
+            title: "Сбросить все тексты заглушек?",
+            message: "Все отредактированные названия и баннеры заглушек вернутся к исходным текстам по умолчанию.",
+            confirmText: "Сбросить все",
+            cancelText: "Отмена",
+            isDestructive: true,
+            onConfirm: async () => {
+                const resetPayload = {};
+                allStubs.forEach((s) => {
+                    const entry = { title: s.default_title, desc: s.default_desc };
+                    if (s.default_announce != null) entry.announce = s.default_announce;
+                    resetPayload[s.key] = entry;
+                });
+                try {
+                    const res = await api.updateIncySettings({ stub_texts: resetPayload });
+                    if (res && res.settings) Object.assign(current, res.settings);
+                    _renderSubStubsSection(body, current);
+                    showToast("Все заглушки сброшены до дефолта");
+                } catch (err) {
+                    showToast(err.message || "Не удалось сбросить заглушки", "error");
+                }
+            },
+        });
+    });
+
+    _bindSubSettingsForm(body, current, renderOrderSection);
+    renderOrderSection();
+    _renderSubStubsSection(body, current);
+
+    if (state && state.pendingSubscriptionNodeId != null) {
+        const targetId = state.pendingSubscriptionNodeId;
+        state.pendingSubscriptionNodeId = null;
+        const targetNode = getAllNodes().find((n) => Number(n.id) === Number(targetId));
+        if (targetNode) {
+            requestAnimationFrame(() => {
+                body.querySelector("#subOrderCard")?.scrollIntoView({ behavior: "auto", block: "start" });
+                openLocationSubModal(targetNode, handleLocationSaved);
+            });
+        }
+    }
+}

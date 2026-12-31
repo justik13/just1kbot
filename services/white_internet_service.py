@@ -1774,48 +1774,6 @@ class WhiteInternetService:
         }
 
     @staticmethod
-    def _ensure_country_flag(name: str, code: str = "") -> str:
-        """Prepend country flag emoji if missing based on ISO code or common country name."""
-        from services.admin_nodes_service import country_code_to_flag
-
-        clean_name = (name or "").strip()
-        if not clean_name:
-            return clean_name
-        if any("\U0001f1e6" <= ch <= "\U0001f1ff" for ch in clean_name):
-            return clean_name
-
-        c = (code or "").strip().lower()
-        lookup = f"{c} {clean_name.lower()}"
-        name_to_iso = {
-            "germany": "DE",
-            "sweden": "SE",
-            "estonia": "EE",
-            "finland": "FI",
-            "netherlands": "NL",
-            "poland": "PL",
-            "france": "FR",
-            "united_kingdom": "GB",
-            "britain": "GB",
-            "usa": "US",
-            "russia": "RU",
-            "turkey": "TR",
-            "kazakhstan": "KZ",
-            "austria": "AT",
-            "switzerland": "CH",
-        }
-        iso = "GB" if c == "uk" else (c if len(c) == 2 and c.isalpha() else "")
-        if not iso:
-            for name_kw, mapped_iso in name_to_iso.items():
-                if name_kw in lookup:
-                    iso = mapped_iso
-                    break
-        flag = country_code_to_flag(iso)
-
-        if flag and not clean_name.startswith(flag):
-            return f"{flag} {clean_name}"
-        return clean_name
-
-    @staticmethod
     def _format_vless_tag(tag_name: str, badge: str | None) -> str:
         quoted_tag = urllib.parse.quote(tag_name)
         if badge and isinstance(badge, str) and badge.strip() and badge.strip().lower() != "none":
@@ -1875,73 +1833,6 @@ class WhiteInternetService:
         return extra_dict, fp, alpn_list
 
     @staticmethod
-    def generate_xhttp_links(
-        subscription: WhiteInternetSubscription,
-        cdn_domain: str,
-        port: int = 443,
-        path: str = DEFAULT_WHITE_INTERNET_PATH,
-        relays: list[dict] | None = None,
-        include_direct_hub: bool = True,
-        relay_names: dict[str, str] | None = None,
-        relay_badges: dict[str, str] | None = None,
-        cdn_type: str = "cdn_yandex",
-        direct_hub_path: str | None = None,
-        client_uuid: str | None = None,
-        node_extra: dict[str, Any] | None = None,
-        client_type: str = "incy",
-    ) -> list[str]:
-        extra_dict, fp, alpn_list = WhiteInternetService.resolve_xhttp_client_params(
-            cdn_type=cdn_type, node_extra=node_extra, client_type=client_type
-        )
-        extra_param = urllib.parse.quote(json.dumps(extra_dict, separators=(",", ":")))
-        alpn_param = ",".join(alpn_list) or "h2,http/1.1"
-        base = _normalize_base_path(path)
-        eff_uuid = client_uuid or subscription.uuid
-
-        links: list[str] = []
-
-        if include_direct_hub:
-            hub_tag_str = WhiteInternetService._ensure_country_flag(texts.WL_VLESS_TAG, "ru")
-            hub_tag_formatted = WhiteInternetService._format_vless_tag(hub_tag_str, None)
-            standalone_path = direct_hub_path or (
-                f"{base}/turboflare" if str(cdn_type or "").strip().lower() == "cdn_turboflare" else f"{base}/default"
-            )
-            hub_link = f"vless://{eff_uuid}@{cdn_domain}:{port}?encryption=none&security=tls&sni={cdn_domain}&alpn={alpn_param}&fp={fp}&type=xhttp&path={urllib.parse.quote(standalone_path, safe='')}&mode=packet-up&mux=false&extra={extra_param}#{hub_tag_formatted}"
-            links.append(hub_link)
-
-        if relays and isinstance(relays, list):
-            for r in relays:
-                if not isinstance(r, dict):
-                    continue
-                relay_code = r.get("code") or r.get("name") or "default"
-                r_path = r.get("path") or f"{base}/{relay_code}"
-                custom_name = relay_names.get(relay_code) if (relay_names and isinstance(relay_names, dict)) else None
-                r_name = (
-                    custom_name.strip()
-                    if custom_name and isinstance(custom_name, str) and custom_name.strip()
-                    else (r.get("name") or texts.WL_VLESS_TAG)
-                )
-                r_name = WhiteInternetService._ensure_country_flag(r_name, relay_code)
-
-                if relay_badges and relay_code in relay_badges and isinstance(relay_badges[relay_code], str):
-                    val = relay_badges[relay_code].strip()
-                    r_badge = None if (not val or val.lower() == "none") else val
-                elif r.get("badge") and str(r.get("badge")).strip():
-                    val = str(r.get("badge")).strip()
-                    r_badge = None if val.lower() == "none" else val
-                elif r.get("server_description") and str(r.get("server_description")).strip():
-                    val = str(r.get("server_description")).strip()
-                    r_badge = None if val.lower() == "none" else val
-                else:
-                    r_badge = None
-
-                r_tag = WhiteInternetService._format_vless_tag(r_name, r_badge)
-                link = f"vless://{eff_uuid}@{cdn_domain}:{port}?encryption=none&security=tls&sni={cdn_domain}&alpn={alpn_param}&fp={fp}&type=xhttp&path={urllib.parse.quote(r_path, safe='')}&mode=packet-up&mux=false&extra={extra_param}#{r_tag}"
-                links.append(link)
-
-        return links
-
-    @staticmethod
     def generate_bi_preset_link(
         subscription: WhiteInternetSubscription,
         *,
@@ -1952,17 +1843,19 @@ class WhiteInternetService:
         badge: str | None = None,
         address_override: str = "",
         profile: str = "prod",
+        cdn_type: str = "cdn_yandex",
         port: int = 443,
         client_uuid: str | None = None,
         node_extra: dict[str, Any] | None = None,
         client_type: str = "incy",
     ) -> str:
-        """Build a server-side auto BI VLESS XHTTP URI targeting `/default` with optional edge IP & profile."""
+        """Build an Auto-BI VLESS XHTTP URI targeting `/default` or `/turboflare` with optional edge IP."""
+        clean_cdn = str(cdn_type or "cdn_yandex").strip().lower()
         extra_dict, fp, alpn_list = WhiteInternetService.resolve_xhttp_client_params(
-            cdn_type="cdn_yandex",
+            cdn_type=clean_cdn,
             node_extra=node_extra,
             client_type=client_type,
-            profile_override=profile,
+            profile_override="prod" if clean_cdn == "cdn_turboflare" else profile,
         )
         extra_param = urllib.parse.quote(json.dumps(extra_dict, separators=(",", ":")))
         alpn_param = ",".join(alpn_list) or "h2,http/1.1"
@@ -1975,7 +1868,8 @@ class WhiteInternetService:
                 else f"/{clean_default_path}"
             )
         else:
-            standalone_path = f"{base}/default"
+            default_sub = "turboflare" if clean_cdn == "cdn_turboflare" else "default"
+            standalone_path = f"{base}/{default_sub}"
         eff_uuid = client_uuid or subscription.uuid
 
         from services.subscription_ui_config import is_valid_bi_preset_address
