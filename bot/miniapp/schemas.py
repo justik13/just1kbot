@@ -476,3 +476,21 @@ class NyEventTogglePayload(BaseModel):
             raise ValueError("Необходимо передать enabled или theme_enabled")
         return self
 
+
+class PromoDiscountSettingsPayload(BaseModel):
+    enabled: bool | None = None
+    percent: int | None = Field(default=None, ge=0, le=50)
+    label: str | None = Field(default=None, max_length=60)
+    ends_at: str | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def validate_any_field(self) -> "PromoDiscountSettingsPayload":
+        if (
+            self.enabled is None
+            and self.percent is None
+            and self.label is None
+            and "ends_at" not in self.model_fields_set
+        ):
+            raise ValueError("Необходимо передать хотя бы один параметр скидки")
+        return self
+

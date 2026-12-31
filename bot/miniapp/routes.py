@@ -38,6 +38,7 @@ from bot.miniapp.admin_ops_handlers import (
     api_admin_overview_handler,
     api_admin_payments_maintenance_get_handler,
     api_admin_payments_maintenance_post_handler,
+    api_admin_promo_discount_post_handler,
 )
 from bot.miniapp.admin_user_adjust_handlers import api_admin_user_adjust_handler
 from bot.miniapp.admin_users_handlers import (
@@ -260,6 +261,7 @@ def setup_miniapp_routes(app: web.Application) -> None:
     app.router.add_get("/api/app/admin/settings/payments-maintenance", api_admin_payments_maintenance_get_handler)
     app.router.add_post("/api/app/admin/settings/payments-maintenance", api_admin_payments_maintenance_post_handler)
     app.router.add_post("/api/app/admin/settings/ny-event", api_admin_ny_event_post_handler)
+    app.router.add_post("/api/app/admin/settings/promo-discount", api_admin_promo_discount_post_handler)
     app.router.add_get("/api/app/admin/ny-event/details", api_admin_ny_event_details_handler)
     app.router.add_get("/api/app/admin/broadcasts", api_admin_broadcasts_list_handler)
     app.router.add_post("/api/app/admin/broadcasts/preview", api_admin_broadcast_preview_handler)

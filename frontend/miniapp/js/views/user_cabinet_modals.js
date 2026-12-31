@@ -14,6 +14,32 @@ import {
 
 const _CHEVRON_DOWN_SVG = `<svg class="icon-svg" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
 
+function _resolveEffectiveDiscount(d, { allowWelcome = false } = {}) {
+    const ref = (d && d.referrals) || {};
+    const promo = (d && d.promo_discount) || {};
+    const promoPct = promo.active ? Math.max(0, Number(promo.percent || 0)) : 0;
+    const welcomePct = (allowWelcome && ref.welcome_discount_eligible)
+        ? Math.max(0, Number(ref.welcome_discount_pct || 25))
+        : 0;
+    if (promoPct <= 0 && welcomePct <= 0) {
+        return { pct: 0, source: null, label: "" };
+    }
+    if (promoPct >= welcomePct) {
+        const lbl = String(promo.label || "Праздничная скидка").trim() || "Праздничная скидка";
+        return { pct: promoPct, source: "promo", label: `${lbl} −${promoPct}%` };
+    }
+    return { pct: welcomePct, source: "welcome", label: `Приветственная скидка −${welcomePct}%` };
+}
+
+function _formatTilePriceHtml(basePrice, discountPct) {
+    if (basePrice == null) return "—";
+    if (!discountPct || discountPct <= 0) return `${basePrice} ₽`;
+    const disc = Math.floor((basePrice * discountPct) / 100);
+    const total = Math.max(1, basePrice - disc);
+    if (total >= basePrice) return `${basePrice} ₽`;
+    return `<s style="opacity:0.55; font-weight:400; font-size:0.85em;">${basePrice}</s> ${total} ₽`;
+}
+
 export function calcStdPrice(source, devices, days) {
     const plans = source && source.pricing && source.pricing.standard_plans;
     const entry = plans && plans[String(days)];
@@ -628,8 +654,9 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
     const topupBlocked = Boolean(d.topup_blocked);
     const topupDisabled = Boolean(d.financial_hold || d.payments_maintenance || topupBlocked);
     const isPermanent = isPermanentIso(std.expires_at);
-    const welcomeDiscountEligible = Boolean((mode === "buy" || mode === "renew") && ref.welcome_discount_eligible);
-    const welcomeDiscountPct = Number(ref.welcome_discount_pct || 25);
+    const effDiscount = _resolveEffectiveDiscount(d, {
+        allowWelcome: mode === "buy" || mode === "renew",
+    });
     const durations = pricing.standard_durations || [7, 30, 90];
     const isGraceRenew = mode === "renew" && getStdGraceInfo(d, std).isStdGrace;
     const allowDeviceChoice = mode === "buy" || isGraceRenew;
@@ -660,11 +687,18 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
         if (!summaryEl || !submitBtn) return;
 
         const basePrice = calcStdPrice(d, devices, duration);
-        const previewDiscount = (welcomeDiscountEligible && basePrice != null)
-            ? Math.floor((basePrice * welcomeDiscountPct) / 100)
+        const previewDiscount = (effDiscount.pct > 0 && basePrice != null)
+            ? Math.floor((basePrice * effDiscount.pct) / 100)
             : 0;
         const originalPrice = quote ? Number(quote.original_price_rub ?? basePrice ?? 0) : basePrice;
         const discount = quote ? Number(quote.discount_rub || 0) : previewDiscount;
+        const discountLabelText = (() => {
+            if (quote && quote.discount_label) {
+                const qPct = Number(quote.discount_pct || 0);
+                return qPct > 0 ? `${quote.discount_label} −${qPct}%` : String(quote.discount_label);
+            }
+            return effDiscount.label || "Скидка";
+        })();
         const price = quote
             ? Number(quote.due_rub ?? basePrice ?? 0)
             : (basePrice != null ? Math.max(1, basePrice - previewDiscount) : null);
@@ -684,7 +718,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
             }
         }
         if (discount > 0) {
-            lines.push(`<div class="quote-line"><span>Приветственная скидка</span><strong style="color:var(--accent-emerald);">-${discount} ₽</strong></div>`);
+            lines.push(`<div class="quote-line"><span>${escapeHtml(discountLabelText)}</span><strong style="color:var(--accent-emerald);">-${discount} ₽</strong></div>`);
         }
         if (price != null) {
             lines.push(..._renderSplitQuoteLines(split, minTopup, availBal));
@@ -772,7 +806,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
             b.setAttribute("aria-pressed", isActive ? "true" : "false");
             const priceEl = b.querySelector(".price-tile-price");
             const p = calcStdPrice(d, devices, dDays);
-            if (priceEl) priceEl.textContent = p != null ? `${p} ₽` : "—";
+            if (priceEl) priceEl.innerHTML = _formatTilePriceHtml(p, effDiscount.pct);
             const saveEl = b.querySelector(".price-tile-save");
             if (saveEl) {
                 const savePct = _calcSavePct(devices, dDays);
@@ -848,7 +882,7 @@ export function openStandardPlanModal(d, mode, onReload, helpers) {
                     return `
                         <button type="button" class="price-tile ${duration === days ? "active" : ""}" aria-pressed="${duration === days ? "true" : "false"}" data-dur="${days}">
                             <span class="price-tile-top">${days} дн.${savePct ? ` <span class="price-tile-save">−${savePct}%</span>` : `<span class="price-tile-save" hidden></span>`}</span>
-                            <span class="price-tile-price">${p != null ? `${p} ₽` : "—"}</span>
+                            <span class="price-tile-price">${_formatTilePriceHtml(p, effDiscount.pct)}</span>
                         </button>
                     `;
                 }).join("")}
@@ -1284,8 +1318,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
 
     const wiStatus = String(wi.status || "").toUpperCase();
     const isExpiredRebuy = !isRenew && wiStatus === "EXPIRED";
-    const welcomeDiscountEligible = Boolean(!isRenew && ref.welcome_discount_eligible);
-    const welcomeDiscountPct = Number(ref.welcome_discount_pct || 25);
+    const effDiscount = _resolveEffectiveDiscount(d, { allowWelcome: !isRenew });
 
     const wrap = document.createElement("div");
     wrap.className = "field";
@@ -1339,7 +1372,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
                     return `
                         <button type="button" class="price-tile ${devices === n ? "active" : ""}" aria-pressed="${devices === n ? "true" : "false"}" data-wi-cnt="${n}" ${isDisabled ? "disabled" : ""}>
                             <span class="price-tile-top">${n} устр. · ${n * wiBaseGb} ГБ</span>
-                            <span class="price-tile-price">${p} ₽</span>
+                            <span class="price-tile-price">${_formatTilePriceHtml(p, effDiscount.pct)}</span>
                         </button>
                     `;
                 }).join("")}
@@ -1377,8 +1410,8 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
                 : `Запланировано снижение до ${wi.pending_device_limit} устр.${wiPendStr ? ` с ${wiPendStr}` : ""}. При досрочном продлении на ${curLimit} устр. дата снижения перенесётся на новый конец срока.`;
         }
         const originalPrice = base + Math.max(0, devices - 1) * extra;
-        const discount = welcomeDiscountEligible
-            ? Math.floor((originalPrice * welcomeDiscountPct) / 100)
+        const discount = effDiscount.pct > 0
+            ? Math.floor((originalPrice * effDiscount.pct) / 100)
             : 0;
         const total = Math.max(1, originalPrice - discount);
         const split = calcBalanceSplit(total, bal, useBalance, minTopup);
@@ -1407,7 +1440,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
             quoteLines.push(`<div class="quote-line"><span>Трафик</span><strong>+${devices * wiBaseGb} ГБ к текущему остатку</strong></div>`);
         }
         if (discount > 0) {
-            quoteLines.push(`<div class="quote-line"><span>Приветственная скидка</span><strong style="color:var(--accent-emerald);">-${discount} ₽</strong></div>`);
+            quoteLines.push(`<div class="quote-line"><span>${escapeHtml(effDiscount.label || "Скидка")}</span><strong style="color:var(--accent-emerald);">-${discount} ₽</strong></div>`);
         }
         quoteLines.push(..._renderSplitQuoteLines(split, minTopup, availBal));
         if (blockedByDebt) {

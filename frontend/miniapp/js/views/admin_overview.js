@@ -475,6 +475,52 @@ function _renderOverviewContent(root, state, data) {
         )
         : "";
     const nyLaunchLine = nyEv ? `Рассылка старта: ${nyLaunchStatus}` : "";
+    const promoCfg = data.promo_discount || {};
+    const promoEnabled = Boolean(promoCfg.enabled);
+    const promoActive = Boolean(promoCfg.active);
+    const promoExpired = Boolean(promoCfg.expired);
+    const promoPercent = Number(promoCfg.percent || 0);
+    const promoLabel = String(promoCfg.label || "Праздничная скидка");
+    const promoEndsDate = String(promoCfg.ends_date_msk || "");
+    const promoEndsLabel = String(promoCfg.ends_label || "");
+    const promoChipClass = promoActive ? "chip-ok" : (promoExpired ? "chip-warn" : "chip-muted");
+    const promoChipText = promoActive
+        ? `−${promoPercent}%${promoEndsLabel ? ` · ${promoEndsLabel}` : ""}`
+        : (promoExpired ? "Истекла" : "Выключена");
+    const promoDiscountCardHtml = `
+            <section class="card">
+                <div class="row">
+                    <h2 class="card-title">Акционная скидка</h2>
+                    <span class="chip ${promoChipClass}">${escapeHtml(promoChipText)}</span>
+                </div>
+                <form id="overviewPromoDiscountForm" class="field" style="gap:10px;" autocomplete="off">
+                    <label class="toggle-row" for="overviewPromoEnabledChk">
+                        <span>Включить скидку на покупку и продление</span>
+                        <span class="switch">
+                            <input id="overviewPromoEnabledChk" name="enabled" type="checkbox" ${promoEnabled ? "checked" : ""}>
+                            <span class="switch-track"></span>
+                        </span>
+                    </label>
+                    <div class="grid-2">
+                        <div class="field">
+                            <label for="overviewPromoPercentInput">Скидка (%)</label>
+                            <input id="overviewPromoPercentInput" name="percent" class="input" type="number" min="0" max="50" step="1" value="${promoPercent}" autocomplete="off">
+                        </div>
+                        <div class="field">
+                            <label for="overviewPromoEndsInput">По какое число (МСК)</label>
+                            <input id="overviewPromoEndsInput" name="ends_at" class="input" type="date" value="${escapeHtml(promoEndsDate)}" autocomplete="off">
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label for="overviewPromoLabelInput">Название акции</label>
+                        <input id="overviewPromoLabelInput" name="label" class="input" type="text" maxlength="60" value="${escapeHtml(promoLabel)}" placeholder="Новогодняя скидка" autocomplete="off">
+                    </div>
+                    <div class="meta-text">Применяется к покупке, продлению и автопродлению Стандарта и БИ (без суммирования с реферальной скидкой). Пустая дата = без ограничения по сроку.</div>
+                    <button id="overviewPromoSaveBtn" type="submit" class="btn btn-primary btn-sm">Сохранить скидку</button>
+                </form>
+            </section>
+    `;
+
     const nyEventCardHtml = nyEv ? `
             <section class="card">
                 <div class="row">
@@ -629,6 +675,8 @@ function _renderOverviewContent(root, state, data) {
                 </div>
             </details>
 
+            ${promoDiscountCardHtml}
+
             ${nyEventCardHtml}
 
             ${referralsCardHtml}
@@ -736,6 +784,50 @@ function _renderOverviewContent(root, state, data) {
                     showToast("Системные настройки сохранены");
                 } catch (err) {
                     showToast(err.message || "Не удалось сохранить настройки", "error");
+                }
+            });
+        });
+    }
+
+    const promoForm = root.querySelector("#overviewPromoDiscountForm");
+    if (promoForm) {
+        promoForm.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const enabledVal = Boolean(root.querySelector("#overviewPromoEnabledChk")?.checked);
+            const pctRaw = String(root.querySelector("#overviewPromoPercentInput")?.value ?? "").trim();
+            const pctVal = Number(pctRaw || 0);
+            if (!Number.isInteger(pctVal) || pctVal < 0 || pctVal > 50) {
+                showToast("Скидка должна быть целым числом от 0 до 50%", "error");
+                return;
+            }
+            if (enabledVal && pctVal <= 0) {
+                showToast("Для включения скидки укажите процент от 1 до 50%", "error");
+                return;
+            }
+            const endsVal = String(root.querySelector("#overviewPromoEndsInput")?.value ?? "").trim();
+            const labelVal = String(root.querySelector("#overviewPromoLabelInput")?.value ?? "").trim();
+            const btn = root.querySelector("#overviewPromoSaveBtn");
+            await withButtonLoading(btn, "Сохранение...", async () => {
+                try {
+                    const res = await api.setPromoDiscountSettings({
+                        enabled: enabledVal,
+                        percent: pctVal,
+                        ends_at: endsVal || null,
+                        label: labelVal || "Праздничная скидка",
+                    });
+                    if (res && res.promo_discount && state.overviewData) {
+                        state.overviewData.promo_discount = res.promo_discount;
+                    }
+                    showToast(
+                        res?.promo_discount?.active
+                            ? `Акция включена: −${res.promo_discount.percent}%`
+                            : "Настройки скидки сохранены"
+                    );
+                    if (root.isConnected && state.overviewData) {
+                        _renderOverviewContent(root, state, state.overviewData);
+                    }
+                } catch (err) {
+                    showToast(err.message || "Не удалось сохранить скидку", "error");
                 }
             });
         });

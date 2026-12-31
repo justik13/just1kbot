@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from decimal import ROUND_DOWN, Decimal
+from decimal import Decimal
 import html
 import logging
 import time
@@ -75,6 +75,10 @@ from database.repositories.white_internet_repo import get_subscription_by_user_i
 from integrations.payment_gateways.factory import get_payment_gateway
 from services import ny_event_service, order_service
 from services.order_service import OrderService
+from services.promo_discount import (
+    calculate_effective_discount,
+    load_promo_discount_config,
+)
 from services.referral_bonus import get_referral_tier
 from services.subscription import SubscriptionService
 from services.vless_subscription_service import VlessSubscriptionService
@@ -332,17 +336,21 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
         referrals["welcome_discount_eligible"] = bool(welcome_discount_eligible)
         history_rows = await get_account_history(session, user_id=user.id, limit=30)
 
+        promo_cfg = await load_promo_discount_config(session, now=now)
+        promo_pct = int(promo_cfg["percent"]) if promo_cfg.get("active") else 0
+        promo_label = str(promo_cfg.get("label") or "")
+
         std_pending_limit = getattr(vless_sub, "pending_device_limit", None) if vless_sub else None
         std_pending_from = getattr(vless_sub, "pending_from", None) if vless_sub else None
         eff_std_renew_limit = max(2, min(10, int(std_pending_limit or std_limit or 2)))
-        std_autorenew_price = calculate_standard_price(eff_std_renew_limit, 30)
-        if welcome_discount_eligible:
-            welcome_disc = int(
-                (Decimal(std_autorenew_price) * REFERRAL_WELCOME_DISCOUNT_PERCENT).quantize(
-                    Decimal("1"), rounding=ROUND_DOWN
-                )
-            )
-            std_autorenew_price = max(1, std_autorenew_price - welcome_disc)
+        std_base_renew = Decimal(calculate_standard_price(eff_std_renew_limit, 30))
+        std_due, _, _, _, _ = calculate_effective_discount(
+            std_base_renew,
+            promo_pct=promo_pct,
+            promo_label=promo_label,
+            welcome_pct=int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100) if welcome_discount_eligible else 0,
+        )
+        std_autorenew_price = int(std_due)
 
         pending_limit = wi_sub.pending_device_limit if wi_sub else None
         pending_from = wi_sub.pending_from if wi_sub else None
@@ -353,7 +361,12 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                 int(pending_limit or (wi_sub.device_limit if wi_sub else 1) or 1),
             ),
         )
-        wi_autorenew_price = int(calculate_wi_tier_price(eff_wi_renew_limit))
+        wi_due, _, _, _, _ = calculate_effective_discount(
+            calculate_wi_tier_price(eff_wi_renew_limit),
+            promo_pct=promo_pct,
+            promo_label=promo_label,
+        )
+        wi_autorenew_price = int(wi_due)
         wi_available_bytes = (
             max(
                 0,
@@ -440,6 +453,13 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                 "monthly_traffic_bytes": monthly_traffic_bytes,
             },
             "ny_event": ny_event,
+            "promo_discount": {
+                "active": bool(promo_cfg.get("active")),
+                "percent": promo_pct,
+                "label": promo_label,
+                "ends_at": promo_cfg.get("ends_at"),
+                "ends_label": str(promo_cfg.get("ends_label") or ""),
+            },
             "grace_hours": VPN_ACCESS_GRACE_HOURS,
             "financial_hold": bool(getattr(user, "financial_hold", False)),
             "topup_blocked": bool(getattr(user, "topup_blocked", False)),

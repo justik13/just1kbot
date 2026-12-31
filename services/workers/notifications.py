@@ -334,12 +334,23 @@ async def _build_pre_expiry_autorenew_addon(
         from database.models import WhiteInternetSubscription
         from database.repositories.account_ledger_repo import get_account_balance
         from services.order_service import OrderService
+        from services.promo_discount import (
+            calculate_effective_discount,
+            load_promo_discount_config,
+        )
         from services.subscription import SubscriptionService
+
+        promo_cfg = await load_promo_discount_config(session)
+        promo_pct = int(promo_cfg["percent"]) if promo_cfg.get("active") else 0
 
         due_rub: int | None = None
         if service == "white_internet" and wi_sub is not None:
             eff_limit = int(wi_sub.pending_device_limit or wi_sub.device_limit or 1)
-            due_rub = int(calculate_wi_tier_price(eff_limit))
+            wi_base_due = calculate_wi_tier_price(eff_limit)
+            wi_eff_due, _, _, _, _ = calculate_effective_discount(
+                wi_base_due, promo_pct=promo_pct
+            )
+            due_rub = int(wi_eff_due)
         elif service == "standard" and vless_sub is not None:
             has_pending_downgrade = vless_sub.pending_device_limit is not None
             if has_pending_downgrade:
@@ -381,7 +392,10 @@ async def _build_pre_expiry_autorenew_addon(
             )
             if competing_wi is not None:
                 wi_lim = int(competing_wi.pending_device_limit or competing_wi.device_limit or 1)
-                effective_required_rub += int(calculate_wi_tier_price(wi_lim))
+                wi_comp_due, _, _, _, _ = calculate_effective_discount(
+                    calculate_wi_tier_price(wi_lim), promo_pct=promo_pct
+                )
+                effective_required_rub += int(wi_comp_due)
         elif service == "white_internet":
             competing_std = await session.scalar(
                 select(VlessSubscription)
@@ -459,6 +473,10 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
     from database.models import WhiteInternetSubscription
     from database.repositories.account_ledger_repo import get_account_balance
     from services.order_service import OrderService, acquire_user_account_lock
+    from services.promo_discount import (
+        calculate_effective_discount,
+        load_promo_discount_config,
+    )
     from services.subscription import SubscriptionService
 
     window_start = current_time - timedelta(hours=24)
@@ -535,7 +553,11 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                         continue
 
                     eff_limit = int(sub.pending_device_limit or sub.device_limit or 1)
-                    due_rub = calculate_wi_tier_price(eff_limit)
+                    promo_cfg = await load_promo_discount_config(session, now=current_time)
+                    promo_pct = int(promo_cfg["percent"]) if promo_cfg.get("active") else 0
+                    due_rub, _, _, _, _ = calculate_effective_discount(
+                        calculate_wi_tier_price(eff_limit), promo_pct=promo_pct
+                    )
                     bal = await get_account_balance(
                         session, user_id=user.id, for_update=True, locked_user=user
                     )

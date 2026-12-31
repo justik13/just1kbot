@@ -198,6 +198,11 @@ export const api = {
             method: "POST",
             body: JSON.stringify(typeof payload === "boolean" ? { enabled: payload } : payload),
         }),
+    setPromoDiscountSettings: (payload) =>
+        requestJson("/api/app/admin/settings/promo-discount", {
+            method: "POST",
+            body: JSON.stringify(payload),
+        }),
     getNyEventDetails: () => requestJson("/api/app/admin/ny-event/details"),
 
     // User cabinet

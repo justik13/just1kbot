@@ -25,6 +25,7 @@ from bot.miniapp.schemas import (
     MassExtendPayload,
     NyEventTogglePayload,
     PaymentsMaintenancePayload,
+    PromoDiscountSettingsPayload,
 )
 from config.constants import NY_EVENT_SETTING_KEY, NY_WINTER_THEME_SETTING_KEY
 from config.enums import AdminAuditAction, ServerHealthState
@@ -42,6 +43,10 @@ from services import (
     ny_event_service,
 )
 from services.audit_service import AuditService
+from services.promo_discount import (
+    load_promo_discount_config,
+    save_promo_discount_config,
+)
 from services.workers import get_worker_health_snapshot
 from utils.datetime_helpers import now_utc
 
@@ -342,6 +347,51 @@ async def api_admin_ny_event_post_handler(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "ny_event": stats})
 
 
+async def api_admin_promo_discount_post_handler(request: web.Request) -> web.Response:
+    """Configure temporary global promo discount for tariff purchase and renewal."""
+    ctx, err_resp = await require_admin_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    payload, parse_err = await parse_json_model(request, PromoDiscountSettingsPayload)
+    if parse_err is not None or payload is None:
+        return parse_err  # type: ignore[return-value]
+
+    patch = payload.model_dump(exclude_unset=True)
+    async with session_scope() as session:
+        try:
+            saved = await save_promo_discount_config(
+                session,
+                patch,
+                updated_by=ctx.telegram_id,
+            )
+        except ValueError as exc:
+            await session.rollback()
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        await AuditService.log_action(
+            session,
+            admin_id=ctx.telegram_id,
+            action=AdminAuditAction.UPDATE_PROMO_DISCOUNT,
+            target_type="system_setting",
+            target_id=None,
+            details={
+                "enabled": saved["enabled"],
+                "percent": saved["percent"],
+                "label": saved["label"],
+                "ends_at": saved["ends_at"],
+            },
+        )
+
+    logger.info(
+        "Promo discount updated (enabled=%s pct=%s ends_at=%s) by admin %s",
+        saved["enabled"],
+        saved["percent"],
+        saved["ends_at"],
+        ctx.telegram_id,
+    )
+    return web.json_response({"ok": True, "promo_discount": saved})
+
+
 async def api_admin_ny_event_details_handler(request: web.Request) -> web.Response:
     """Return full NY2026 event analytics: funnel, prizes, participants, gift passes, clicks, new users."""
     ctx, err_resp = await require_admin_user(request)
@@ -420,6 +470,7 @@ async def api_admin_overview_handler(request: web.Request) -> web.Response:
         )
         active_broadcast = broadcast_service.serialize_broadcast(active_bp) if active_bp is not None else None
         ny_event_stats = await ny_event_service.get_admin_ny_event_stats(session)
+        promo_discount_cfg = await load_promo_discount_config(session)
         referrals_overview = await users_repo.get_admin_referral_overview(session, top_limit=5)
 
     return web.json_response({
@@ -434,6 +485,7 @@ async def api_admin_overview_handler(request: web.Request) -> web.Response:
         },
         "payments_maintenance_enabled": payments_maintenance_enabled,
         "ny_event": ny_event_stats,
+        "promo_discount": promo_discount_cfg,
         "referrals": referrals_overview,
         "finances": finances_summary,
         "users": {
