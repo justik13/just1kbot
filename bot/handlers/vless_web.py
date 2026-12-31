@@ -819,7 +819,7 @@ async def _collect_feed_route_entries(
     stub_links: list[str] = []
     route_entries: list[tuple[str | None, str]] = []
     exit_nodes: list[Server] = []
-    if (std_active and is_std_assigned and vless_sub is not None) or (wi_active and is_bi_assigned and wi_sub is not None):
+    if std_active and is_std_assigned and vless_sub is not None:
         exit_nodes = await VlessSubscriptionService.get_eligible_exit_nodes(session)
 
     if std_active and vless_sub is not None:
@@ -867,6 +867,11 @@ async def _collect_feed_route_entries(
             from database.repositories import servers_repo
 
             wi_hubs = await servers_repo.get_wi_capable_ru_hubs(session)
+            bi_exit_nodes = (
+                await VlessSubscriptionService.get_configured_exit_nodes(session)
+                if wi_hubs
+                else []
+            )
             bi_presets_cfg: dict[str, Any] = ui_settings.get("bi_presets") or {}  # type: ignore[assignment]
             if wi_hubs:
                 wi_hubs_for_links = sorted(
@@ -883,7 +888,7 @@ async def _collect_feed_route_entries(
                     bi_entries = VlessSubscriptionService.generate_bi_xhttp_link_entries(
                         wi_sub,
                         wi_server,
-                        exit_nodes=exit_nodes,
+                        exit_nodes=bi_exit_nodes,
                         client_uuid=device_client_uuid,
                         client_type=client_type,
                         hidden_cdns=hidden_cdns,

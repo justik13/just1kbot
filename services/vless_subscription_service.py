@@ -414,6 +414,9 @@ class VlessSubscriptionService:
                 if getattr(ex, "id", None) is not None:
                     available_exit_id_to_code[int(ex.id)] = loc_code
 
+        if exit_nodes is not None and not available_exit_id_to_code:
+            return []
+
         xhttp_locations = extra.get("xhttp_locations")
         has_explicit_yandex_cdn = bool(
             normalize_public_domain(cdn_domains.get("cdn_yandex") or extra.get("cdn_domain"))

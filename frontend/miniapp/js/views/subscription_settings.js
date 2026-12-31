@@ -687,22 +687,19 @@ function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [] } = {
                 seenLabels.add(lk);
             }
             let cExitIds = [];
-            if (!isTf) {
-                cExitIds = Array.isArray(def.exit_ids) ? [...def.exit_ids] : [];
-                if (activeBiExits.length > 0) {
-                    const selectedIds = Array.from(
-                        box.querySelectorAll(`input[name="${def.slot}_exit_ids"]:checked`)
-                    )
-                        .map((el) => Number(el.value))
-                        .filter((id) => Number.isInteger(id) && id > 0)
-                        .sort((a, b) => a - b);
-                    if (cEn && selectedIds.length === 0) {
-                        box.querySelector(`input[name="${def.slot}_exit_ids"]`)?.focus();
-                        showToast(`В «${def.label}» выберите хотя бы 1 выходную ноду`, "error");
-                        return null;
-                    }
-                    cExitIds = selectedIds.length === activeBiExits.length ? [] : selectedIds;
+            if (!isTf && activeBiExits.length > 0) {
+                const selectedIds = Array.from(
+                    box.querySelectorAll(`input[name="${def.slot}_exit_ids"]:checked`)
+                )
+                    .map((el) => Number(el.value))
+                    .filter((id) => Number.isInteger(id) && id > 0)
+                    .sort((a, b) => a - b);
+                if (cEn && selectedIds.length === 0) {
+                    box.querySelector(`input[name="${def.slot}_exit_ids"]`)?.focus();
+                    showToast(`В «${def.label}» выберите хотя бы 1 выходную ноду`, "error");
+                    return null;
                 }
+                cExitIds = selectedIds.length === activeBiExits.length ? [] : selectedIds;
             }
             cardsPatch[def.slot] = {
                 enabled: cEn,
