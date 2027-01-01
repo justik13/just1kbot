@@ -88,7 +88,7 @@ def build_start_inline_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=texts.BTN_COPY_SUB_URL,
+                    text=f"⧉ {texts.BTN_COPY_SUB_URL}",
                     copy_text=CopyTextButton(text=clean_sub_url),
                 )
             ]
