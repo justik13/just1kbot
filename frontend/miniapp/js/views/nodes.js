@@ -97,51 +97,287 @@ function _formatIncidentDuration(sec) {
     return remH ? `${days} дн. ${remH} ч` : `${days} дн.`;
 }
 
-function _openNodeIncidentsModal() {
-    const wrap = document.createElement("div");
-    wrap.className = "stack-md";
-    wrap.innerHTML = `<div class="muted" style="text-align:center; padding:16px 0;">Загрузка журнала сбоев...</div>`;
-    openModal("История сбоев (30 дней)", wrap);
+const _LIVE_STATE_META = {
+    ok: { label: "Работает", cls: "chip-ok" },
+    partial: { label: "Перебои", cls: "chip-warn" },
+    checking: { label: "Проверка", cls: "chip-warn" },
+    down: { label: "Сбой", cls: "chip-err" },
+    maintenance: { label: "Техработы", cls: "chip-muted" },
+};
 
-    void api.getAdminServersIncidents(60).then((data) => {
-        if (!wrap.isConnected) return;
-        const list = Array.isArray(data.incidents) ? data.incidents : [];
-        const uptimePct = Number(data.uptime_30d_pct ?? 100);
-        const pctStr = uptimePct >= 100 ? "100%" : `${uptimePct.toFixed(2)}%`;
-        wrap.innerHTML = `
-            <div class="grid-2">
-                <div class="pulse-card">
-                    <span class="pulse-label">Аптайм 30 дн.</span>
-                    <span class="pulse-val">${escapeHtml(pctStr)}</span>
-                </div>
-                <div class="pulse-card">
-                    <span class="pulse-label">Сбоев (30 дн.)</span>
-                    <span class="pulse-val">${Number(data.total_30d || 0)}</span>
-                    ${Number(data.open_count || 0) > 0 ? `<span class="pulse-sub" style="color:var(--accent-red);">Активных: ${Number(data.open_count)}</span>` : ""}
-                </div>
+function _isoToMskInput(iso) {
+    if (!iso) return "";
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return "";
+    const msk = new Date(dt.getTime() + 3 * 3600 * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${msk.getUTCFullYear()}-${pad(msk.getUTCMonth() + 1)}-${pad(msk.getUTCDate())}T${pad(msk.getUTCHours())}:${pad(msk.getUTCMinutes())}`;
+}
+
+function _buildIncidentsTabHtml(data) {
+    const list = Array.isArray(data.incidents) ? data.incidents : [];
+    const uptimePct = Number(data.uptime_30d_pct ?? 100);
+    const pctStr = uptimePct >= 100 ? "100%" : `${uptimePct.toFixed(2)}%`;
+    return `
+        <div class="grid-2">
+            <div class="pulse-card">
+                <span class="pulse-label">Аптайм 30 дн.</span>
+                <span class="pulse-val">${escapeHtml(pctStr)}</span>
             </div>
-            ${list.length ? `
-                <div class="history-list">
-                    ${list.map((inc) => `
-                        <div class="history-row">
-                            <div class="history-row-head">
-                                <span class="mono" style="font-weight:600;">${escapeHtml(inc.server_name || `Server #${inc.server_id || "?"}`)}</span>
-                                <span class="chip ${inc.active ? (inc.severity === "down" ? "chip-err" : "chip-warn") : "chip-ok"}">${escapeHtml(inc.active ? inc.scope : `${inc.scope} · ок`)}</span>
+            <div class="pulse-card">
+                <span class="pulse-label">Сбоев (30 дн.)</span>
+                <span class="pulse-val">${Number(data.total_30d || 0)}</span>
+                ${Number(data.open_count || 0) > 0 ? `<span class="pulse-sub" style="color:var(--accent-red);">Активных: ${Number(data.open_count)}</span>` : ""}
+            </div>
+        </div>
+        ${list.length ? `
+            <div class="history-list">
+                ${list.map((inc) => `
+                    <div class="history-row">
+                        <div class="history-row-head">
+                            <span class="mono" style="font-weight:600;">${escapeHtml(inc.server_name || `Server #${inc.server_id || "?"}`)}</span>
+                            <span class="chip ${inc.active ? (inc.severity === "down" ? "chip-err" : "chip-warn") : "chip-ok"}">${escapeHtml(inc.active ? inc.scope : `${inc.scope} · ок`)}</span>
+                        </div>
+                        <div class="meta-text">${escapeHtml(inc.cause || inc.server_role || "")}</div>
+                        <div class="history-row-meta">
+                            <span>${escapeHtml(formatRelativeTime(inc.started_at))}</span>
+                            <span>${escapeHtml(inc.active ? `идёт ${_formatIncidentDuration(inc.duration_sec)}` : _formatIncidentDuration(inc.duration_sec))}</span>
+                        </div>
+                    </div>
+                `).join("")}
+            </div>
+        ` : `<div class="muted" style="text-align:center; padding:12px 0;">Подтверждённых сбоев пока не зафиксировано.</div>`}
+    `;
+}
+
+function _buildStatusConfigTabHtml(data) {
+    const cfg = data && data.config ? data.config : {};
+    const banner = cfg.banner || {};
+    const rows = Array.isArray(data && data.rows) ? data.rows : [];
+    const bEnabled = Boolean(banner.enabled);
+    const bLevel = ["info", "warn", "down"].includes(banner.level) ? banner.level : "warn";
+    const bText = String(banner.text || "");
+    const bEnds = _isoToMskInput(banner.ends_at);
+
+    return `
+        <form id="statusCfgForm" class="stack-md" autocomplete="off">
+            <section class="status-cfg-card">
+                <div class="status-cfg-head">
+                    <span class="status-cfg-title">Баннер о техработах</span>
+                    <label class="switch" aria-label="Показывать баннер">
+                        <input id="statusBannerEnabled" type="checkbox" ${bEnabled ? "checked" : ""}>
+                        <span class="switch-track"></span>
+                    </label>
+                </div>
+                <div class="field">
+                    <label for="statusBannerLevel">Важность</label>
+                    <select id="statusBannerLevel" class="select">
+                        <option value="info" ${bLevel === "info" ? "selected" : ""}>Инфо</option>
+                        <option value="warn" ${bLevel === "warn" ? "selected" : ""}>Предупреждение</option>
+                        <option value="down" ${bLevel === "down" ? "selected" : ""}>Критично</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="statusBannerText">Текст сообщения</label>
+                    <textarea id="statusBannerText" class="textarea" rows="2" maxlength="240" placeholder="Например: плановое обслуживание до 04:00 МСК">${escapeHtml(bText)}</textarea>
+                </div>
+                <div class="field">
+                    <label for="statusBannerEnds">Действует до (МСК, необязательно)</label>
+                    <div class="status-cfg-ends-row">
+                        <input id="statusBannerEnds" class="input" type="datetime-local" value="${escapeHtml(bEnds)}">
+                        <button id="statusBannerEndsClear" type="button" class="btn btn-sm">Сброс</button>
+                    </div>
+                </div>
+            </section>
+
+            <section class="stack-md" style="gap:8px;">
+                <div class="status-cfg-title">Локации и узлы</div>
+                ${rows.length ? rows.map((row) => {
+                    const live = _LIVE_STATE_META[row.live_state] || _LIVE_STATE_META.maintenance;
+                    const flagSrc = row.country_code || "\u{1F310}";
+                    const rowKey = String(row.key || "");
+                    const isVisible = !row.hidden;
+                    const mode = row.mode === "maintenance" ? "maintenance" : "auto";
+                    return `
+                        <div class="status-cfg-row" data-status-cfg-row="${escapeHtml(rowKey)}">
+                            <div class="status-cfg-row-head">
+                                <span class="status-service-title">
+                                    ${renderFlagHtml(flagSrc, 18)}
+                                    <span class="status-service-name">${escapeHtml(row.admin_name || rowKey)}</span>
+                                </span>
+                                <span class="chip ${live.cls}">${escapeHtml(live.label)}</span>
                             </div>
-                            <div class="meta-text">${escapeHtml(inc.cause || inc.server_role || "")}</div>
-                            <div class="history-row-meta">
-                                <span>${escapeHtml(formatRelativeTime(inc.started_at))}</span>
-                                <span>${escapeHtml(inc.active ? `идёт ${_formatIncidentDuration(inc.duration_sec)}` : _formatIncidentDuration(inc.duration_sec))}</span>
+                            <div class="status-cfg-controls">
+                                <label class="status-cfg-toggle">
+                                    <span class="switch">
+                                        <input type="checkbox" data-cfg-visible ${isVisible ? "checked" : ""}>
+                                        <span class="switch-track"></span>
+                                    </span>
+                                    <span>Показывать</span>
+                                </label>
+                                <select class="select status-cfg-mode" data-cfg-mode aria-label="Режим отображения">
+                                    <option value="auto" ${mode === "auto" ? "selected" : ""}>Авто</option>
+                                    <option value="maintenance" ${mode === "maintenance" ? "selected" : ""}>Техработы</option>
+                                </select>
+                            </div>
+                            <div class="field" style="gap:4px;">
+                                <label class="status-cfg-label">Название для пользователей</label>
+                                <input class="input" type="text" maxlength="60" data-cfg-name placeholder="${escapeHtml(row.auto_name || "")}" value="${escapeHtml(row.custom_name || "")}">
                             </div>
                         </div>
-                    `).join("")}
-                </div>
-            ` : `<div class="muted" style="text-align:center; padding:12px 0;">Подтверждённых сбоев пока не зафиксировано.</div>`}
-        `;
-    }).catch((err) => {
+                    `;
+                }).join("") : `<div class="muted">Нет активных локаций для настройки.</div>`}
+            </section>
+
+            <button id="statusCfgSaveBtn" type="submit" class="btn btn-primary">Сохранить</button>
+        </form>
+    `;
+}
+
+function _openNodeStatusModal() {
+    const wrap = document.createElement("div");
+    wrap.className = "stack-md";
+    wrap.innerHTML = `
+        <div class="seg-tabs seg-tabs-2" role="tablist" aria-label="Раздел статуса">
+            <button type="button" class="seg-tab-btn active" role="tab" aria-selected="true" data-status-modal-tab="history">История сбоев</button>
+            <button type="button" class="seg-tab-btn" role="tab" aria-selected="false" data-status-modal-tab="config">Настройки</button>
+        </div>
+        <div id="statusModalPane"></div>
+    `;
+    openModal("Статус серверов", wrap);
+
+    const pane = wrap.querySelector("#statusModalPane");
+    let activeTab = "history";
+    let historyData = null;
+    let historyError = "";
+    let historyLoading = false;
+    let configData = null;
+    let configError = "";
+    let configLoading = false;
+
+    const bindConfigForm = () => {
+        const form = pane.querySelector("#statusCfgForm");
+        if (!form) return;
+        const clearBtn = form.querySelector("#statusBannerEndsClear");
+        const endsInput = form.querySelector("#statusBannerEnds");
+        clearBtn?.addEventListener("click", () => {
+            if (endsInput) endsInput.value = "";
+        });
+
+        form.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const saveBtn = form.querySelector("#statusCfgSaveBtn");
+            const hiddenKeys = [];
+            const maintenanceKeys = [];
+            const customNames = {};
+            form.querySelectorAll("[data-status-cfg-row]").forEach((rowEl) => {
+                const key = rowEl.dataset.statusCfgRow || "";
+                if (!key) return;
+                const vis = rowEl.querySelector("[data-cfg-visible]");
+                if (vis && !vis.checked) hiddenKeys.push(key);
+                const mode = rowEl.querySelector("[data-cfg-mode]");
+                if (mode && mode.value === "maintenance") maintenanceKeys.push(key);
+                const nameInp = rowEl.querySelector("[data-cfg-name]");
+                const nameVal = nameInp ? nameInp.value.trim() : "";
+                if (nameVal) customNames[key] = nameVal;
+            });
+            const bannerPayload = {
+                enabled: Boolean(form.querySelector("#statusBannerEnabled")?.checked),
+                level: form.querySelector("#statusBannerLevel")?.value || "warn",
+                text: form.querySelector("#statusBannerText")?.value.trim() || "",
+                ends_at: (endsInput && endsInput.value.trim()) ? endsInput.value.trim() : null,
+            };
+
+            await withButtonLoading(saveBtn, "Сохраняю...", async () => {
+                try {
+                    const res = await api.updateAdminServersStatusConfig({
+                        hidden_keys: hiddenKeys,
+                        maintenance_keys: maintenanceKeys,
+                        custom_names: customNames,
+                        banner: bannerPayload,
+                    });
+                    configData = res;
+                    showToast("Настройки статуса сохранены");
+                    if (wrap.isConnected && activeTab === "config") {
+                        pane.innerHTML = _buildStatusConfigTabHtml(configData);
+                        bindConfigForm();
+                    }
+                } catch (err) {
+                    showToast(err.message || "Не удалось сохранить настройки", "error");
+                }
+            });
+        });
+    };
+
+    const renderPane = () => {
         if (!wrap.isConnected) return;
-        wrap.innerHTML = `<div class="text-err">${escapeHtml(err.message || "Не удалось загрузить историю сбоев")}</div>`;
+        wrap.querySelectorAll("[data-status-modal-tab]").forEach((btn) => {
+            const isAct = btn.dataset.statusModalTab === activeTab;
+            btn.classList.toggle("active", isAct);
+            btn.setAttribute("aria-selected", isAct ? "true" : "false");
+        });
+        if (activeTab === "history") {
+            if (historyLoading && !historyData) {
+                pane.innerHTML = `<div class="muted" style="text-align:center; padding:16px 0;">Загрузка журнала сбоев...</div>`;
+            } else if (historyError && !historyData) {
+                pane.innerHTML = `<div class="text-err">${escapeHtml(historyError)}</div>`;
+            } else if (historyData) {
+                pane.innerHTML = _buildIncidentsTabHtml(historyData);
+            }
+            return;
+        }
+        if (configLoading && !configData) {
+            pane.innerHTML = `<div class="muted" style="text-align:center; padding:16px 0;">Загрузка настроек...</div>`;
+        } else if (configError && !configData) {
+            pane.innerHTML = `<div class="text-err">${escapeHtml(configError)}</div>`;
+        } else if (configData) {
+            pane.innerHTML = _buildStatusConfigTabHtml(configData);
+            bindConfigForm();
+        }
+    };
+
+    const loadHistory = () => {
+        historyLoading = true;
+        historyError = "";
+        renderPane();
+        void api.getAdminServersIncidents(60).then((data) => {
+            historyData = data;
+        }).catch((err) => {
+            historyError = (err && err.message) || "Не удалось загрузить историю сбоев";
+        }).finally(() => {
+            historyLoading = false;
+            if (activeTab === "history") renderPane();
+        });
+    };
+
+    const loadConfig = () => {
+        configLoading = true;
+        configError = "";
+        renderPane();
+        void api.getAdminServersStatusConfig().then((data) => {
+            configData = data;
+        }).catch((err) => {
+            configError = (err && err.message) || "Не удалось загрузить настройки";
+        }).finally(() => {
+            configLoading = false;
+            if (activeTab === "config") renderPane();
+        });
+    };
+
+    wrap.querySelectorAll("[data-status-modal-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const nextTab = btn.dataset.statusModalTab === "config" ? "config" : "history";
+            if (activeTab === nextTab) return;
+            activeTab = nextTab;
+            if (activeTab === "config" && !configData && !configLoading) {
+                loadConfig();
+            } else {
+                renderPane();
+            }
+        });
     });
+
+    loadHistory();
 }
 
 function _openAddNodeModal(onReload, onSelectNode) {
@@ -341,7 +577,7 @@ export function renderNodesView(root, state, onReload, onSelectNode) {
                         <span class="meta-text">${escapeHtml(pollStatusLabel)}</span>
                     </div>
                     <div class="actions-row" style="gap:8px; flex-shrink:0;">
-                        <button id="nodeIncidentsOpenBtn" type="button" class="btn btn-sm">История сбоев</button>
+                        <button id="nodeIncidentsOpenBtn" type="button" class="btn btn-sm">Статус</button>
                         <button id="addNodeOpenBtn" type="button" class="btn btn-sm btn-primary">+ Добавить</button>
                         <button id="reloadNodesBtn" type="button" class="btn btn-sm">${_REFRESH_ICON}<span>Обновить</span></button>
                     </div>
@@ -362,7 +598,7 @@ export function renderNodesView(root, state, onReload, onSelectNode) {
         _openAddNodeModal(onReload, onSelectNode);
     });
     root.querySelector("#nodeIncidentsOpenBtn")?.addEventListener("click", () => {
-        _openNodeIncidentsModal();
+        _openNodeStatusModal();
     });
 
     const reloadBtn = root.querySelector("#reloadNodesBtn");

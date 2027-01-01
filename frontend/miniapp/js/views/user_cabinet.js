@@ -34,7 +34,7 @@ import {
     syncWinterTheme,
 } from "../ny_event.js?v=2.8.0";
 import { getPlatformApps, loadGuidesData, renderUserGuidesView } from "./user_guides.js?v=2.8.0";
-import { renderUserStatusView } from "./user_status.js?v=2.8.0";
+import { renderStatusBannerHtml, renderUserStatusView } from "./user_status.js?v=2.8.0";
 
 function _consumeInitialTopupParam() {
     try {
@@ -687,6 +687,7 @@ function _renderConnectTab(body, d, reload, root) {
                     <h1 class="hero-headline-lg">Нет активных подписок</h1>
                     <p class="hero-sub">Оформите «Стандарт» или «Белый интернет»: ссылка подключения активируется сразу после оплаты</p>
                 </div>
+                ${renderStatusBannerHtml(d.status_banner)}
                 ${renderNyEventBannerHtml(d.ny_event)}
                 <button id="goTariffsBtn" type="button" class="btn btn-primary btn-lg">Перейти к тарифам</button>
                 ${_buildGuideHtml()}
@@ -947,6 +948,8 @@ function _renderConnectTab(body, d, reload, root) {
                 <h1 class="hero-headline-lg">${headlineText}</h1>
                 ${isStdGrace ? `<p class="hero-sub">Продлите подписку сейчас, чтобы доступ не отключился.</p>` : ""}
             </div>
+
+            ${renderStatusBannerHtml(d.status_banner)}
 
             ${d.payments_maintenance && (isStdGrace || wiExhausted) ? `
                 <div class="notice-box notice-warn" style="margin:0;">

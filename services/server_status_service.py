@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import html
+import json
 import time
 from typing import Any
 
@@ -37,6 +38,10 @@ from utils.datetime_helpers import now_utc
 
 _STATUS_CACHE_TTL_SEC = 15.0
 _TRACKING_STARTED_KEY = "server_status_tracking_started_at"
+STATUS_UI_CONFIG_SETTING_KEY = "server_status_ui_config"
+_VALID_BANNER_LEVELS = frozenset({"info", "warn", "down"})
+_MAX_CUSTOM_NAME_LEN = 60
+_MAX_BANNER_TEXT_LEN = 240
 _MSK_TZ = timezone(timedelta(hours=3))
 _status_cache: tuple[float, dict[str, Any]] | None = None
 
@@ -92,6 +97,180 @@ _STATE_META: dict[str, tuple[str, str]] = {
 def invalidate_status_cache() -> None:
     global _status_cache
     _status_cache = None
+
+
+def _validate_status_text_compliance(text: str, field_label: str) -> None:
+    """Validate user-facing status names and banner text against YooKassa stop-words."""
+    from services.promo_discount import _PROMO_LABEL_FORBIDDEN_PATTERNS
+
+    for term, pattern in _PROMO_LABEL_FORBIDDEN_PATTERNS:
+        if term == "пополнение":
+            continue
+        if pattern.search(text):
+            raise ValueError(
+                f"{field_label} содержит недопустимую формулировку ({term}). "
+                "Укажите нейтральный текст."
+            )
+
+
+def _clean_status_key(raw: object) -> str:
+    key = str(raw or "").strip()
+    if key == "infra":
+        return key
+    if key.startswith("exit:") and key[5:].isdigit() and int(key[5:]) > 0:
+        return f"exit:{int(key[5:])}"
+    return ""
+
+
+def _default_status_ui_config() -> dict[str, Any]:
+    return {
+        "hidden_keys": [],
+        "maintenance_keys": [],
+        "custom_names": {},
+        "banner": {
+            "enabled": False,
+            "level": "warn",
+            "text": "",
+            "ends_at": None,
+        },
+    }
+
+
+def _parse_banner_ends_at(raw: object, *, strict: bool = False) -> datetime | None:
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    # Support HTML datetime-local ("YYYY-MM-DDTHH:MM") assumed as MSK
+    if len(text) == 16 and text[10] == "T":
+        text = f"{text}:00+03:00"
+    elif len(text) == 10 and text[4] == "-" and text[7] == "-":
+        text = f"{text}T23:59:59+03:00"
+    dt = _parse_iso_dt(text)
+    if dt is None:
+        if strict:
+            raise ValueError("Некорректный формат даты окончания баннера")
+        return None
+    return dt
+
+
+def normalize_status_ui_config(raw: object, *, strict: bool = False) -> dict[str, Any]:
+    """Normalize persisted or incoming server_status_ui_config JSON."""
+    base = _default_status_ui_config()
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            raw = {}
+    if not isinstance(raw, dict):
+        return base
+
+    hidden_keys: list[str] = []
+    seen_hidden: set[str] = set()
+    for item in raw.get("hidden_keys") or []:
+        k = _clean_status_key(item)
+        if k and k not in seen_hidden:
+            seen_hidden.add(k)
+            hidden_keys.append(k)
+
+    maintenance_keys: list[str] = []
+    seen_maint: set[str] = set()
+    for item in raw.get("maintenance_keys") or []:
+        k = _clean_status_key(item)
+        if k and k not in seen_maint:
+            seen_maint.add(k)
+            maintenance_keys.append(k)
+
+    custom_names: dict[str, str] = {}
+    raw_names = raw.get("custom_names")
+    if isinstance(raw_names, dict):
+        for rk, rv in raw_names.items():
+            k = _clean_status_key(rk)
+            if not k:
+                continue
+            val = str(rv or "").replace("\r", " ").replace("\n", " ").strip()[:_MAX_CUSTOM_NAME_LEN]
+            if not val:
+                continue
+            if strict:
+                _validate_status_text_compliance(val, "Название локации")
+            custom_names[k] = val
+
+    raw_banner = raw.get("banner") if isinstance(raw.get("banner"), dict) else {}
+    b_level = str(raw_banner.get("level") or "warn").strip().lower()
+    if b_level not in _VALID_BANNER_LEVELS:
+        b_level = "warn"
+    b_text = str(raw_banner.get("text") or "").replace("\r", " ").strip()[:_MAX_BANNER_TEXT_LEN]
+    b_enabled = bool(raw_banner.get("enabled", False))
+    ends_dt = _parse_banner_ends_at(raw_banner.get("ends_at"), strict=strict)
+    if strict and b_text:
+        _validate_status_text_compliance(b_text, "Текст баннера")
+    if strict and b_enabled and not b_text:
+        raise ValueError("Введите текст баннера перед включением")
+
+    return {
+        "hidden_keys": sorted(hidden_keys),
+        "maintenance_keys": sorted(maintenance_keys),
+        "custom_names": custom_names,
+        "banner": {
+            "enabled": b_enabled,
+            "level": b_level,
+            "text": b_text,
+            "ends_at": ends_dt.isoformat() if ends_dt is not None else None,
+        },
+    }
+
+
+def resolve_active_banner(config: dict[str, Any] | None, now_dt: datetime) -> dict[str, Any] | None:
+    cfg = config if isinstance(config, dict) else _default_status_ui_config()
+    banner = cfg.get("banner") if isinstance(cfg.get("banner"), dict) else {}
+    text = str(banner.get("text") or "").strip()
+    if not banner.get("enabled") or not text:
+        return None
+    ends_dt = _parse_banner_ends_at(banner.get("ends_at"), strict=False)
+    if ends_dt is not None and now_dt >= ends_dt:
+        return None
+    level = str(banner.get("level") or "warn").lower()
+    if level not in _VALID_BANNER_LEVELS:
+        level = "warn"
+    ends_label = ends_dt.astimezone(_MSK_TZ).strftime("%d.%m %H:%M МСК") if ends_dt else ""
+    return {
+        "level": level,
+        "text": text,
+        "ends_at": ends_dt.isoformat() if ends_dt else None,
+        "ends_label": ends_label,
+    }
+
+
+async def load_status_ui_config(session: AsyncSession) -> dict[str, Any]:
+    raw = await get_system_setting(session, STATUS_UI_CONFIG_SETTING_KEY, "")
+    return normalize_status_ui_config(raw, strict=False)
+
+
+async def get_active_status_banner(
+    session: AsyncSession,
+    *,
+    now_dt: datetime | None = None,
+) -> dict[str, Any] | None:
+    cfg = await load_status_ui_config(session)
+    return resolve_active_banner(cfg, now_dt or now_utc())
+
+
+async def save_status_ui_config(
+    session: AsyncSession,
+    payload: dict[str, Any],
+    *,
+    updated_by: int | None = None,
+) -> dict[str, Any]:
+    normalized = normalize_status_ui_config(payload, strict=True)
+    await set_system_setting(
+        session,
+        STATUS_UI_CONFIG_SETTING_KEY,
+        json.dumps(normalized, ensure_ascii=False),
+        updated_by=updated_by,
+    )
+    invalidate_status_cache()
+    return normalized
 
 
 def _country_code_to_flag(code: str) -> str:
@@ -437,6 +616,7 @@ def build_servers_status_from_rows(
     incidents: list[ServerIncident] | None = None,
     tracking_started_at: datetime | None = None,
     monitor_states: dict[int, Any] | None = None,
+    ui_config: dict[str, Any] | None = None,
     now_dt: datetime | None = None,
 ) -> dict[str, Any]:
     """Build sanitized user-facing status snapshot with 24h/30d history."""
@@ -444,6 +624,11 @@ def build_servers_status_from_rows(
     track_start = tracking_started_at or ref_now
     all_incidents = incidents or []
     mon_map = monitor_states or {}
+    cfg = normalize_status_ui_config(ui_config, strict=False) if ui_config is not None else _default_status_ui_config()
+    hidden_keys = set(cfg["hidden_keys"])
+    maintenance_keys = set(cfg["maintenance_keys"])
+    custom_names: dict[str, str] = cfg["custom_names"]
+    active_banner = resolve_active_banner(cfg, ref_now)
 
     def _get_mon(srv: Any) -> Any | None:
         if srv.id in mon_map:
@@ -479,6 +664,9 @@ def build_servers_status_from_rows(
             eu_states.append(state_key)
             server_id_to_item_key[int(srv.id)] = "infra"
         elif role == "exit_node" and _is_exit_visible(srv):
+            item_key = f"exit:{int(srv.id)}"
+            if item_key in hidden_keys:
+                continue
             cc = _resolve_country_code(srv)
             base_name = _COUNTRY_NAMES_RU.get(cc, "Локация")
             flag = _country_code_to_flag(cc) or "🌍"
@@ -492,33 +680,43 @@ def build_servers_status_from_rows(
     seen_by_name: dict[str, int] = {}
     items: list[dict[str, Any]] = []
 
-    infra_item = _build_infra_item(ru_states, eu_states)
-    if infra_item is not None:
-        items.append(infra_item)
+    if "infra" not in hidden_keys:
+        infra_item = _build_infra_item(ru_states, eu_states)
+        if infra_item is not None:
+            if "infra" in custom_names:
+                infra_item["name"] = custom_names["infra"]
+            if "infra" in maintenance_keys:
+                infra_item["state"] = "maintenance"
+                infra_item["label"], infra_item["emoji"] = _STATE_META["maintenance"]
+            items.append(infra_item)
 
     for base_name, cc, flag, state_key, srv_id in exit_rows:
         seen_by_name[base_name] = seen_by_name.get(base_name, 0) + 1
-        display_name = (
+        auto_name = (
             f"{base_name} #{seen_by_name[base_name]}"
             if totals_by_name[base_name] > 1
             else base_name
         )
         item_key = f"exit:{srv_id}"
+        display_name = custom_names.get(item_key) or auto_name
+        eff_state = "maintenance" if item_key in maintenance_keys else state_key
         server_id_to_item_key[srv_id] = item_key
         server_id_to_meta[srv_id] = (cc, flag, display_name)
-        label, emoji = _STATE_META[state_key]
+        label, emoji = _STATE_META[eff_state]
         items.append({
             "key": item_key,
             "kind": "exit",
             "country_code": cc,
             "flag": flag,
             "name": display_name,
-            "state": state_key,
+            "state": eff_state,
             "label": label,
             "emoji": emoji,
         })
 
-    # Map incidents to user-facing item keys (deleted/hidden exit nodes map by country snapshot only for feed)
+    # Map incidents only to visible items so hidden nodes never leak into user status.
+    visible_keys = {it["key"] for it in items}
+    visible_incidents: list[ServerIncident] = []
     incidents_by_key: dict[str, list[ServerIncident]] = {}
     for inc in all_incidents:
         if inc.server_role in ("ru_hub", "eu_hub") or inc.scope in ("ingress", "cdn", "bridge"):
@@ -527,6 +725,9 @@ def build_servers_status_from_rows(
             target_key = server_id_to_item_key[int(inc.server_id)]
         else:
             continue
+        if target_key not in visible_keys:
+            continue
+        visible_incidents.append(inc)
         incidents_by_key.setdefault(target_key, []).append(inc)
 
     for item in items:
@@ -552,19 +753,18 @@ def build_servers_status_from_rows(
             ),
         }
 
-    # Build sanitized recent events feed (max 8 entries)
+    # Build sanitized recent events feed (max 8 entries, strictly visible nodes)
     recent_incidents: list[dict[str, Any]] = []
-    for inc in all_incidents[:8]:
+    infra_display_name = custom_names.get("infra") or "Инфраструктура подключения"
+    for inc in visible_incidents[:8]:
         if inc.server_role in ("ru_hub", "eu_hub") or inc.scope in ("ingress", "cdn", "bridge"):
             ev_cc = ""
             ev_flag = "🌐"
-            ev_name = "Инфраструктура подключения"
+            ev_name = infra_display_name
         elif inc.server_id is not None and int(inc.server_id) in server_id_to_meta:
             ev_cc, ev_flag, ev_name = server_id_to_meta[int(inc.server_id)]
         else:
-            ev_cc = (inc.country_code or "").upper()
-            ev_flag = _country_code_to_flag(ev_cc) or "🌍"
-            ev_name = _COUNTRY_NAMES_RU.get(ev_cc, "Локация")
+            continue
         ev_active = inc.resolved_at is None
         ev_state = inc.severity if ev_active else "ok"
         ev_note = ("Сбой" if inc.severity == "down" else "Перебои") if ev_active else "Восстановлено"
@@ -605,6 +805,10 @@ def build_servers_status_from_rows(
         overall_state = "maintenance"
         summary = "Идут технические работы"
         subtitle = "Скоро всё вернётся в обычный режим."
+    elif any(s == "maintenance" for s in states):
+        overall_state = "ok"
+        summary = "Активные локации работают"
+        subtitle = "Часть локаций на обслуживании."
     else:
         overall_state = "ok"
         summary = "Все серверы работают"
@@ -620,11 +824,12 @@ def build_servers_status_from_rows(
         else:
             subtitle = "Все активные локации отвечают."
 
-    last_global = _incident_summary_obj(all_incidents[0], ref_now) if all_incidents else None
+    last_global = _incident_summary_obj(visible_incidents[0], ref_now) if visible_incidents else None
     return {
         "overall_state": overall_state,
         "summary": summary,
         "subtitle": subtitle,
+        "banner": active_banner,
         "updated_at": ref_now.isoformat(),
         "tracking_started_at": track_start.isoformat(),
         "last_incident": last_global,
@@ -752,15 +957,100 @@ async def get_user_servers_status(session: AsyncSession) -> dict[str, Any]:
     incidents = await list_incidents_overlapping(session, since_dt, limit=1000)
     raw_track = await get_system_setting(session, _TRACKING_STARTED_KEY, "")
     track_dt = _parse_iso_dt(raw_track) or ref_now
+    ui_config = await load_status_ui_config(session)
 
     payload = build_servers_status_from_rows(
         servers,
         incidents=incidents,
         tracking_started_at=track_dt,
+        ui_config=ui_config,
         now_dt=ref_now,
     )
     _status_cache = (mono_now, payload)
     return payload
+
+
+async def get_admin_servers_status_config(session: AsyncSession) -> dict[str, Any]:
+    """Return status UI config plus all editable status rows with real admin names."""
+    servers = await get_all_servers(session)
+    cfg = await load_status_ui_config(session)
+    hidden_keys = set(cfg["hidden_keys"])
+    maintenance_keys = set(cfg["maintenance_keys"])
+    custom_names: dict[str, str] = cfg["custom_names"]
+
+    active_servers = [s for s in servers if _is_server_lifecycle_active(s)]
+    enabled_eu_ids = {
+        int(s.id)
+        for s in active_servers
+        if get_server_role(s) == "eu_hub" and is_eu_hub_enabled(s)
+    }
+
+    rows: list[dict[str, Any]] = []
+    ru_states: list[str] = []
+    eu_states: list[str] = []
+    exit_rows: list[tuple[str, str, int, Any, str]] = []
+
+    from services.workers.node_monitor import get_server_monitor_state
+
+    for srv in active_servers:
+        role = get_server_role(srv)
+        mon = get_server_monitor_state(srv.id, srv)
+        st_key = _resolve_server_state(srv, mon, enabled_eu_ids)
+        if role == "ru_hub":
+            ru_states.append(st_key)
+        elif role == "eu_hub":
+            eu_states.append(st_key)
+        elif role == "exit_node" and _is_exit_visible(srv):
+            cc = _resolve_country_code(srv)
+            base_name = _COUNTRY_NAMES_RU.get(cc, "Локация")
+            exit_rows.append((base_name, cc, int(srv.id), srv, st_key))
+
+    infra_item = _build_infra_item(ru_states, eu_states)
+    if infra_item is not None:
+        rows.append({
+            "key": "infra",
+            "kind": "infra",
+            "server_id": None,
+            "admin_name": "Все RU / EU хабы",
+            "country_code": "",
+            "auto_name": "Инфраструктура подключения",
+            "custom_name": custom_names.get("infra", ""),
+            "hidden": "infra" in hidden_keys,
+            "mode": "maintenance" if "infra" in maintenance_keys else "auto",
+            "live_state": infra_item["state"],
+        })
+
+    exit_rows.sort(key=lambda item: (item[0], item[2]))
+    totals_by_name: dict[str, int] = {}
+    for base_name, _, _, _, _ in exit_rows:
+        totals_by_name[base_name] = totals_by_name.get(base_name, 0) + 1
+    seen_by_name: dict[str, int] = {}
+    for base_name, cc, srv_id, srv, st_key in exit_rows:
+        seen_by_name[base_name] = seen_by_name.get(base_name, 0) + 1
+        auto_name = (
+            f"{base_name} #{seen_by_name[base_name]}"
+            if totals_by_name[base_name] > 1
+            else base_name
+        )
+        item_key = f"exit:{srv_id}"
+        rows.append({
+            "key": item_key,
+            "kind": "exit",
+            "server_id": srv_id,
+            "admin_name": str(getattr(srv, "name", "") or f"Server #{srv_id}"),
+            "country_code": cc,
+            "auto_name": auto_name,
+            "custom_name": custom_names.get(item_key, ""),
+            "hidden": item_key in hidden_keys,
+            "mode": "maintenance" if item_key in maintenance_keys else "auto",
+            "live_state": st_key,
+        })
+
+    return {
+        "config": cfg,
+        "active_banner": resolve_active_banner(cfg, now_utc()),
+        "rows": rows,
+    }
 
 
 async def get_admin_servers_incidents(
@@ -795,8 +1085,17 @@ def format_servers_status_tg_html(payload: dict[str, Any]) -> str:
     summary = html.escape(str(payload.get("summary") or "Статус серверов"))
     items = payload.get("items") or []
     problem_items = [it for it in items if it.get("state") != "ok"]
-    lines = ["<b>Статус серверов</b>", summary, ""]
+    lines = ["<b>Статус серверов</b>", summary]
 
+    banner = payload.get("banner")
+    if isinstance(banner, dict) and banner.get("text"):
+        b_level = str(banner.get("level") or "warn")
+        b_icon = "⚠️" if b_level == "down" else ("🛠" if b_level == "warn" else "ℹ️")
+        b_ends = f" (до {html.escape(str(banner['ends_label']))})" if banner.get("ends_label") else ""
+        lines.append("")
+        lines.append(f"{b_icon} {html.escape(str(banner['text']))}{b_ends}")
+
+    lines.append("")
     if not items:
         lines.append("Список локаций пока пуст.")
     elif not problem_items:

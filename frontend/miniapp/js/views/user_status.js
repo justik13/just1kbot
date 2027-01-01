@@ -14,6 +14,29 @@ const _STATUS_ICONS = {
     maintenance: `<svg class="status-chip-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="8" y1="12" x2="16" y2="12"/></svg>`,
 };
 
+const _BANNER_ICONS = {
+    info: `<svg class="status-banner-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
+    warn: `<svg class="status-banner-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>`,
+    down: `<svg class="status-banner-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+};
+
+export function renderStatusBannerHtml(banner) {
+    if (!banner || typeof banner !== "object") return "";
+    const text = String(banner.text || "").trim();
+    if (!text) return "";
+    const level = banner.level === "down" ? "down" : (banner.level === "info" ? "info" : "warn");
+    const endsLabel = String(banner.ends_label || "").trim();
+    return `
+        <div class="status-banner is-${level}" role="${level === "down" ? "alert" : "status"}">
+            ${_BANNER_ICONS[level]}
+            <div class="status-banner-body">
+                <div class="status-banner-text">${escapeHtml(text)}</div>
+                ${endsLabel ? `<div class="status-banner-meta">До ${escapeHtml(endsLabel)}</div>` : ""}
+            </div>
+        </div>
+    `;
+}
+
 function _chipClass(state) {
     if (state === "ok") return "chip-ok";
     if (state === "down") return "chip-err";
@@ -139,7 +162,7 @@ export function renderUserStatusView(body, state, onBack) {
                 const exactTime = inc.started_at ? safeFormatDate(inc.started_at) : "";
                 return `
                     <div class="status-event-row">
-                        <div class="row" style="flex-wrap:nowrap;">
+                        <div class="status-event-head">
                             <span class="status-service-title">
                                 ${renderFlagHtml(flagSource, 18)}
                                 <span class="status-service-name">${escapeHtml(inc.name || "Локация")}</span>
@@ -157,6 +180,7 @@ export function renderUserStatusView(body, state, onBack) {
 
         body.innerHTML = `
             ${headerHtml}
+            ${renderStatusBannerHtml(data.banner)}
             <section class="status-summary status-summary-${escapeHtml(overall)}">
                 <div class="status-summary-head">
                     <span class="status-summary-dot" aria-hidden="true"></span>

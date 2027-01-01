@@ -2491,6 +2491,7 @@ details[open] > summary .disclosure-pill svg {
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-card);
     overflow: hidden;
+    flex-shrink: 0;
 }
 
 .device-item {
@@ -4408,6 +4409,15 @@ body.is-reordering * {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    flex-wrap: wrap;
+}
+
+.status-event-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
 }
 
 .status-service-title {
@@ -4421,9 +4431,144 @@ body.is-reordering * {
 }
 
 .status-service-name {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: break-word;
+    line-height: 1.3;
+}
+
+.status-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+}
+
+.status-banner.is-info {
+    border-color: rgba(255, 255, 255, 0.22);
+    background: var(--accent-white-soft);
+}
+
+.status-banner.is-warn {
+    border-color: rgba(251, 191, 36, 0.34);
+    background: var(--accent-amber-soft);
+    color: var(--accent-amber-ink);
+}
+
+.status-banner.is-down {
+    border-color: rgba(248, 113, 113, 0.34);
+    background: var(--accent-red-soft);
+    color: var(--accent-red-ink);
+}
+
+.status-banner-icon {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    margin-top: 1px;
+}
+
+.status-banner-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.status-banner-text {
+    overflow-wrap: break-word;
+}
+
+.status-banner-meta {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+.status-cfg-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+}
+
+.status-cfg-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.status-cfg-title {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.status-cfg-ends-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.status-cfg-ends-row .input {
+    flex: 1;
+    min-width: 0;
+}
+
+.status-cfg-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+}
+
+.status-cfg-row-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.status-cfg-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.status-cfg-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    cursor: pointer;
+    min-height: 36px;
+}
+
+.status-cfg-mode {
+    width: auto;
+    min-width: 132px;
+    flex-shrink: 0;
+}
+
+.status-cfg-label {
+    font-size: var(--text-xs);
+    color: var(--text-muted);
 }
 
 .status-chip-icon {
@@ -4614,7 +4759,8 @@ body.is-reordering * {
 }
 
 @media (pointer: coarse) {
-    .status-seg-btn {
+    .status-seg-btn,
+    .status-cfg-toggle {
         min-height: 44px;
     }
 }

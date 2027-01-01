@@ -494,3 +494,17 @@ class PromoDiscountSettingsPayload(BaseModel):
             raise ValueError("Необходимо передать хотя бы один параметр скидки")
         return self
 
+
+class StatusBannerPayload(BaseModel):
+    enabled: bool = False
+    level: Literal["info", "warn", "down"] = "warn"
+    text: str = Field(default="", max_length=240)
+    ends_at: str | None = Field(default=None, max_length=64)
+
+
+class ServersStatusConfigPayload(BaseModel):
+    hidden_keys: list[str] = Field(default_factory=list, max_length=200)
+    maintenance_keys: list[str] = Field(default_factory=list, max_length=200)
+    custom_names: dict[str, str] = Field(default_factory=dict)
+    banner: StatusBannerPayload = Field(default_factory=StatusBannerPayload)
+

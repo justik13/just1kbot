@@ -40,6 +40,8 @@ from bot.miniapp.admin_ops_handlers import (
     api_admin_payments_maintenance_post_handler,
     api_admin_promo_discount_post_handler,
     api_admin_servers_incidents_handler,
+    api_admin_servers_status_config_get_handler,
+    api_admin_servers_status_config_put_handler,
 )
 from bot.miniapp.admin_user_adjust_handlers import api_admin_user_adjust_handler
 from bot.miniapp.admin_users_handlers import (
@@ -235,6 +237,14 @@ def setup_miniapp_routes(app: web.Application) -> None:
     # Admin nodes & users
     app.router.add_get("/api/app/admin/nodes", api_admin_nodes_list_handler)
     app.router.add_get("/api/app/admin/servers-incidents", api_admin_servers_incidents_handler)
+    app.router.add_get(
+        "/api/app/admin/servers-status-config",
+        api_admin_servers_status_config_get_handler,
+    )
+    app.router.add_put(
+        "/api/app/admin/servers-status-config",
+        api_admin_servers_status_config_put_handler,
+    )
     app.router.add_post("/api/app/admin/nodes/refresh", api_admin_nodes_refresh_handler)
     app.router.add_get("/api/app/admin/incy-settings", api_admin_incy_get_handler)
     app.router.add_put("/api/app/admin/incy-settings", api_admin_incy_put_handler)

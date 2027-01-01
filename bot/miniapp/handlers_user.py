@@ -393,6 +393,10 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
         maint_val = await get_system_setting(session, "payments_maintenance_enabled", "false")
         payments_maintenance = str(maint_val).strip().lower() in ("1", "true", "yes", "on")
 
+        from services.server_status_service import get_active_status_banner
+
+        status_banner = await get_active_status_banner(session, now_dt=now)
+
         raw_mtproto = await get_system_setting(session, "mtproto_proxy_url", "")
         tg_proxy_url = str(raw_mtproto).strip() if raw_mtproto and str(raw_mtproto).strip() else None
 
@@ -472,6 +476,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
             "financial_hold": bool(getattr(user, "financial_hold", False)),
             "topup_blocked": bool(getattr(user, "topup_blocked", False)),
             "payments_maintenance": payments_maintenance,
+            "status_banner": status_banner,
             "support": {
                 "support_url": support_url,
                 "tos_url": TOS_AGREEMENT_URL,
