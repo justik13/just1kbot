@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from aiohttp import web
 
 from services.miniapp_auth_service import (
@@ -10,6 +12,8 @@ from services.miniapp_auth_service import (
     authenticate_miniapp_request,
 )
 from utils.http_rate_limiter import HttpRateLimiter, get_trusted_client_ip
+
+logger = logging.getLogger(__name__)
 
 _api_rate_limiter = HttpRateLimiter(rate_per_minute=120.0, burst=30, max_entries=2000)
 _asset_rate_limiter = HttpRateLimiter(rate_per_minute=600.0, burst=150, max_entries=2000)
@@ -83,6 +87,11 @@ async def require_admin_user(
         return None, err_resp
 
     if not ctx.is_admin:
+        logger.warning(
+            "Mini App admin access denied: telegram_id=%s path=%s",
+            ctx.telegram_id,
+            request.path,
+        )
         return None, web.json_response(
             {"ok": False, "error": "Access denied"},
             status=403,

@@ -1,12 +1,13 @@
 """Standalone legal compliance audit script for user-facing texts and templates.
 
-Enforces project rules (GEMINI.md Rule 5 and Rule 10) to protect YooKassa merchant
+Enforces project rules (GEMINI.md §2) to protect YooKassa merchant
 account from suspension due to forbidden vocabulary (VPN, bypass, whitelists, etc.).
 """
 
 from __future__ import annotations
 
 import ast
+import importlib
 import os
 from pathlib import Path
 import re
@@ -58,12 +59,45 @@ FORBIDDEN_USER_WORDING: tuple[str, ...] = (
     "amneziawg",
     "amneziavpn",
     "defaultvpn",
+    "no-logs",
+    "без логов",
+    "антиблок",
 )
 
 _CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
+_CYRILLIC_BS_RE = re.compile(r"(?<![A-Za-zА-Яа-яЁё])БС(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)
 _WHITELIST_INFLECTION_RE = re.compile(r"бел\w*\s+спис\w*", re.IGNORECASE)
-_PURE_IDENTIFIER_RE = re.compile(r"^[a-zA-Z0-9_./:-]+$")
 _PROTOCOLS = ("vless", "xray", "wireguard", "amnezia", "amneziawg")
+_STANDALONE_FORBIDDEN_PROTOCOLS = frozenset((*_PROTOCOLS, "awg"))
+_COMPOUND_IDENT_RE = re.compile(r"^[a-zA-Z0-9]+(?:[_.][a-zA-Z0-9]+)+$")
+
+# Admin-only Telegram alert constants that legitimately reference internal
+# infrastructure terms (xray / reverse-proxy ingress). All other compliance
+# rules (VPN, ВПН, LTE, whitelist, БС, vless, etc.) remain enforced on them.
+_ADMIN_ALERT_TECH_ALLOWLIST: dict[str, frozenset[str]] = {
+    "bot.texts.runtime.alerts": frozenset({
+        "ALERT_INGRESS_PROBLEM",
+        "ALERT_INGRESS_RESTORED",
+        "ALERT_INGRESS_PROBLEM_REMINDER",
+    }),
+}
+
+# Admin/internal Python modules where compound snake_case/dotted technical
+# identifiers (e.g. JSON key "monthly_vless_bytes") are allowed while bare
+# protocol names ("vless", "xray", etc.) remain forbidden.
+_INTERNAL_PYTHON_TARGETS = frozenset({
+    "services/admin_nodes_service.py",
+    "services/admin_tools_service.py",
+    "services/topology_sync_service.py",
+    "services/vless_subscription_service.py",
+    "config/constants.py",
+})
+
+# Exact module-level compliance pattern definitions whose string literals are
+# intentionally forbidden-word matchers, not user-facing text.
+_COMPLIANCE_MATCHER_CONSTANTS: dict[str, frozenset[str]] = {
+    "services/promo_discount.py": frozenset({"_PROMO_LABEL_FORBIDDEN_PATTERNS"}),
+}
 
 _USER_STRING_CALL_NAMES = frozenset({
     "ValueError",
@@ -83,6 +117,7 @@ def _check_text_compliance(
     *,
     strict_checkout: bool = False,
     allow_identifier_only: bool = False,
+    allow_admin_infra_terms: bool = False,
 ) -> list[str]:
     violations: list[str] = []
     if not text_val:
@@ -95,6 +130,8 @@ def _check_text_compliance(
         violations.append(f"[{label}] Contains forbidden 'ВПН'")
     if re.search(r"(?<![A-Za-z0-9])LTE(?![A-Za-z0-9])", clean, re.IGNORECASE):
         violations.append(f"[{label}] Contains forbidden 'LTE'")
+    if _CYRILLIC_BS_RE.search(clean):
+        violations.append(f"[{label}] Contains forbidden 'БС'")
     for phrase in FORBIDDEN_USER_WORDING:
         if phrase == "LTE":
             continue
@@ -104,25 +141,45 @@ def _check_text_compliance(
         violations.append(f"[{label}] Contains forbidden whitelist inflection")
 
     clean_no_placeholders = re.sub(r"\{[a-zA-Z0-9_]*\}", "", clean).lower()
-    is_pure_ident = allow_identifier_only and bool(_PURE_IDENTIFIER_RE.match(text_val.strip()))
+    stripped_ident = text_val.strip()
+    is_pure_ident = (
+        allow_identifier_only
+        and stripped_ident.lower() not in _STANDALONE_FORBIDDEN_PROTOCOLS
+        and bool(_COMPOUND_IDENT_RE.match(stripped_ident))
+    )
     if not is_pure_ident:
         for proto in _PROTOCOLS:
+            if allow_admin_infra_terms and proto == "xray":
+                continue
             if proto in clean_no_placeholders:
                 violations.append(f"[{label}] Exposes forbidden protocol name: {proto!r}")
         if re.search(r"\bawg\b", clean_no_placeholders):
             violations.append(f"[{label}] Exposes forbidden protocol name: 'awg'")
 
-    if "прокси" in low:
+    if not allow_admin_infra_terms and "прокси" in low:
         violations.append(f"[{label}] Contains forbidden 'прокси'")
 
     if strict_checkout and "обход" in low:
         violations.append(f"[{label}] Checkout description contains forbidden 'обход'")
+    if strict_checkout and "пополнение" in low:
+        violations.append(f"[{label}] Checkout description contains forbidden 'пополнение'")
 
     return violations
 
 
-def _collect_docstring_and_logger_ids(tree: ast.AST) -> tuple[set[int], set[int]]:
+def _collect_skip_node_ids(tree: ast.AST, rel_path: str) -> set[int]:
     skip_ids: set[int] = set()
+    matcher_consts = _COMPLIANCE_MATCHER_CONSTANTS.get(rel_path, frozenset())
+    if matcher_consts and isinstance(tree, ast.Module):
+        for stmt in tree.body:
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                if stmt.value is not None and any(
+                    isinstance(t, ast.Name) and t.id in matcher_consts for t in targets
+                ):
+                    for sub in ast.walk(stmt.value):
+                        if isinstance(sub, (ast.Constant, ast.JoinedStr)):
+                            skip_ids.add(id(sub))
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if (
@@ -143,7 +200,7 @@ def _collect_docstring_and_logger_ids(tree: ast.AST) -> tuple[set[int], set[int]
                 for sub in ast.walk(node):
                     if isinstance(sub, (ast.Constant, ast.JoinedStr)):
                         skip_ids.add(id(sub))
-    return skip_ids, set()
+    return skip_ids
 
 
 def _joined_str_text(node: ast.JoinedStr) -> str:
@@ -156,7 +213,7 @@ def _joined_str_text(node: ast.JoinedStr) -> str:
     return "".join(parts)
 
 
-def _extract_python_user_strings(fpath: Path) -> list[tuple[int, str, bool]]:
+def _extract_python_user_strings(fpath: Path, rel_path: str = "") -> list[tuple[int, str, bool]]:
     """Extract (lineno, text, is_checkout_desc) for user-facing strings in a Python file."""
     try:
         source = fpath.read_text(encoding="utf-8")
@@ -164,7 +221,7 @@ def _extract_python_user_strings(fpath: Path) -> list[tuple[int, str, bool]]:
     except Exception:
         return []
 
-    skip_ids, _ = _collect_docstring_and_logger_ids(tree)
+    skip_ids = _collect_skip_node_ids(tree, rel_path)
     desc_node_ids: set[int] = set()
     user_call_node_ids: set[int] = set()
 
@@ -237,26 +294,36 @@ def _iter_nested_strings(val: object, prefix: str) -> list[tuple[str, str]]:
     return []
 
 
-def _collect_user_texts() -> list[tuple[str, str]]:
-    from bot.texts import backend
-    from bot.texts.runtime import notifications
-
-    results: list[tuple[str, str]] = []
-    for mod, mod_name in ((backend, "bot.texts.backend"), (notifications, "bot.texts.runtime.notifications")):
+def _collect_user_texts() -> list[tuple[str, str, bool]]:
+    texts_dir = REPO_ROOT / "bot" / "texts"
+    results: list[tuple[str, str, bool]] = []
+    if not texts_dir.exists():
+        return results
+    for py_file in sorted(texts_dir.rglob("*.py")):
+        if py_file.name == "__init__.py":
+            continue
+        rel_parts = py_file.relative_to(REPO_ROOT).with_suffix("").parts
+        mod_name = ".".join(rel_parts)
+        mod = importlib.import_module(mod_name)
+        allowed_admin_keys = _ADMIN_ALERT_TECH_ALLOWLIST.get(mod_name, frozenset())
         for name in dir(mod):
             if name.isupper() and not name.startswith("_") and not name.startswith("ADMIN_"):
                 val = getattr(mod, name)
-                results.extend(_iter_nested_strings(val, f"{mod_name}.{name}"))
+                allow_admin_infra = name in allowed_admin_keys
+                for key, text_val in _iter_nested_strings(val, f"{mod_name}.{name}"):
+                    results.append((key, text_val, allow_admin_infra))
     return results
 
 
 def run_audit() -> list[str]:
     violations: list[str] = []
 
-    # 1. Audit user-facing text catalogue
+    # 1. Audit user-facing text catalogue (all bot/texts/ modules, incl. alerts.py)
     user_texts = _collect_user_texts()
-    for key, text_val in user_texts:
-        violations.extend(_check_text_compliance(key, text_val))
+    for key, text_val, allow_admin_infra in user_texts:
+        violations.extend(
+            _check_text_compliance(key, text_val, allow_admin_infra_terms=allow_admin_infra)
+        )
 
     # 2. Audit checkout descriptions (YooKassa strict compliance)
     from bot import texts
@@ -274,7 +341,7 @@ def run_audit() -> list[str]:
         if not t_dir.exists():
             continue
         for fpath in sorted(t_dir.rglob("*")):
-            if fpath.suffix in (".html", ".js", ".css"):
+            if fpath.suffix in (".html", ".js", ".css", ".svg", ".json", ".webmanifest"):
                 try:
                     content = fpath.read_text(encoding="utf-8")
                 except Exception:
@@ -295,16 +362,17 @@ def run_audit() -> list[str]:
                 rel_path = fpath.relative_to(REPO_ROOT).as_posix()
                 violations.extend(_check_text_compliance(rel_path, clean_content))
 
-    # 3b. Audit Caddyfile user-facing error pages / responses
-    caddyfile_path = REPO_ROOT / "Caddyfile"
-    if caddyfile_path.exists():
-        try:
-            content = caddyfile_path.read_text(encoding="utf-8")
-        except Exception:
-            content = ""
-        if content:
-            rel_path = caddyfile_path.relative_to(REPO_ROOT).as_posix()
-            violations.extend(_check_text_compliance(rel_path, content))
+    # 3b. Audit Caddyfile and Caddyfile.ci user-facing error pages / responses
+    for caddy_name in ("Caddyfile", "Caddyfile.ci"):
+        caddyfile_path = REPO_ROOT / caddy_name
+        if caddyfile_path.exists():
+            try:
+                content = caddyfile_path.read_text(encoding="utf-8")
+            except Exception:
+                content = ""
+            if content:
+                rel_path = caddyfile_path.relative_to(REPO_ROOT).as_posix()
+                violations.extend(_check_text_compliance(rel_path, content))
 
     # 3c. Audit single-source guides JSON
     guides_json_path = REPO_ROOT / "config" / "guides_data.json"
@@ -333,7 +401,8 @@ def run_audit() -> list[str]:
     bot_dir = REPO_ROOT / "bot"
     if bot_dir.exists():
         for py_file in sorted(bot_dir.rglob("*.py")):
-            if "texts" not in py_file.relative_to(bot_dir).parts:
+            rel_parts = py_file.relative_to(bot_dir).parts
+            if "texts" not in rel_parts or py_file.name == "__init__.py":
                 python_targets.append(py_file)
     for rel in (
         "services/broadcast_service.py",
@@ -342,12 +411,21 @@ def run_audit() -> list[str]:
         "services/order_notifications.py",
         "services/order_service.py",
         "services/admin_tools_service.py",
+        "services/admin_nodes_service.py",
+        "services/promo_discount.py",
+        "services/referral_bonus.py",
         "services/subscription.py",
+        "services/subscription_ui_config.py",
+        "services/topology_sync_service.py",
+        "services/vless_subscription_service.py",
         "services/white_internet_service.py",
         "services/fulfillment_service.py",
         "services/workers/traffic.py",
         "services/workers/notifications.py",
         "services/workers/credit_notifications.py",
+        "config/constants.py",
+        "config/tariffs.py",
+        "integrations/payment_gateways/yookassa.py",
     ):
         p = REPO_ROOT / rel
         if p.exists() and p not in python_targets:
@@ -355,13 +433,16 @@ def run_audit() -> list[str]:
 
     for fpath in python_targets:
         rel_path = fpath.relative_to(REPO_ROOT).as_posix()
-        for lineno, text_val, is_desc in _extract_python_user_strings(fpath):
+        allow_compound_ident = (
+            fpath.name.startswith("admin_") or rel_path in _INTERNAL_PYTHON_TARGETS
+        )
+        for lineno, text_val, is_desc in _extract_python_user_strings(fpath, rel_path=rel_path):
             violations.extend(
                 _check_text_compliance(
                     f"{rel_path}:{lineno}",
                     text_val,
-                    strict_checkout=is_desc and fpath.name == "order_service.py",
-                    allow_identifier_only=True,
+                    strict_checkout=is_desc and fpath.name in {"order_service.py", "yookassa.py"},
+                    allow_identifier_only=allow_compound_ident,
                 )
             )
 
@@ -369,7 +450,7 @@ def run_audit() -> list[str]:
 
 
 def main() -> int:
-    print("Running legal compliance stop-word audit (GEMINI.md Rule 5 & 10)...")
+    print("Running legal compliance stop-word audit (GEMINI.md §2)...")
     violations = run_audit()
     if violations:
         print(f"\n[FAIL] Found {len(violations)} compliance violation(s):", file=sys.stderr)

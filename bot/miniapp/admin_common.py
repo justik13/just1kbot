@@ -113,7 +113,7 @@ def safe_admin_error_response(
     if isinstance(exc, (white_internet_repo.WhiteInternetError, ValueError, LookupError)):
         msg = str(exc).strip() or default_msg
         return web.json_response({"ok": False, "error": msg}, status=status)
-    logger.warning("Unexpected admin handler error (%s): %s", type(exc).__name__, exc)
+    logger.warning("Unexpected admin handler error (%s): %s", type(exc).__name__, exc, exc_info=True)
     return web.json_response({"ok": False, "error": default_msg}, status=status)
 
 

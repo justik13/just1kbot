@@ -920,6 +920,7 @@ async def send_rich_refund_admin_alert(
             "\n<i>Доступ и баланс НЕ изменялись автоматически. "
             "Откройте карточку пользователя или заказ для ручного решения.</i>"
         )
+        lines.append("<i>Проверьте аннулирование чека в «Мой налог».</i>")
 
         refund_text = "\n".join(lines)
         query_val = str(order_id or payment_id or refund_id or "")
