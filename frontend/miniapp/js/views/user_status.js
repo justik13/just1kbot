@@ -3,6 +3,7 @@ import {
     escapeHtml,
     formatRelativeTime,
     parseDate,
+    pluralRu,
     renderFlagHtml,
     safeFormatDate,
 } from "../ui.js?v=2.8.0";
@@ -57,36 +58,24 @@ function _formatPct(val, winKey, observedUnits) {
     return pctText;
 }
 
-function _pluralRu(n, one, few, many) {
-    const abs = Math.abs(n) % 100;
-    const last = abs % 10;
-    if (abs > 10 && abs < 20) return many;
-    if (last > 1 && last < 5) return few;
-    if (last === 1) return one;
-    return many;
-}
+const _AUTO_REFRESH_INTERVAL_MS = 120_000;
+let _activeStatusCleanup = null;
 
 function _formatUpdatedLabel(iso, nowMs = Date.now()) {
-    if (!iso) return "";
-    const d = parseDate(iso);
+    const d = iso ? parseDate(iso) : null;
     if (!d) return "";
     const diffSec = Math.floor((nowMs - d.getTime()) / 1000);
-    if (diffSec <= -120) return `Обновлено ${formatRelativeTime(iso, nowMs)}`;
-    if (diffSec < 1) return "Обновлено только что";
-    if (diffSec < 60) {
-        return `Обновлено ${diffSec} ${_pluralRu(diffSec, "секунду", "секунды", "секунд")} назад`;
+    if (diffSec >= 1 && diffSec < 60) {
+        return `Обновлено ${diffSec} ${pluralRu(diffSec, ["секунду", "секунды", "секунд"])} назад`;
     }
     return `Обновлено ${formatRelativeTime(iso, nowMs)}`;
 }
 
 export function renderUserStatusView(body, state, onBack) {
-    if (typeof body._statusCleanup === "function") {
-        body._statusCleanup();
-    }
+    if (_activeStatusCleanup) _activeStatusCleanup();
     if (!state.statusRange) state.statusRange = "30d";
     if (!state.statusSelectedBar) state.statusSelectedBar = {};
 
-    const _AUTO_REFRESH_INTERVAL_MS = 120_000;
     let statusData = null;
     let loadError = "";
     let loading = false;
@@ -103,11 +92,15 @@ export function renderUserStatusView(body, state, onBack) {
             tickTimerId = null;
         }
         document.removeEventListener("visibilitychange", onVisibilityChange);
-        if (body._statusCleanup === cleanup) {
-            delete body._statusCleanup;
-        }
+        if (_activeStatusCleanup === cleanup) _activeStatusCleanup = null;
     };
-    body._statusCleanup = cleanup;
+    _activeStatusCleanup = cleanup;
+
+    const isAlive = () => {
+        if (!disposed && body.isConnected && state.tab === "status") return true;
+        cleanup();
+        return false;
+    };
 
     const handleBack = () => {
         cleanup();
@@ -115,20 +108,22 @@ export function renderUserStatusView(body, state, onBack) {
     };
 
     const updateFooterLabel = () => {
-        if (disposed || !body.isConnected || state.tab !== "status") return;
+        if (!isAlive() || !statusData) return;
         const labelEl = body.querySelector("#statusUpdatedLabel");
         if (!labelEl) return;
-        const text = _formatUpdatedLabel(statusData && statusData.updated_at);
-        if (labelEl.textContent !== text) {
-            labelEl.textContent = text;
+        const text = _formatUpdatedLabel(statusData.updated_at);
+        if (labelEl.textContent !== text) labelEl.textContent = text;
+    };
+
+    const maybeAutoRefresh = () => {
+        if (!isAlive() || document.hidden || loading || !statusData) return;
+        if ((Date.now() - lastFetchAt) >= _AUTO_REFRESH_INTERVAL_MS) {
+            void fetchStatus(true);
         }
     };
 
     const renderContent = () => {
-        if (disposed || !body.isConnected || state.tab !== "status") {
-            cleanup();
-            return;
-        }
+        if (!isAlive()) return;
 
         const winKey = state.statusRange === "24h" ? "24h" : "30d";
         const headerHtml = `
@@ -157,7 +152,7 @@ export function renderUserStatusView(body, state, onBack) {
                 </section>
             `;
             body.querySelector("#statusBackBtn")?.addEventListener("click", handleBack);
-            body.querySelector("#statusRefreshBtn")?.addEventListener("click", () => void fetchStatus({ silent: false }));
+            body.querySelector("#statusRefreshBtn")?.addEventListener("click", () => void fetchStatus(false));
             return;
         }
 
@@ -320,68 +315,44 @@ export function renderUserStatusView(body, state, onBack) {
         }
     };
 
-    const fetchStatus = async ({ silent = false } = {}) => {
-        if (disposed || loading) return;
+    const fetchStatus = async (silent = false) => {
+        if (!isAlive() || loading) return;
         loading = true;
         loadError = "";
         lastFetchAt = Date.now();
-        if (!silent) {
-            renderContent();
-        }
+        if (!silent) renderContent();
         let hasNewData = false;
         try {
             const nextData = await api.getServersStatus();
-            if (disposed || !body.isConnected || state.tab !== "status") {
-                cleanup();
-                return;
-            }
+            if (!isAlive()) return;
             statusData = nextData;
             hasNewData = true;
-            lastFetchAt = Date.now();
         } catch (err) {
-            if (disposed || !body.isConnected || state.tab !== "status") {
-                cleanup();
-                return;
-            }
-            lastFetchAt = Date.now();
+            if (!isAlive()) return;
             if (!statusData) {
                 loadError = (err && err.message) || "Не удалось обновить статус";
             }
         } finally {
+            lastFetchAt = Date.now();
             loading = false;
-            if (!disposed && body.isConnected && state.tab === "status") {
-                if (!silent || hasNewData || loadError) {
-                    renderContent();
-                }
-            } else {
-                cleanup();
+            if (isAlive() && (!silent || hasNewData || loadError)) {
+                renderContent();
             }
         }
     };
 
     const onVisibilityChange = () => {
-        if (disposed || !body.isConnected || state.tab !== "status") {
-            cleanup();
-            return;
-        }
-        if (document.hidden) return;
+        if (!isAlive() || document.hidden) return;
         updateFooterLabel();
-        if (!loading && (Date.now() - lastFetchAt) >= _AUTO_REFRESH_INTERVAL_MS) {
-            void fetchStatus({ silent: true });
-        }
+        maybeAutoRefresh();
     };
 
-    tickTimerId = window.setInterval(() => {
-        if (disposed || !body.isConnected || state.tab !== "status") {
-            cleanup();
-            return;
-        }
+    tickTimerId = setInterval(() => {
+        if (!isAlive()) return;
         updateFooterLabel();
-        if (!document.hidden && !loading && (Date.now() - lastFetchAt) >= _AUTO_REFRESH_INTERVAL_MS) {
-            void fetchStatus({ silent: true });
-        }
+        maybeAutoRefresh();
     }, 1000);
     document.addEventListener("visibilitychange", onVisibilityChange);
 
-    void fetchStatus({ silent: false });
+    void fetchStatus(false);
 }

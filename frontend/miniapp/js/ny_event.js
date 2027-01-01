@@ -10,11 +10,12 @@ import {
     formatGenitiveMonthYear,
     formatTrafficGb,
     openExternalLink,
+    pluralRu,
     setOverlayBackButton,
     showToast,
 } from "./ui.js?v=2.8.0";
 
-export { formatGenitiveMonthYear, formatTrafficGb };
+export { formatGenitiveMonthYear, formatTrafficGb, pluralRu };
 
 const GIFT_ASSET_URL = "/app/assets/img/ny_gift_3d.jpg?v=2.8.0";
 const SNOW_STORAGE_KEY = "j1k_ny2026_snow_enabled";
@@ -49,15 +50,6 @@ export function getNewYearCountdown(nextYear, now = new Date()) {
         label: `До ${targetYear}: ${days} ${pluralRu(days, ["день", "дня", "дней"])}`,
         heading: `С наступающим ${targetYear} годом`,
     };
-}
-
-export function pluralRu(n, forms) {
-    const abs = Math.abs(Math.round(Number(n) || 0));
-    const mod10 = abs % 10;
-    const mod100 = abs % 100;
-    if (mod10 === 1 && mod100 !== 11) return forms[0];
-    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return forms[1];
-    return forms[2];
 }
 
 function _prefersReducedMotion() {
