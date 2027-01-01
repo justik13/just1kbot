@@ -131,6 +131,12 @@ _ADMIN_ONLY_JS_ASSETS = frozenset({
     "js/views/user_detail_history.js",
 })
 
+
+def _is_admin_only_js_asset(canonical_rel: str) -> bool:
+    return canonical_rel in _ADMIN_ONLY_JS_ASSETS or (
+        canonical_rel.startswith("js/views/admin_") and canonical_rel.endswith(".js")
+    )
+
 _PRIVATE_NO_STORE_HEADERS = {
     "Cache-Control": "private, no-store, no-cache, must-revalidate",
     "Pragma": "no-cache",
@@ -220,7 +226,7 @@ async def miniapp_asset_handler(request: web.Request) -> web.Response:
         if FRONTEND_DIR not in target.parents or not target.is_file():
             return web.Response(status=404, text="Not Found")
         canonical_rel = target.relative_to(FRONTEND_DIR).as_posix()
-        if canonical_rel in _ADMIN_ONLY_JS_ASSETS:
+        if _is_admin_only_js_asset(canonical_rel):
             if not has_valid_admin_assets_cookie(request):
                 return web.Response(status=404, text="Not Found", headers=_PRIVATE_NO_STORE_HEADERS)
             is_admin_asset = True

@@ -533,7 +533,7 @@ def _merge_intervals(intervals: list[tuple[datetime, datetime]]) -> list[tuple[d
 
 def _opaque_exit_key(server_id: int) -> str:
     """Derive a stable non-reversible key for user-facing exit rows (hides DB server IDs)."""
-    secret = (get_settings().BOT_TOKEN or "just1k-status").encode("utf-8")
+    secret = get_settings().BOT_TOKEN.encode("utf-8")
     digest = hmac.new(
         secret,
         f"status-exit:v1:{int(server_id)}".encode("utf-8"),

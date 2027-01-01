@@ -1299,7 +1299,7 @@ async def api_me_handler(request: web.Request) -> web.Response:
         },
     })
     if ctx.is_admin:
-        set_admin_assets_cookie(resp, request, ctx.telegram_id)
+        set_admin_assets_cookie(resp, request, ctx.telegram_id, auth_date=ctx.auth_date)
     else:
         clear_admin_assets_cookie(resp, request)
     return resp

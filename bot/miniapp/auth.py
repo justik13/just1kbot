@@ -11,6 +11,7 @@ from aiohttp import web
 
 from config.settings import get_settings
 from services.miniapp_auth_service import (
+    DEFAULT_INIT_DATA_MAX_AGE_SECONDS,
     InitDataExpiredError,
     MiniAppUserContext,
     authenticate_miniapp_request,
@@ -22,7 +23,6 @@ logger = logging.getLogger(__name__)
 
 ADMIN_ASSETS_COOKIE_NAME = "j1k_admin_assets"
 ADMIN_ASSETS_COOKIE_PATH = "/app/assets/"
-ADMIN_ASSETS_COOKIE_TTL_SEC = 3600
 
 # Users in RF often share exit_node / CGNAT IPs, so keep the pre-auth IP cap generous
 # and enforce tighter limits per authenticated Telegram user (with higher headroom for admins).
@@ -142,18 +142,28 @@ def set_admin_assets_cookie(
     response: web.StreamResponse,
     request: web.Request,
     telegram_id: int,
+    *,
+    auth_date: int | None = None,
 ) -> None:
-    """Issue a short-lived HttpOnly HMAC cookie authorizing admin-only JS asset requests."""
+    """Issue an HttpOnly HMAC cookie matching initData lifetime for admin-only JS assets."""
     bot_token = get_settings().BOT_TOKEN
     if not bot_token:
         return
-    exp = int(time.time()) + ADMIN_ASSETS_COOKIE_TTL_SEC
+    now_ts = int(time.time())
+    exp = (
+        int(auth_date) + DEFAULT_INIT_DATA_MAX_AGE_SECONDS
+        if auth_date is not None
+        else now_ts + DEFAULT_INIT_DATA_MAX_AGE_SECONDS
+    )
+    max_age = exp - now_ts
+    if max_age <= 0:
+        return
     token = _sign_admin_assets_token(telegram_id, exp, bot_token)
     is_https = _is_https_request(request)
     response.set_cookie(
         ADMIN_ASSETS_COOKIE_NAME,
         token,
-        max_age=ADMIN_ASSETS_COOKIE_TTL_SEC,
+        max_age=max_age,
         path=ADMIN_ASSETS_COOKIE_PATH,
         httponly=True,
         secure=is_https,
@@ -182,7 +192,11 @@ def has_valid_admin_assets_cookie(request: web.Request) -> bool:
     if len(parts) != 3:
         return False
     tid_raw, exp_raw, sig = parts
-    if not tid_raw.isdigit() or not exp_raw.isdigit() or not sig:
+    if (
+        not (tid_raw.isascii() and tid_raw.isdigit())
+        or not (exp_raw.isascii() and exp_raw.isdigit())
+        or not sig
+    ):
         return False
     tid = int(tid_raw)
     exp = int(exp_raw)
