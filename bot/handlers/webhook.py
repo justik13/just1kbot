@@ -27,6 +27,10 @@ from utils.http_rate_limiter import get_trusted_client_ip
 logger = logging.getLogger(__name__)
 
 
+def _is_ci_test_mode() -> bool:
+    return os.getenv("CI_TEST_MODE", "false").lower() in {"1", "true", "yes", "on"}
+
+
 def _is_yookassa_ip(ip: str) -> bool:
     try:
         client_ip = ipaddress.ip_address(ip)
@@ -136,7 +140,7 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
     if (
         event == "payment.succeeded"
         and payment_external_id
-        and os.getenv("CI_TEST_MODE", "false").lower() not in {"1", "true", "yes", "on"}
+        and not _is_ci_test_mode()
     ):
         from integrations.payment_gateways.factory import get_payment_gateway
 
@@ -203,21 +207,52 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
     elif (
         event == "payment.canceled"
         and payment_external_id
-        and os.getenv("CI_TEST_MODE", "false").lower() not in {"1", "true", "yes", "on"}
+        and not _is_ci_test_mode()
     ):
         from integrations.payment_gateways.factory import get_payment_gateway
 
         gateway = get_payment_gateway("yookassa")
-        c_res = await gateway.check_payment_status(payment_external_id)
-        if c_res.is_temporary_error:
+        c_res = await gateway.verify_canceled_webhook(payment_external_id)
+        if c_res.outcome == "retry_timeout":
             logger.warning(
-                "[%s] YooKassa status verification error for canceled %s (status=%s), returning 503",
+                "[%s] YooKassa status verification timed out (>4.5s) for canceled %s, returning 503",
+                request_id,
+                payment_external_id,
+            )
+            return web.Response(status=503, text="Payment verification timed out")
+        if c_res.outcome == "retry_temp":
+            logger.warning(
+                "[%s] YooKassa status verification temporary error for canceled %s (status=%s), returning 503",
                 request_id,
                 payment_external_id,
                 c_res.status_str,
             )
+            return web.Response(status=503, text="Payment verification temporarily unavailable")
+        if c_res.outcome == "retry_pending":
+            logger.warning(
+                "[%s] YooKassa payment %s still %s via API on payment.canceled webhook, returning 503",
+                request_id,
+                payment_external_id,
+                c_res.status_str,
+            )
+            return web.Response(status=503, text="Payment cancellation confirmation pending")
+        if c_res.outcome == "retry_network":
+            logger.warning(
+                "[%s] YooKassa status verification network error for canceled %s: %s",
+                request_id,
+                payment_external_id,
+                c_res.detail,
+            )
             return web.Response(status=503, text="Payment verification unavailable")
-        if not c_res.is_canceled:
+        if c_res.outcome == "retry_error":
+            logger.error(
+                "[%s] Unexpected YooKassa status verification error for canceled %s: %s",
+                request_id,
+                payment_external_id,
+                c_res.detail,
+            )
+            return web.Response(status=500, text="Payment verification error")
+        if c_res.outcome == "reject_status":
             logger.warning(
                 "[%s] [SECURITY] YooKassa payment %s not confirmed canceled by API (status=%s)",
                 request_id,

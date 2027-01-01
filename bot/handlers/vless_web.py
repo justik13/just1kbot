@@ -1204,7 +1204,8 @@ async def serve_unified_subscription_feed(
             wi_device_limit=wi_limit if wi_active else 0,
             std_device_limit=std_limit if std_active else 0,
         )
-        current_dev_info = next((d for d in devices_list if d.get("hwid") == raw_hwid), None)
+        normalized_hwid = user_devices_repo.normalize_hwid(raw_hwid)
+        current_dev_info = next((d for d in devices_list if d.get("hwid") == normalized_hwid), None)
         is_std_assigned = bool(std_active and current_dev_info and current_dev_info.get("is_std_assigned"))
         is_bi_assigned = bool(wi_active and current_dev_info and current_dev_info.get("is_bi_assigned"))
         is_bi_explicitly_disabled = bool(

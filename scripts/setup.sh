@@ -150,7 +150,7 @@ check_existing_install() {
                     DOMAIN="$(grep -E '^DOMAIN=' "${PROJECT_DIR}/.env" | cut -d'=' -f2- | tr -d \"\' || echo '')"
                     local raw_token
                     raw_token="$(grep -E '^BOT_TOKEN=' "${PROJECT_DIR}/.env" | cut -d'=' -f2- | tr -d \"\' || echo '')"
-                    if [[ -n "$raw_token" ]]; then
+                    if [[ "$raw_token" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; then
                         local me_resp
                         me_resp=$(printf 'url = "https://api.telegram.org/bot%s/getMe"\n' "$raw_token" | curl -s --max-time 5 -K - 2>/dev/null || true)
                         BOT_USERNAME=$(echo "$me_resp" | grep -o '"username":"[^"]*' | cut -d'"' -f4 2>/dev/null || echo "bot")

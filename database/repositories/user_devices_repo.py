@@ -24,11 +24,14 @@ from utils.datetime_helpers import now_utc
 logger = logging.getLogger(__name__)
 
 
-def _normalize_hwid(hwid: str) -> str:
+def normalize_hwid(hwid: str) -> str:
     raw = str(hwid or "").strip()
     if len(raw) > 128:
         return f"sha256:{hashlib.sha256(raw.encode('utf-8')).hexdigest()}"
     return raw
+
+
+_normalize_hwid = normalize_hwid
 
 
 def calculate_daily_churn_limit(effective_limit: int) -> int:

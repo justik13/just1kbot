@@ -11,11 +11,17 @@ import os
 import re
 import ssl
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 
 from utils.logging_security import sanitize_short
-from utils.security import SafeResolver, allow_local_networks
+from utils.security import (
+    SafeResolver,
+    _allow_local_http,
+    _host_is_localish,
+    allow_local_networks,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -222,14 +228,17 @@ class XrayNodeClient:
         parse_error_json: bool = False,
     ) -> tuple[int, Any, str | None]:
         safe_url = _sanitize_url(url)
-        parsed_url = aiohttp.client.URL(url) if hasattr(aiohttp, "client") else None
-        scheme = (parsed_url.scheme if parsed_url is not None else "").lower()
+        try:
+            parsed_url = urlsplit(url)
+        except ValueError:
+            return 0, None, f"Refusing malformed node API URL: {safe_url}"
+        scheme = (parsed_url.scheme or "").lower()
+        host_l = (parsed_url.hostname or "").lower()
         if scheme != "https":
-            host_l = (parsed_url.host if parsed_url is not None else "") or ""
-            from utils.security import _allow_local_http
-            if not (scheme == "http" and _allow_local_http() and host_l.lower() in {"127.0.0.1", "localhost", "::1"}):
+            if not (scheme == "http" and _allow_local_http() and _host_is_localish(host_l)):
                 return 0, None, f"Refusing non-HTTPS node API URL: {safe_url}"
         max_resp_bytes = 8 * 1024 * 1024
+        max_err_bytes = 1024 * 1024
         session = await self._get_session()
         retries_limit = self.max_retries if max_retries is None else max_retries
         effective_timeout = request_timeout if request_timeout is not None else self.timeout
@@ -252,16 +261,15 @@ class XrayNodeClient:
                             return 0, None, f"Response body exceeded {max_resp_bytes} bytes limit"
                         body_text = raw_body.decode(resp.charset or "utf-8", errors="replace")
                         try:
-                            import json as _json
-
-                            data = _json.loads(body_text)
+                            data = json.loads(body_text)
                             return status_code, data, None
                         except Exception:
                             return status_code, body_text, None
                     if status_code in (204,):
                         return status_code, None, None
 
-                    text = await resp.text()
+                    raw_err = await resp.content.read(max_err_bytes + 1)
+                    text = raw_err[:max_err_bytes].decode(resp.charset or "utf-8", errors="replace")
                     if status_code in (502, 503, 504) and attempt < retries_limit:
                         logger.warning(
                             "%s %s failed with status %d (attempt %d/%d), retrying...",

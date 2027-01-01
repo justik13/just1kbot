@@ -485,10 +485,16 @@ async def forgive_real_debt(
     amount_rub: int,
     admin_telegram_id: int,
     note: str | None = None,
+    idempotency_key: str | None = None,
 ) -> AccountLedgerEntry:
     """Credit the 'real' bucket to forgive user debt without an order."""
     amount = abs(whole_rubles(amount_rub))
-    idempotency_key = f"miniapp:admin:forgive_debt:{admin_telegram_id}:{user_id}:{uuid4().hex}"
+    clean_key = (idempotency_key or "").strip()
+    effective_key = (
+        clean_key
+        if clean_key
+        else f"miniapp:admin:forgive_debt:{admin_telegram_id}:{user_id}:{uuid4().hex}"
+    )
     values = {
         "user_id": user_id,
         "entry_type": AccountLedgerEntryType.PAYMENT_CREDIT,
@@ -496,7 +502,7 @@ async def forgive_real_debt(
         "amount": amount,
         "currency": "RUB",
         "order_id": None,
-        "idempotency_key": idempotency_key,
+        "idempotency_key": effective_key,
         "metadata_": {
             "source": "admin_debt_forgiveness",
             "admin_telegram_id": admin_telegram_id,
@@ -506,7 +512,7 @@ async def forgive_real_debt(
     entry, _ = await _insert_or_get_entry(
         session,
         values=values,
-        economic_lookup=AccountLedgerEntry.idempotency_key == idempotency_key,
+        economic_lookup=AccountLedgerEntry.idempotency_key == effective_key,
     )
     return entry
 
