@@ -150,9 +150,9 @@ check_existing_install() {
                     DOMAIN="$(grep -E '^DOMAIN=' "${PROJECT_DIR}/.env" | cut -d'=' -f2- | tr -d \"\' || echo '')"
                     local raw_token
                     raw_token="$(grep -E '^BOT_TOKEN=' "${PROJECT_DIR}/.env" | cut -d'=' -f2- | tr -d \"\' || echo '')"
-                    if [[ -n "$raw_token" ]]; then
+                    if [[ "$raw_token" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; then
                         local me_resp
-                        me_resp=$(curl -s --max-time 5 "https://api.telegram.org/bot${raw_token}/getMe" 2>/dev/null || true)
+                        me_resp=$(printf 'url = "https://api.telegram.org/bot%s/getMe"\n' "$raw_token" | curl -s --max-time 5 -K - 2>/dev/null || true)
                         BOT_USERNAME=$(echo "$me_resp" | grep -o '"username":"[^"]*' | cut -d'"' -f4 2>/dev/null || echo "bot")
                     fi
                 fi
@@ -447,7 +447,7 @@ run_interactive_wizard() {
 
         info "Проверка токена через Telegram Bot API..."
         local me_resp
-        me_resp=$(curl -s --max-time 10 "https://api.telegram.org/bot${BOT_TOKEN}/getMe" || true)
+        me_resp=$(printf 'url = "https://api.telegram.org/bot%s/getMe"\n' "$BOT_TOKEN" | curl -s --max-time 10 -K - || true)
 
         if echo "$me_resp" | grep -q '"ok":true'; then
             BOT_USERNAME=$(echo "$me_resp" | grep -o '"username":"[^"]*' | cut -d'"' -f4)
@@ -625,7 +625,7 @@ generate_secrets() {
 
     log "Генерация ключевой пары age для зашифрованных бэкапов БД..."
     AGE_KEY_FILE="${PROJECT_DIR}/backup_private_key.txt"
-    age-keygen -o "$AGE_KEY_FILE" >/dev/null 2>&1
+    (umask 077 && age-keygen -o "$AGE_KEY_FILE" >/dev/null 2>&1)
     chmod 600 "$AGE_KEY_FILE"
 
     BACKUP_AGE_RECIPIENT=$(sed -n 's/^# public key: //p' "$AGE_KEY_FILE")
@@ -665,6 +665,8 @@ generate_secrets() {
 save_configuration() {
     log "Создание файла .env..."
 
+    (
+    umask 077
     cat > "${PROJECT_DIR}/.env" <<EOF
 # ============================================================
 # Just1kBot Production Configuration
@@ -721,6 +723,7 @@ BACKUP_REMOTE_TOKEN=''
 ALLOW_LOCAL_HTTP=false
 ALLOW_LOCAL_HTTPS=false
 EOF
+    )
 
     chmod 600 "${PROJECT_DIR}/.env"
     log "Конфигурация успешно сохранена в ${PROJECT_DIR}/.env (chmod 600)."
@@ -731,7 +734,7 @@ EOF
 
     # Настройка cron для ночных бэкапов
     log "Настройка расписания автоматических бэкапов (cron)..."
-    local cron_job="0 2 * * * flock -n /tmp/just1kbot-backup.lock sh -c 'cd ${PROJECT_DIR} && docker compose --profile tools run --rm backup >> ${PROJECT_DIR}/backups/backup.log 2>&1'"
+    local cron_job="0 2 * * * flock -n /run/lock/just1kbot-backup.lock sh -c 'cd ${PROJECT_DIR} && docker compose --profile tools run --rm backup >> ${PROJECT_DIR}/backups/backup.log 2>&1'"
 
     if ! crontab -l 2>/dev/null | grep -Fq "just1kbot-backup.lock"; then
         (crontab -l 2>/dev/null || true; echo "$cron_job") | crontab -

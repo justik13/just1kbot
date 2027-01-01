@@ -35,7 +35,7 @@ def parse_positive_int(
     """Parse a positive integer path parameter within [1, max_value]."""
     raw_id = request.match_info.get(name, "")
     err_label = label or name
-    if not raw_id.isdigit():
+    if not (raw_id.isascii() and raw_id.isdigit()):
         return None, web.json_response({"ok": False, "error": f"Invalid {err_label}"}, status=400)
     val = int(raw_id)
     if val < 1 or val > max_value:

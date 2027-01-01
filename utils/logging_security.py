@@ -23,17 +23,29 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"(?i)(['\"](?:authorization|proxy-authorization|cookie|set-cookie)"
+            r"(?i)(['\"](?:authorization|proxy-authorization|cookie|set-cookie|x-telegram-init-data|x-hwid|x-device-hwid|x-device-id)"
             r"['\"]\s*:\s*)(['\"])[\s\S]*?\2"
         ),
         rf"\1\2{REDACTED}\2",
     ),
     (
         re.compile(
-            r"(?i)((?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*)"
+            r"(?i)((?:authorization|proxy-authorization|cookie|set-cookie|x-telegram-init-data|x-hwid|x-device-hwid|x-device-id)\s*:\s*)"
             r"[^\r\n]*"
         ),
         rf"\1{REDACTED}",
+    ),
+    (
+        re.compile(
+            r"(?i)((?:^|[?&\s])(?:init_data|query_id|hash|hwid)=)[^&#\s]+"
+        ),
+        rf"\1{REDACTED}",
+    ),
+    (
+        re.compile(
+            r"(/sub/(?:(?:wl|access|vless)/)?)[A-Za-z0-9_-]{16,}"
+        ),
+        r"\1[TOKEN_REDACTED]",
     ),
     (
         re.compile(

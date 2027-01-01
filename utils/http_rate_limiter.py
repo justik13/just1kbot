@@ -226,6 +226,8 @@ class HttpRateLimiter:
 def _is_trusted_proxy_peer(
     peer_ip: str,
     trusted_proxies: str | set | list | None = None,
+    *,
+    allow_dynamic_proxies: bool = False,
 ) -> bool:
     """Determine whether peer IP matches explicitly configured trusted proxy subnets or addresses."""
     if trusted_proxies is None:
@@ -233,7 +235,7 @@ def _is_trusted_proxy_peer(
             from config.settings import get_settings
             trusted_proxies = get_settings().TRUSTED_PROXIES
         except (AttributeError, KeyError, TypeError, ValueError):
-            trusted_proxies = "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+            trusted_proxies = "127.0.0.1,::1"
 
     if isinstance(trusted_proxies, str):
         trusted_items = [p.strip() for p in trusted_proxies.split(",") if p.strip()]
@@ -243,7 +245,7 @@ def _is_trusted_proxy_peer(
     ip = _normalize_ip_obj(peer_ip)
     if ip is None:
         return False
-    if str(ip) in _dynamic_trusted_proxy_ips:
+    if allow_dynamic_proxies and str(ip) in _dynamic_trusted_proxy_ips:
         return True
     for item in trusted_items:
         try:
@@ -263,13 +265,19 @@ def _is_trusted_proxy_peer(
 def _extract_rightmost_untrusted_ip(
     header_val: str | None,
     trusted_proxies: str | set | list | None,
+    *,
+    allow_dynamic_proxies: bool = False,
 ) -> str | None:
     if not header_val:
         return None
     ips = [item.strip() for item in header_val.split(",") if item.strip()]
     for raw_ip in reversed(ips):
         ip_obj = _normalize_ip_obj(raw_ip)
-        if ip_obj is not None and not _is_trusted_proxy_peer(str(ip_obj), trusted_proxies):
+        if ip_obj is not None and not _is_trusted_proxy_peer(
+            str(ip_obj),
+            trusted_proxies,
+            allow_dynamic_proxies=allow_dynamic_proxies,
+        ):
             return str(ip_obj)
     return None
 
@@ -278,6 +286,7 @@ def get_trusted_client_ip(
     request: web.Request,
     *,
     allow_yandex_header: bool = False,
+    allow_dynamic_proxies: bool = False,
 ) -> str:
     """Extract trusted client IP address.
 
@@ -304,7 +313,7 @@ def get_trusted_client_ip(
         except (AttributeError, KeyError, TypeError):
             trusted_proxies = None
 
-    if _is_trusted_proxy_peer(peer_ip, trusted_proxies):
+    if _is_trusted_proxy_peer(peer_ip, trusted_proxies, allow_dynamic_proxies=allow_dynamic_proxies):
         # 1. Prefer X-Real-IP set (overwritten) by the trusted reverse proxy,
         # unless X-Real-IP itself is a trusted proxy hop (e.g., ru_hub in TRUSTED_PROXIES).
         valid_real_ip: str | None = None
@@ -314,12 +323,20 @@ def get_trusted_client_ip(
             if ip_obj is not None:
                 candidate = str(ip_obj)
                 valid_real_ip = candidate
-                if not _is_trusted_proxy_peer(candidate, trusted_proxies):
+                if not _is_trusted_proxy_peer(
+                    candidate,
+                    trusted_proxies,
+                    allow_dynamic_proxies=allow_dynamic_proxies,
+                ):
                     return candidate
 
         # 2. Fallback to rightmost untrusted IP in X-Forwarded-For
         forwarded = request.headers.get("X-Forwarded-For")
-        xff_ip = _extract_rightmost_untrusted_ip(forwarded, trusted_proxies)
+        xff_ip = _extract_rightmost_untrusted_ip(
+            forwarded,
+            trusted_proxies,
+            allow_dynamic_proxies=allow_dynamic_proxies,
+        )
         if xff_ip is not None:
             return xff_ip
 
@@ -328,6 +345,7 @@ def get_trusted_client_ip(
             yff_ip = _extract_rightmost_untrusted_ip(
                 request.headers.get("X-Forwarded-For-Y"),
                 trusted_proxies,
+                allow_dynamic_proxies=allow_dynamic_proxies,
             )
             if yff_ip is not None:
                 return yff_ip

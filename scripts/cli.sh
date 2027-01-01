@@ -336,8 +336,8 @@ def _is_valid_proxy_token(val):
     if val == "private_ranges":
         return True
     try:
-        ipaddress.ip_network(val, strict=False)
-        return True
+        net = ipaddress.ip_network(val, strict=False)
+        return net.prefixlen > 0
     except ValueError:
         return False
 
@@ -2572,7 +2572,7 @@ cmd_uninstall() {
 
     # 7. Temporary files cleanup
     info "6/8. Очистка временных файлов и блокировок..."
-    rm -f /tmp/just1kbot-backup.lock /tmp/just1kbot* 2>/dev/null || true
+    rm -f /run/lock/just1kbot-backup.lock /tmp/just1kbot-backup.lock 2>/dev/null || true
 
     # 8. Project directory cleanup
     info "7/8. Удаление директории проекта ($PROJECT_DIR)..."

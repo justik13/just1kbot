@@ -33,6 +33,7 @@ from database.repositories.system_settings_repo import (
     set_system_setting,
 )
 from services.xray_node_client import XrayNodeClient, _sanitize_url
+from utils.security import is_ip_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -171,9 +172,15 @@ async def _extract_ipv4_async(server: Server) -> str | None:
         try:
             cand = str(urlsplit(server.api_url).hostname or "").strip()
             if cand:
-                resolved = await asyncio.to_thread(socket.gethostbyname, cand)
-                if resolved:
-                    return resolved
+                loop = asyncio.get_running_loop()
+                addr_info = await asyncio.wait_for(
+                    loop.getaddrinfo(cand, None, family=socket.AF_INET),
+                    timeout=5.0,
+                )
+                for *_meta, sockaddr in addr_info:
+                    resolved = str(sockaddr[0])
+                    if is_ip_allowed(ipaddress.ip_address(resolved), allow_local=False):
+                        return resolved
         except Exception as exc:
             logger.debug("DNS resolution failed for server %s: %s", getattr(server, "id", "?"), exc)
     return None

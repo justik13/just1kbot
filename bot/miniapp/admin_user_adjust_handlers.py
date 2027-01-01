@@ -23,11 +23,12 @@ from bot.miniapp.auth import MiniAppUserContext, require_admin_user
 from bot.miniapp.schemas import AdminUserAdjustPayload
 from config import constants
 from config.enums import (
+    AccountLedgerEntryType,
     AdminAuditAction,
     WhiteInternetStatus,
 )
 from database.connection import session_scope
-from database.models import Order, User
+from database.models import AccountLedgerEntry, Order, User
 from database.repositories import vless_subscription_repo, white_internet_repo
 from database.repositories.account_ledger_repo import (
     AccountLedgerError,
@@ -69,68 +70,68 @@ async def _adjust_balance(
         return web.json_response({"ok": False, "error": "Не указана сумма корректировки"}, status=400)
     await acquire_user_account_lock(session, user.id)
     bal_before = await get_account_balance(session, user_id=user.id, for_update=True)
-    if payload.amount_rub < 0 and abs(payload.amount_rub) > bal_before.bonus_available:
-        return web.json_response(
-            {"ok": False, "error": "Недостаточно бонусных средств на балансе пользователя"},
-            status=400,
-        )
 
     default_desc = "Бонусное пополнение (админ)" if payload.amount_rub > 0 else "Списание администратором"
-    await create_admin_adjustment(
-        session,
-        user_id=user.id,
-        signed_amount=payload.amount_rub,
-        idempotency_key=f"miniapp:admin:{ctx.telegram_id}:{user.id}:{uuid4().hex}",
-        metadata={
-            "source": "miniapp_admin",
-            "admin_telegram_id": ctx.telegram_id,
-            "description": note or default_desc,
-        },
-    )
-    bal_after = await get_account_balance(session, user_id=user.id)
-    await AuditService.log_action(
-        session,
-        admin_id=ctx.telegram_id,
-        action=(
-            AdminAuditAction.ADMIN_BALANCE_TOPUP
-            if payload.amount_rub >= 0
-            else AdminAuditAction.ADMIN_BALANCE_DEDUCT
-        ),
-        target_type="user",
-        target_id=user.id,
-        details={
-            "amount_rub": payload.amount_rub,
-            "before": {
-                "real_balance": int(bal_before.real_available),
-                "bonus_balance": int(bal_before.bonus_available),
-                "total_balance": int(bal_before.available),
-            },
-            "after": {
-                "real_balance": int(bal_after.real_available),
-                "bonus_balance": int(bal_after.bonus_available),
-                "total_balance": int(bal_after.available),
-            },
-            "note": note or default_desc,
-        },
-    )
-    bot = request.app.get("bot")
-    should_notify = True if payload.notify_user is None else bool(payload.notify_user)
-    if should_notify and bot is not None and payload.amount_rub != 0:
-        sign_word = "начислено" if payload.amount_rub > 0 else "списано"
-        msg_text = (
-            f"Администратор изменил ваш бонусный баланс: "
-            f"{sign_word} {abs(payload.amount_rub)} ₽.\n"
-            f"Текущий баланс: {int(bal_after.available)} ₽."
-        )
-        if payload.send_note_to_user and note:
-            msg_text += f"\nКомментарий: {html.escape(note)}"
-        queue_user_notification(
+    clean_idem = (payload.idempotency_key or "").strip()
+    try:
+        _entry, created = await create_admin_adjustment(
             session,
-            bot,
             user_id=user.id,
-            telegram_id=user.telegram_id,
-            text=msg_text,
+            signed_amount=payload.amount_rub,
+            idempotency_key=f"miniapp:admin:{ctx.telegram_id}:{user.id}:{clean_idem or uuid4().hex}",
+            metadata={
+                "source": "miniapp_admin",
+                "admin_telegram_id": ctx.telegram_id,
+                "description": note or default_desc,
+            },
         )
+    except (AccountLedgerError, ValueError) as exc:
+        return safe_admin_error_response(exc)
+    bal_after = await get_account_balance(session, user_id=user.id)
+    if created:
+        await AuditService.log_action(
+            session,
+            admin_id=ctx.telegram_id,
+            action=(
+                AdminAuditAction.ADMIN_BALANCE_TOPUP
+                if payload.amount_rub >= 0
+                else AdminAuditAction.ADMIN_BALANCE_DEDUCT
+            ),
+            target_type="user",
+            target_id=user.id,
+            details={
+                "amount_rub": payload.amount_rub,
+                "before": {
+                    "real_balance": int(bal_before.real_available),
+                    "bonus_balance": int(bal_before.bonus_available),
+                    "total_balance": int(bal_before.available),
+                },
+                "after": {
+                    "real_balance": int(bal_after.real_available),
+                    "bonus_balance": int(bal_after.bonus_available),
+                    "total_balance": int(bal_after.available),
+                },
+                "note": note or default_desc,
+            },
+        )
+        bot = request.app.get("bot")
+        should_notify = True if payload.notify_user is None else bool(payload.notify_user)
+        if should_notify and bot is not None and payload.amount_rub != 0:
+            sign_word = "начислено" if payload.amount_rub > 0 else "списано"
+            msg_text = (
+                f"Администратор изменил ваш бонусный баланс: "
+                f"{sign_word} {abs(payload.amount_rub)} ₽.\n"
+                f"Текущий баланс: {int(bal_after.available)} ₽."
+            )
+            if payload.send_note_to_user and note:
+                msg_text += f"\nКомментарий: {html.escape(note)}"
+            queue_user_notification(
+                session,
+                bot,
+                user_id=user.id,
+                telegram_id=user.telegram_id,
+                text=msg_text,
+            )
     return web.json_response({
         "ok": True,
         "action": "balance",
@@ -151,6 +152,44 @@ async def _adjust_forgive_debt(
 ) -> web.Response:
     await acquire_user_account_lock(session, user.id)
     bal_before = await get_account_balance(session, user_id=user.id, for_update=True)
+    clean_idem = (payload.idempotency_key or "").strip()
+    idem_key = (
+        f"miniapp:admin:forgive_debt:{ctx.telegram_id}:{user.id}:{clean_idem}"
+        if clean_idem
+        else None
+    )
+    if idem_key is not None:
+        existing_entry = await session.scalar(
+            select(AccountLedgerEntry).where(AccountLedgerEntry.idempotency_key == idem_key)
+        )
+        if existing_entry is not None:
+            requested_cap = (
+                Decimal(payload.amount_rub).quantize(Decimal("1.00"))
+                if payload.amount_rub is not None
+                else None
+            )
+            if (
+                existing_entry.user_id != user.id
+                or existing_entry.entry_type != AccountLedgerEntryType.PAYMENT_CREDIT
+                or existing_entry.bucket != "real"
+                or (requested_cap is not None and requested_cap < existing_entry.amount)
+            ):
+                return web.json_response(
+                    {"ok": False, "error": "Конфликт повторного запроса"},
+                    status=400,
+                )
+            forgiven_rub = int(existing_entry.amount)
+            return web.json_response({
+                "ok": True,
+                "action": "forgive_debt",
+                "forgiven_rub": forgiven_rub,
+                "debt": int(bal_before.debt),
+                "real_balance": int(bal_before.real_available),
+                "total_balance": int(bal_before.available),
+                "financial_hold": bool(user.financial_hold),
+                "message": f"Долг погашен на {forgiven_rub} ₽",
+            })
+
     if bal_before.debt <= 0:
         return web.json_response(
             {"ok": False, "error": "У пользователя нет задолженности"},
@@ -165,13 +204,17 @@ async def _adjust_forgive_debt(
             {"ok": False, "error": "Минимальная сумма списания долга — 1 ₽"},
             status=400,
         )
-    await forgive_real_debt(
-        session,
-        user_id=user.id,
-        amount_rub=forgive_rub,
-        admin_telegram_id=ctx.telegram_id,
-        note=note or None,
-    )
+    try:
+        await forgive_real_debt(
+            session,
+            user_id=user.id,
+            amount_rub=forgive_rub,
+            admin_telegram_id=ctx.telegram_id,
+            note=note or None,
+            idempotency_key=idem_key,
+        )
+    except (AccountLedgerError, ValueError) as exc:
+        return safe_admin_error_response(exc)
     bal_after = await get_account_balance(session, user_id=user.id)
 
     # Auto-clear financial_hold if it was set due to refund_debt and debt is now zero

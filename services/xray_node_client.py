@@ -11,11 +11,17 @@ import os
 import re
 import ssl
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 
 from utils.logging_security import sanitize_short
-from utils.security import SafeResolver, allow_local_networks
+from utils.security import (
+    SafeResolver,
+    _allow_local_http,
+    _host_is_localish,
+    allow_local_networks,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +187,10 @@ class XrayNodeClient:
             return cached[1]
         ctx = ssl.create_default_context(cafile=self.ca_file)
         if insecure:
+            logger.warning(
+                "[SECURITY] XrayNodeClient TLS certificate verification is DISABLED "
+                "(XRAY_NODE_ALLOW_INSECURE_TLS=true and no CA file configured)."
+            )
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
         _SSL_CONTEXT_CACHE[cache_key] = (ca_mtime_ns, ctx)
@@ -218,6 +228,17 @@ class XrayNodeClient:
         parse_error_json: bool = False,
     ) -> tuple[int, Any, str | None]:
         safe_url = _sanitize_url(url)
+        try:
+            parsed_url = urlsplit(url)
+        except ValueError:
+            return 0, None, f"Refusing malformed node API URL: {safe_url}"
+        scheme = (parsed_url.scheme or "").lower()
+        host_l = (parsed_url.hostname or "").lower()
+        if scheme != "https":
+            if not (scheme == "http" and _allow_local_http() and _host_is_localish(host_l)):
+                return 0, None, f"Refusing non-HTTPS node API URL: {safe_url}"
+        max_resp_bytes = 8 * 1024 * 1024
+        max_err_bytes = 1024 * 1024
         session = await self._get_session()
         retries_limit = self.max_retries if max_retries is None else max_retries
         effective_timeout = request_timeout if request_timeout is not None else self.timeout
@@ -235,16 +256,20 @@ class XrayNodeClient:
                 ) as resp:
                     status_code = resp.status
                     if status_code in (200, 201):
+                        raw_body = await resp.content.read(max_resp_bytes + 1)
+                        if len(raw_body) > max_resp_bytes:
+                            return 0, None, f"Response body exceeded {max_resp_bytes} bytes limit"
+                        body_text = raw_body.decode(resp.charset or "utf-8", errors="replace")
                         try:
-                            data = await resp.json()
+                            data = json.loads(body_text)
                             return status_code, data, None
                         except Exception:
-                            text = await resp.text()
-                            return status_code, text, None
+                            return status_code, body_text, None
                     if status_code in (204,):
                         return status_code, None, None
 
-                    text = await resp.text()
+                    raw_err = await resp.content.read(max_err_bytes + 1)
+                    text = raw_err[:max_err_bytes].decode(resp.charset or "utf-8", errors="replace")
                     if status_code in (502, 503, 504) and attempt < retries_limit:
                         logger.warning(
                             "%s %s failed with status %d (attempt %d/%d), retrying...",
