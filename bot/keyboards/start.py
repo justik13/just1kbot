@@ -25,11 +25,10 @@ def build_start_inline_keyboard(
     is_fallback: bool = False,
 ) -> InlineKeyboardMarkup:
     """Inline keyboard for /start hub and fallback view (Bot API 9.4 styles, no Premium icons)."""
-    primary_label = f"{connect_btn_text} ↗" if not connect_btn_text.endswith("↗") else connect_btn_text
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(
-                text=primary_label,
+                text=connect_btn_text,
                 web_app=WebAppInfo(url=miniapp_url),
                 style=ButtonStyle.PRIMARY,
             )
@@ -42,7 +41,7 @@ def build_start_inline_keyboard(
     clean_mtproto_url = str(mtproto_url).strip() if mtproto_url else ""
 
     status_btn = InlineKeyboardButton(
-        text="◉ Статус серверов",
+        text="Статус серверов",
         callback_data="servers_status",
     )
 
@@ -51,7 +50,7 @@ def build_start_inline_keyboard(
             rows.append(
                 [
                     status_btn,
-                    InlineKeyboardButton(text=f"✉ {texts.BTN_SUPPORT}", url=clean_support_url),
+                    InlineKeyboardButton(text=texts.BTN_SUPPORT, url=clean_support_url),
                 ]
             )
         else:
@@ -60,7 +59,7 @@ def build_start_inline_keyboard(
             rows.append(
                 [
                     InlineKeyboardButton(
-                        text="Админ-панель ↗",
+                        text="Админ-панель",
                         web_app=WebAppInfo(url=clean_admin_url),
                     )
                 ]
@@ -69,7 +68,7 @@ def build_start_inline_keyboard(
             rows.append(
                 [
                     InlineKeyboardButton(
-                        text="Доступ к Telegram ↗",
+                        text="Доступ к Telegram",
                         url=clean_mtproto_url,
                     )
                 ]
@@ -88,7 +87,7 @@ def build_start_inline_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=f"⧉ {texts.BTN_COPY_SUB_URL}",
+                    text=texts.BTN_COPY_SUB_URL,
                     copy_text=CopyTextButton(text=clean_sub_url),
                 )
             ]
@@ -99,7 +98,7 @@ def build_start_inline_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="Админ-панель ↗",
+                    text="Админ-панель",
                     web_app=WebAppInfo(url=clean_admin_url),
                 )
             ]
@@ -109,19 +108,19 @@ def build_start_inline_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(text="+ Пригласить друга", url=clean_ref_url),
-                InlineKeyboardButton(text=f"✉ {texts.BTN_SUPPORT}", url=clean_support_url),
+                InlineKeyboardButton(text=texts.BTN_SUPPORT, url=clean_support_url),
             ]
         )
     elif clean_ref_url:
         rows.append([InlineKeyboardButton(text="+ Пригласить друга", url=clean_ref_url)])
     elif clean_support_url:
-        rows.append([InlineKeyboardButton(text=f"✉ {texts.BTN_WRITE_SUPPORT}", url=clean_support_url)])
+        rows.append([InlineKeyboardButton(text=texts.BTN_WRITE_SUPPORT, url=clean_support_url)])
 
     if clean_mtproto_url:
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="Доступ к Telegram ↗",
+                    text="Доступ к Telegram",
                     url=clean_mtproto_url,
                 )
             ]
@@ -143,7 +142,7 @@ def build_servers_status_inline_keyboard(miniapp_status_url: str) -> InlineKeybo
             ],
             [
                 InlineKeyboardButton(
-                    text="Открыть историю в кабинете ↗",
+                    text="Открыть историю в кабинете",
                     web_app=WebAppInfo(url=miniapp_status_url),
                 )
             ],
