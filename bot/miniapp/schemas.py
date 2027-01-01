@@ -155,6 +155,19 @@ class IncyGlobalSettingsPayload(BaseModel):
             raise ValueError(f"Неизвестные ключи заглушек: {', '.join(unknown[:5])}")
         return value
 
+    @field_validator("announce_url", "support_url", "web_page_url")
+    @classmethod
+    def check_safe_incy_urls(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return ""
+        lower = cleaned.lower()
+        if not lower.startswith(("https://", "http://", "tg://")):
+            raise ValueError("URL должен начинаться с https://, http:// или tg://")
+        return cleaned
+
     @field_validator("mtproto_proxy_url")
     @classmethod
     def check_mtproto_proxy_url(cls, value: str | None) -> str | None:

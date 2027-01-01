@@ -698,7 +698,7 @@ async def list_finances(
             ])
         with contextlib.suppress(ValueError):
             conds.append(Order.id == UUID(clean_q))
-        if clean_q.isdigit():
+        if clean_q.isascii() and clean_q.isdigit():
             num = int(clean_q)
             if 0 < num <= _MAX_INT64:
                 conds.append(User.telegram_id == num)
@@ -798,7 +798,7 @@ async def list_audit_logs(
             AuditLog.details.ilike(f"%{escaped_q}%", escape="\\"),
             AuditLog.action.ilike(f"%{escaped_q}%", escape="\\"),
         ]
-        if clean_q.isdigit():
+        if clean_q.isascii() and clean_q.isdigit():
             num = int(clean_q)
             if 0 <= num <= _MAX_INT64:
                 conds.extend([AuditLog.admin_id == num, AuditLog.target_id == num])

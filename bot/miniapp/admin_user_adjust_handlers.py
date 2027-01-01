@@ -76,11 +76,12 @@ async def _adjust_balance(
         )
 
     default_desc = "Бонусное пополнение (админ)" if payload.amount_rub > 0 else "Списание администратором"
+    clean_idem = (payload.idempotency_key or "").strip()
     await create_admin_adjustment(
         session,
         user_id=user.id,
         signed_amount=payload.amount_rub,
-        idempotency_key=f"miniapp:admin:{ctx.telegram_id}:{user.id}:{uuid4().hex}",
+        idempotency_key=f"miniapp:admin:{ctx.telegram_id}:{user.id}:{clean_idem or uuid4().hex}",
         metadata={
             "source": "miniapp_admin",
             "admin_telegram_id": ctx.telegram_id,

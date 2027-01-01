@@ -139,12 +139,14 @@ services:
     ports:
       - "80:80"
       - "443:443"
-    env_file:
-      - .env
     environment:
       DOMAIN: ${DOMAIN:?DOMAIN is required}
       SSL_EMAIL: ${SSL_EMAIL:?SSL_EMAIL is required}
       YOOKASSA_EXTRA_IPS: ${YOOKASSA_EXTRA_IPS:-}
+      CADDY_TRUSTED_PROXIES: ${CADDY_TRUSTED_PROXIES:-private_ranges}
+      WHITE_INTERNET_SUB_PATH_PREFIX: ${WHITE_INTERNET_SUB_PATH_PREFIX:-/sub/wl}
+      SUBSCRIPTION_DOMAIN: ${SUBSCRIPTION_DOMAIN:-}
+      SUBSCRIPTION_BACKUP_DOMAIN: ${SUBSCRIPTION_BACKUP_DOMAIN:-}
       GODEBUG: "multipathtcp=0"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro

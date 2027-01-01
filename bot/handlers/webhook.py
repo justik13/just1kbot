@@ -90,10 +90,13 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
         logger.info("[%s] Accepted YooKassa webhook event %s for object %s from IP %s", request_id, event, provider_object_id, peer_ip)
         metadata = obj.get("metadata") or {}
         public_order_id = metadata.get("order_id")
-        canonical = json.dumps(
-            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-        )
-        event_key = hashlib.sha256(canonical.encode()).hexdigest()
+        if provider_object_id:
+            event_key = hashlib.sha256(f"{event}:{provider_object_id}".encode()).hexdigest()
+        else:
+            canonical = json.dumps(
+                payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            )
+            event_key = hashlib.sha256(canonical.encode()).hexdigest()
     except Exception as exc:
         logger.warning(
             "[%s] Rejected invalid YooKassa webhook payload from %s: %s",
@@ -197,6 +200,31 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
         payment_already_refunded = v_res.is_refunded
         payment_partially_refunded = v_res.is_partial_refund
         verified_refunded_amount_rub = v_res.refunded_amount_rub
+    elif (
+        event == "payment.canceled"
+        and payment_external_id
+        and os.getenv("CI_TEST_MODE", "false").lower() not in {"1", "true", "yes", "on"}
+    ):
+        from integrations.payment_gateways.factory import get_payment_gateway
+
+        gateway = get_payment_gateway("yookassa")
+        c_res = await gateway.check_payment_status(payment_external_id)
+        if c_res.is_temporary_error:
+            logger.warning(
+                "[%s] YooKassa status verification error for canceled %s (status=%s), returning 503",
+                request_id,
+                payment_external_id,
+                c_res.status_str,
+            )
+            return web.Response(status=503, text="Payment verification unavailable")
+        if not c_res.is_canceled:
+            logger.warning(
+                "[%s] [SECURITY] YooKassa payment %s not confirmed canceled by API (status=%s)",
+                request_id,
+                payment_external_id,
+                c_res.status_str,
+            )
+            return web.Response(status=400, text="Payment cancellation verification failed")
     try:
         async with session_scope() as session:
             from config.enums import WebhookInboxStatus

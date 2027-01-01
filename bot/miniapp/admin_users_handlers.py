@@ -135,7 +135,7 @@ async def api_admin_users_handler(request: web.Request) -> web.Response:
             stmt = stmt.where(User.is_bot_blocked.is_(True))
 
         if q:
-            if q.isdigit() and int(q) <= MAX_INT64:
+            if q.isascii() and q.isdigit() and int(q) <= MAX_INT64:
                 q_num = int(q)
                 id_conds = [User.telegram_id == q_num]
                 if 0 < q_num <= MAX_INT32:

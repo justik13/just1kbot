@@ -48,23 +48,19 @@ def validate_telegram_init_data(
         return None
 
     try:
-        parsed_data = dict(parse_qsl(init_data, keep_blank_values=True))
+        pairs = parse_qsl(init_data, keep_blank_values=True)
     except Exception:
         return None
 
+    parsed_data: dict[str, str] = {}
+    for k, v in pairs:
+        if k in parsed_data:
+            logger.warning("MiniApp initData contains duplicate key")
+            return None
+        parsed_data[k] = v
+
     received_hash = parsed_data.pop("hash", None)
     if not received_hash:
-        return None
-
-    auth_date_raw = parsed_data.get("auth_date")
-    if not auth_date_raw or not str(auth_date_raw).isdigit():
-        logger.warning("MiniApp initData missing valid auth_date")
-        return None
-
-    auth_date = int(auth_date_raw)
-    now_ts = int(time.time())
-    if auth_date > now_ts + MAX_FUTURE_SKEW_SECONDS:
-        logger.warning("MiniApp initData auth_date is too far in the future")
         return None
 
     data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(parsed_data.items()))
@@ -83,6 +79,21 @@ def validate_telegram_init_data(
         logger.warning("Telegram WebApp initData signature mismatch")
         return None
 
+    auth_date_raw = parsed_data.get("auth_date")
+    if (
+        not auth_date_raw
+        or not isinstance(auth_date_raw, str)
+        or not (auth_date_raw.isascii() and auth_date_raw.isdigit())
+    ):
+        logger.warning("MiniApp initData missing valid auth_date")
+        return None
+
+    auth_date = int(auth_date_raw)
+    now_ts = int(time.time())
+    if auth_date > now_ts + MAX_FUTURE_SKEW_SECONDS:
+        logger.warning("MiniApp initData auth_date is too far in the future")
+        return None
+
     if max_age_seconds > 0 and (now_ts - auth_date) > max_age_seconds:
         logger.warning("MiniApp initData expired (age=%ss)", now_ts - auth_date)
         if raise_on_expired:
@@ -98,7 +109,8 @@ def validate_telegram_init_data(
     except Exception:
         return None
 
-    if not isinstance(user_obj, dict) or not isinstance(user_obj.get("id"), int):
+    raw_uid = user_obj.get("id") if isinstance(user_obj, dict) else None
+    if not isinstance(raw_uid, int) or isinstance(raw_uid, bool):
         return None
 
     user_obj["_auth_date"] = auth_date

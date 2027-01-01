@@ -1026,6 +1026,17 @@ async def update_node_settings(
     url_changed = clean_url is not None and clean_url != cur_url
     key_changed = clean_key is not None and clean_key != cur_key
 
+    if url_changed and clean_url is not None and clean_key is None:
+        cur_p = urlparse(cur_url)
+        new_p = urlparse(clean_url)
+        cur_origin = (cur_p.scheme.lower(), (cur_p.hostname or "").lower(), cur_p.port or (443 if cur_p.scheme.lower() == "https" else 80))
+        new_origin = (new_p.scheme.lower(), (new_p.hostname or "").lower(), new_p.port or (443 if new_p.scheme.lower() == "https" else 80))
+        if cur_origin != new_origin:
+            raise AdminNodeServiceError(
+                "При смене адреса/порта узла необходимо явно указать api_key",
+                status_code=400,
+            )
+
     if url_changed or key_changed:
         target_url = clean_url if clean_url is not None else cur_url
         target_key = clean_key if clean_key is not None else cur_key
