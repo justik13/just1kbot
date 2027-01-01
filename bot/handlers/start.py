@@ -64,7 +64,7 @@ from services.server_status_service import (
 from services.subscription import SubscriptionService
 from utils.admin import is_admin
 from utils.datetime_helpers import is_permanent_subscription, is_vpn_access_expired, now_utc
-from utils.formatters import format_tg_time
+from utils.formatters import format_plural, format_tg_time
 from utils.links import build_sub_url, get_support_url
 from utils.telegram import (
     EFFECT_LIKE,
@@ -167,7 +167,7 @@ async def _build_start_profile_context(session, db_user) -> dict:
             std_kpi = "Льготный"
             std_detail = [
                 "Стандарт: истёк ",
-                rich_datetime(vless_sub.expires_at, fmt="d", fallback_format="%d.%m.%Y"),
+                rich_datetime(vless_sub.expires_at, fmt="dt", fallback_format="%d.%m.%Y %H:%M"),
                 " — продлите",
             ]
         else:
@@ -260,13 +260,7 @@ async def _build_start_profile_context(session, db_user) -> dict:
         if tier.needed_for_next and tier.next_rate is not None:
             next_pct = int(tier.next_rate * 100)
             n = int(tier.needed_for_next)
-            rem10, rem100 = n % 10, n % 100
-            if rem10 == 1 and rem100 != 11:
-                friends_lbl = f"{n} активный друг"
-            elif 2 <= rem10 <= 4 and not (10 <= rem100 <= 20):
-                friends_lbl = f"{n} активных друга"
-            else:
-                friends_lbl = f"{n} активных друзей"
+            friends_lbl = format_plural(n, ("активный друг", "активных друга", "активных друзей"))
             ref_next_line = f" До ставки <b>{next_pct}%</b> — ещё <b>{friends_lbl}</b>."
             ref_rich_next = f" (до {next_pct}%: ещё {friends_lbl})"
         referral_block = (
@@ -525,7 +519,7 @@ async def cmd_start(message: Message) -> None:
         elif gift_result.status == "not_found":
             gift_notice = ("", "Подарочная ссылка не найдена или устарела.")
 
-    msg_text, kb, rich_blocks = await _build_start_message_and_kb(
+    msg_text, kb, rich_blocks = await _build_start_bundle(
         message.bot,
         tg_user,
         db_user,
@@ -564,23 +558,30 @@ async def _get_mtproto_proxy_url() -> str | None:
     return None
 
 
-async def _build_fallback_bundle(user_id: int | None, *, show_back_btn: bool = True):
+async def _build_fallback_bundle(
+    user_id: int | None,
+    *,
+    show_back_btn: bool = True,
+    mtproto_url: str | None = None,
+    load_mtproto: bool = True,
+):
     app_url = build_miniapp_url()
     admin_url = build_miniapp_url({"mode": "admin"}) if (user_id and is_admin(user_id)) else None
-    mtproto_url = await _get_mtproto_proxy_url()
+    resolved_mtproto = await _get_mtproto_proxy_url() if load_mtproto else mtproto_url
     support_url = get_support_url()
     kb = build_start_inline_keyboard(
         app_url,
         admin_url=admin_url,
-        mtproto_url=mtproto_url,
+        mtproto_url=resolved_mtproto,
         connect_btn_text=texts.BTN_OPEN_CABINET,
         support_url=support_url,
         is_fallback=True,
+        show_back_btn=show_back_btn,
     )
     rich_blocks = build_fallback_rich_blocks(
         miniapp_url=app_url,
         admin_url=admin_url,
-        mtproto_url=mtproto_url,
+        mtproto_url=resolved_mtproto,
         support_url=support_url,
         show_back_btn=show_back_btn,
     )
@@ -621,7 +622,7 @@ async def cmd_fallback(message: Message) -> None:
         _FALLBACK_INFLIGHT_CHATS.discard(chat_id)
 
 
-async def _build_start_message_and_kb(
+async def _build_start_bundle(
     bot,
     tg_user,
     db_user,
@@ -715,17 +716,22 @@ async def cb_servers_status_back(callback: CallbackQuery) -> None:
     try:
         async with session_scope() as session:
             db_user = await get_user_by_telegram_id(session, callback.from_user.id)
+            raw_proxy = await get_system_setting(session, "mtproto_proxy_url", "")
+            mtproto_url = str(raw_proxy).strip() if raw_proxy and str(raw_proxy).strip() else None
             if db_user is None:
-                kb, rich_blocks = await _build_fallback_bundle(callback.from_user.id, show_back_btn=False)
+                kb, rich_blocks = await _build_fallback_bundle(
+                    callback.from_user.id,
+                    show_back_btn=False,
+                    mtproto_url=mtproto_url,
+                    load_mtproto=False,
+                )
                 msg_text = texts.START_FALLBACK_MESSAGE
                 banner_name = "cabinet"
                 is_unregistered = True
             else:
                 has_discount = await is_eligible_for_referral_first_discount(session, db_user.id)
-                raw_proxy = await get_system_setting(session, "mtproto_proxy_url", "")
-                mtproto_url = str(raw_proxy).strip() if raw_proxy and str(raw_proxy).strip() else None
                 profile_ctx = await _build_start_profile_context(session, db_user)
-                msg_text, kb, rich_blocks = await _build_start_message_and_kb(
+                msg_text, kb, rich_blocks = await _build_start_bundle(
                     callback.bot,
                     callback.from_user,
                     db_user,

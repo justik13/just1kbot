@@ -9,12 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import logging
 from pathlib import Path
 from typing import Any
 
-from aiogram.enums.button_style import ButtonStyle
 from aiogram.exceptions import (
     TelegramBadRequest,
     TelegramForbiddenError,
@@ -52,12 +51,17 @@ from aiogram.types import (
 )
 
 from bot import texts
-from utils.datetime_helpers import format_datetime_msk
+from bot.keyboards.start import (
+    ButtonSpec,
+    build_servers_status_button_rows,
+    build_start_button_rows,
+)
+from utils.datetime_helpers import format_datetime_msk, parse_iso_datetime, to_msk
 from utils.telegram import (
-    _send_with_resilience,
     is_terminal_telegram_error,
     safe_send_message,
     sanitize_reply_markup,
+    send_with_resilience,
 )
 
 logger = logging.getLogger(__name__)
@@ -88,14 +92,8 @@ _BANNER_LEVEL_ICONS = {
 }
 
 
-def _cell(
-    value: Any,
-    *,
-    header: bool = False,
-    align: str = "left",
-    bold: bool = False,
-) -> RichBlockTableCell:
-    content = RichTextBold(text=value) if (isinstance(value, str) and (bold or header)) else value
+def _cell(value: Any, *, header: bool = False, align: str = "left") -> RichBlockTableCell:
+    content = RichTextBold(text=value) if (isinstance(value, str) and header) else value
     return RichBlockTableCell(align=align, valign="middle", text=content, is_header=header)
 
 
@@ -112,18 +110,11 @@ def _numbered_list(steps: list[str]) -> InputRichBlockList:
     )
 
 
-def _safe_rich_button(
-    text: str,
-    *,
-    style: str | None = None,
-    url: str | None = None,
-    callback_data: str | None = None,
-    web_app_url: str | None = None,
-    copy_text: str | None = None,
-) -> RichMessageButton:
-    label = (text or "").strip() or "—"
-    if copy_text is not None:
-        cp = str(copy_text)
+def _spec_to_rich_button(spec: ButtonSpec) -> RichMessageButton:
+    label = (spec.text or "").strip() or "—"
+    style = spec.style.value if spec.style is not None else None
+    if spec.copy_text is not None:
+        cp = str(spec.copy_text)
         if not (1 <= len(cp) <= 256):
             logger.error(
                 "RICH_BUTTON_COPY_TEXT_OVERFLOW: button '%s' len=%s (must be 1..256)",
@@ -132,46 +123,35 @@ def _safe_rich_button(
             )
             return RichMessageButton(text=label, callback_data="alert:copy_too_long", style=style)
         return RichMessageButton(text=label, copy_text=CopyTextButton(text=cp), style=style)
-    if web_app_url is not None:
-        return RichMessageButton(text=label, web_app=WebAppInfo(url=web_app_url), style=style)
-    if url is not None:
-        return RichMessageButton(text=label, url=url, style=style)
-    if callback_data is not None:
-        cb = str(callback_data)
-        if len(cb.encode("utf-8")) > 64:
-            logger.critical("RICH_BUTTON_CALLBACK_OVERFLOW: button '%s' exceeds 64 bytes", label)
-            cb = "ignore"
-        return RichMessageButton(text=label, callback_data=cb, style=style)
-    return RichMessageButton(text=label, callback_data="ignore", style=style)
+    if spec.web_app_url is not None:
+        return RichMessageButton(text=label, web_app=WebAppInfo(url=spec.web_app_url), style=style)
+    if spec.url is not None:
+        return RichMessageButton(text=label, url=spec.url, style=style)
+    cb = str(spec.callback_data or "ignore")
+    if len(cb.encode("utf-8")) > 64:
+        logger.critical("RICH_BUTTON_CALLBACK_OVERFLOW: button '%s' exceeds 64 bytes", label)
+        cb = "ignore"
+    return RichMessageButton(text=label, callback_data=cb, style=style)
 
 
-def _utility_button_row(
-    admin_url: str | None,
-    mtproto_url: str | None,
-) -> InputRichBlockButtons | None:
-    clean_admin = str(admin_url).strip() if admin_url else ""
-    clean_mtproto = str(mtproto_url).strip() if mtproto_url else ""
-    buttons: list[RichMessageButton] = []
-    if clean_admin:
-        buttons.append(_safe_rich_button("Админ-панель", web_app_url=clean_admin))
-    if clean_mtproto:
-        buttons.append(_safe_rich_button("Доступ к Telegram", url=clean_mtproto))
-    if not buttons:
-        return None
-    return InputRichBlockButtons(buttons=buttons)
+def _rich_button_blocks(rows: list[list[ButtonSpec]]) -> list[InputRichBlockButtons]:
+    return [InputRichBlockButtons(buttons=[_spec_to_rich_button(s) for s in row]) for row in rows]
 
 
-def _banner_photo_block(bot_id: int | None, banner_name: str | None) -> InputRichBlockPhoto | None:
+def _banner_photo_block(
+    bot_id: int | None,
+    banner_name: str | None,
+) -> tuple[InputRichBlockPhoto | None, bool]:
     if not banner_name or banner_name not in _BANNER_FILES:
-        return None
+        return None, False
     if bot_id is not None:
         cached = _BANNER_FILE_IDS.get((bot_id, banner_name))
         if cached:
-            return InputRichBlockPhoto(photo=InputMediaPhoto(media=cached))
+            return InputRichBlockPhoto(photo=InputMediaPhoto(media=cached)), True
     path = _BANNER_DIR / _BANNER_FILES[banner_name]
     if not path.is_file():
-        return None
-    return InputRichBlockPhoto(photo=InputMediaPhoto(media=FSInputFile(path)))
+        return None, False
+    return InputRichBlockPhoto(photo=InputMediaPhoto(media=FSInputFile(path))), False
 
 
 def _cache_banner_file_id(bot_id: int | None, banner_name: str | None, msg: Any) -> None:
@@ -192,21 +172,10 @@ def _with_banner(
     bot_id: int | None,
     banner_name: str | None,
     blocks: list[Any],
-) -> InputRichMessage:
-    photo_blk = _banner_photo_block(bot_id, banner_name)
+) -> tuple[InputRichMessage, bool]:
+    photo_blk, used_cached = _banner_photo_block(bot_id, banner_name)
     full_blocks = [photo_blk, *blocks] if photo_blk is not None else blocks
-    return InputRichMessage(blocks=full_blocks)
-
-
-def _parse_iso_dt(raw: object) -> datetime | None:
-    text = str(raw or "").strip()
-    if not text:
-        return None
-    try:
-        dt = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
-        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
+    return InputRichMessage(blocks=full_blocks), used_cached
 
 
 def rich_datetime(
@@ -225,11 +194,7 @@ def rich_datetime(
     text_val = fallback or format_datetime_msk(dt, fallback_format)
     if unix_ts <= 0:
         return text_val
-    return RichTextDateTime(
-        text=text_val,
-        unix_time=unix_ts,
-        date_time_format=fmt,
-    )
+    return RichTextDateTime(text=text_val, unix_time=unix_ts, date_time_format=fmt)
 
 
 def _short_last_incident(inc: dict[str, Any] | None) -> str:
@@ -274,9 +239,7 @@ def build_start_rich_blocks(
             g_parts.append(g_body)
         if g_parts:
             blocks.append(
-                InputRichBlockBlockQuotation(
-                    blocks=[InputRichBlockParagraph(text=g_parts)]
-                )
+                InputRichBlockBlockQuotation(blocks=[InputRichBlockParagraph(text=g_parts)])
             )
 
     greeting = f"Профиль · {greeting_name}" if greeting_name else "Профиль"
@@ -316,7 +279,6 @@ def build_start_rich_blocks(
             ],
         )
     )
-
     blocks.append(InputRichBlockDivider())
 
     detail_parts: list[Any] = [balance_detail]
@@ -333,69 +295,41 @@ def build_start_rich_blocks(
         detail_parts.extend(["\n", action_hint_plain])
     blocks.append(InputRichBlockParagraph(text=detail_parts))
 
+    clean_sub = str(sub_url).strip() if sub_url else ""
+    connect_steps = (
+        [
+            f"Нажмите «{connect_btn_text}» ниже.",
+            "Выберите INCY или Happ и добавьте профиль.",
+            "Если приложение не открылось, скопируйте ссылку вручную.",
+        ]
+        if clean_sub
+        else [
+            f"Нажмите «{connect_btn_text}» ниже.",
+            "Выберите тариф в личном кабинете.",
+            "После оплаты откройте раздел «Подключить» и добавьте профиль в INCY или Happ.",
+        ]
+    )
     blocks.append(
         InputRichBlockDetails(
             summary="Как подключить",
             is_open=False,
-            blocks=[
-                _numbered_list([
-                    f"Нажмите «{connect_btn_text}» ниже.",
-                    "Выберите INCY или Happ и добавьте профиль.",
-                    "Если приложение не открылось, скопируйте ссылку вручную.",
-                ])
-            ],
+            blocks=[_numbered_list(connect_steps)],
         )
     )
 
-    blocks.append(
-        InputRichBlockButtons(
-            buttons=[
-                _safe_rich_button(
-                    connect_btn_text,
-                    web_app_url=miniapp_url,
-                    style=ButtonStyle.PRIMARY.value,
-                )
-            ]
+    blocks.extend(
+        _rich_button_blocks(
+            build_start_button_rows(
+                miniapp_url,
+                mtproto_url=mtproto_url,
+                referral_share_url=referral_share_url,
+                connect_btn_text=connect_btn_text,
+                admin_url=admin_url,
+                sub_url=clean_sub or None,
+                support_url=support_url,
+            )
         )
     )
-
-    clean_sub = str(sub_url).strip() if sub_url else ""
-    status_btn = _safe_rich_button("Статус серверов", callback_data="servers_status")
-    if clean_sub:
-        blocks.append(
-            InputRichBlockButtons(
-                buttons=[
-                    _safe_rich_button(texts.BTN_COPY_SUB_URL, copy_text=clean_sub),
-                    status_btn,
-                ]
-            )
-        )
-    else:
-        blocks.append(InputRichBlockButtons(buttons=[status_btn]))
-
-    clean_ref = str(referral_share_url).strip() if referral_share_url else ""
-    clean_sup = str(support_url).strip() if support_url else ""
-    if clean_ref and clean_sup:
-        blocks.append(
-            InputRichBlockButtons(
-                buttons=[
-                    _safe_rich_button("Пригласить друга", url=clean_ref),
-                    _safe_rich_button(texts.BTN_SUPPORT, url=clean_sup),
-                ]
-            )
-        )
-    elif clean_ref:
-        blocks.append(
-            InputRichBlockButtons(buttons=[_safe_rich_button("Пригласить друга", url=clean_ref)])
-        )
-    elif clean_sup:
-        blocks.append(
-            InputRichBlockButtons(buttons=[_safe_rich_button(texts.BTN_WRITE_SUPPORT, url=clean_sup)])
-        )
-
-    utility_row = _utility_button_row(admin_url, mtproto_url)
-    if utility_row is not None:
-        blocks.append(utility_row)
 
     blocks.append(
         InputRichBlockFooter(
@@ -421,7 +355,7 @@ def build_servers_status_rich_blocks(
     problem_items = [it for it in items if it.get("state") != "ok"]
     display_items = items if show_all else problem_items
 
-    ref_now = _parse_iso_dt(payload.get("updated_at"))
+    ref_now = parse_iso_datetime(payload.get("updated_at"))
     blocks: list[Any] = []
     head_text = f"{summary}. {subtitle}" if subtitle else summary
 
@@ -431,14 +365,16 @@ def build_servers_status_rich_blocks(
         b_level = str(banner.get("level") or "warn")
         b_icon = _BANNER_LEVEL_ICONS.get(b_level, _BANNER_LEVEL_ICONS["warn"])
         b_parts: list[Any] = [f"{b_icon} ", RichTextBold(text=str(banner["text"]).strip())]
-        ends_dt = _parse_iso_dt(banner.get("ends_at"))
+        ends_dt = parse_iso_datetime(banner.get("ends_at"))
         if ends_dt is not None:
-            fmt = "dt" if (ref_now is not None and (ends_dt - ref_now) >= timedelta(hours=24)) else "t"
+            ref_msk = to_msk(ref_now) if ref_now is not None else None
+            end_msk = to_msk(ends_dt)
+            same_day = bool(ref_msk and end_msk and ref_msk.date() == end_msk.date())
             b_parts.extend([
                 " до ",
                 rich_datetime(
                     ends_dt,
-                    fmt=fmt,
+                    fmt="t" if same_day else "dt",
                     fallback_format="%d.%m %H:%M",
                     fallback=str(banner.get("ends_label") or ""),
                 ),
@@ -477,11 +413,10 @@ def build_servers_status_rich_blocks(
             name = str(item.get("name") or "Локация")
             loc_name = f"{flag} {name}" if flag else name
             label = str(item.get("label") or "")
-            last_text = _short_last_incident(item.get("last_incident"))
             rows.append([
                 _cell(loc_name),
                 _cell(f"{emoji} {label}"),
-                _cell(last_text, align="right"),
+                _cell(_short_last_incident(item.get("last_incident")), align="right"),
             ])
         blocks.append(
             InputRichBlockTable(
@@ -491,49 +426,31 @@ def build_servers_status_rich_blocks(
                 cells=rows,
             )
         )
+        infra_item = next(
+            (it for it in items if it.get("kind") == "infra" or it.get("key") == "infra"),
+            None,
+        )
+        legend_lines: list[str] = []
+        if infra_item is not None and infra_item.get("name"):
+            legend_lines.append(
+                f"{infra_item['name']} — общий маршрут, через который работают все локации."
+            )
+        legend_lines.append("🟢 Работает · 🟡 Перебои / Проверяется · 🔴 Сбой · ⚪ Техработы")
+        legend_lines.append("История за 30 дней доступна в кабинете.")
         blocks.append(
             InputRichBlockDetails(
                 summary="Что значат статусы",
                 is_open=False,
-                blocks=[
-                    InputRichBlockParagraph(
-                        text=(
-                            "Инфраструктура подключения — общий маршрут, через который работают все локации.\n"
-                            "🟢 Работает · 🟡 Перебои · 🔴 Сбой · ⚪ Техработы\n"
-                            "История за 30 дней доступна в кабинете."
-                        )
-                    )
-                ],
+                blocks=[InputRichBlockParagraph(text="\n".join(legend_lines))],
             )
         )
 
-    blocks.append(
-        InputRichBlockButtons(
-            buttons=[
-                _safe_rich_button(
-                    "Обновить",
-                    callback_data="servers_status_refresh",
-                    style=ButtonStyle.PRIMARY.value,
-                ),
-                _safe_rich_button("← Назад", callback_data="servers_status_back"),
-            ]
-        )
-    )
-    blocks.append(
-        InputRichBlockButtons(
-            buttons=[
-                _safe_rich_button("Открыть историю в кабинете", web_app_url=miniapp_status_url)
-            ]
-        )
-    )
+    blocks.extend(_rich_button_blocks(build_servers_status_button_rows(miniapp_status_url)))
 
     if ref_now is not None:
         blocks.append(
             InputRichBlockFooter(
-                text=[
-                    "Обновлено ",
-                    rich_datetime(ref_now, fmt="t", fallback_format="%H:%M"),
-                ]
+                text=["Обновлено ", rich_datetime(ref_now, fmt="t", fallback_format="%H:%M")]
             )
         )
     return blocks
@@ -559,48 +476,67 @@ def build_fallback_rich_blocks(
                 _numbered_list([
                     "Нажмите «Открыть кабинет» ниже или кнопку «Подключить» слева от поля ввода.",
                     "Подтвердите открытие, если Telegram спросит.",
-                    "Если кабинет не загружается, проверьте «Статус серверов» или напишите в поддержку.",
+                    "Если кабинет не загружается, обновите Telegram, проверьте «Статус серверов» или напишите в поддержку.",
                 ])
             ],
         ),
-        InputRichBlockButtons(
-            buttons=[
-                _safe_rich_button(
-                    texts.BTN_OPEN_CABINET,
-                    web_app_url=miniapp_url,
-                    style=ButtonStyle.PRIMARY.value,
-                )
-            ]
-        ),
     ]
-
-    status_btn = _safe_rich_button("Статус серверов", callback_data="servers_status")
-    clean_sup = str(support_url).strip() if support_url else ""
-    if clean_sup:
-        blocks.append(
-            InputRichBlockButtons(
-                buttons=[status_btn, _safe_rich_button(texts.BTN_SUPPORT, url=clean_sup)]
+    blocks.extend(
+        _rich_button_blocks(
+            build_start_button_rows(
+                miniapp_url,
+                admin_url=admin_url,
+                mtproto_url=mtproto_url,
+                connect_btn_text=texts.BTN_OPEN_CABINET,
+                support_url=support_url,
+                is_fallback=True,
+                show_back_btn=show_back_btn,
             )
         )
-    else:
-        blocks.append(InputRichBlockButtons(buttons=[status_btn]))
-
-    utility_row = _utility_button_row(admin_url, mtproto_url)
-    if utility_row is not None:
-        blocks.append(utility_row)
-
-    if show_back_btn:
-        blocks.append(
-            InputRichBlockButtons(
-                buttons=[_safe_rich_button("← Главное меню", callback_data="servers_status_back")]
-            )
-        )
+    )
     return blocks
 
 
 def _is_bad_file_id_error(exc: Exception) -> bool:
     low = str(exc).lower()
     return any(marker in low for marker in _BAD_FILE_ID_MARKERS)
+
+
+async def _run_edit_attempt(op, *, chat_id: int | None, context: str) -> tuple[str, Any]:
+    """Run an edit call with a single RetryAfter retry and uniform error classification.
+
+    Returns: ("ok", result), ("not_modified", None), ("non_editable", exc),
+             ("bad_request", exc), or ("fatal", None).
+    """
+    for retry in range(2):
+        try:
+            return "ok", await op()
+        except TelegramRetryAfter as exc:
+            if retry == 0:
+                await asyncio.sleep(min(float(exc.retry_after), 30.0) + 0.5)
+                continue
+            logger.warning("%s rate-limited twice for chat %s: %s", context, chat_id, exc)
+            return "fatal", None
+        except TelegramForbiddenError:
+            logger.info("%s blocked by chat %s", context, chat_id)
+            return "fatal", None
+        except (TelegramNetworkError, asyncio.TimeoutError, TelegramServerError) as net_exc:
+            logger.warning("%s network/server error for chat %s: %s", context, chat_id, net_exc)
+            return "fatal", None
+        except TelegramBadRequest as exc:
+            if is_terminal_telegram_error(exc):
+                logger.info("%s terminal error for chat %s: %s", context, chat_id, exc)
+                return "fatal", None
+            err_low = str(exc).lower()
+            if "message is not modified" in err_low:
+                return "not_modified", None
+            if any(marker in err_low for marker in _NON_EDITABLE_TG_MARKERS):
+                return "non_editable", exc
+            return "bad_request", exc
+        except Exception as exc:
+            logger.warning("%s unexpected error for chat %s: %s", context, chat_id, exc)
+            return "bad_request", exc
+    return "fatal", None
 
 
 async def send_rich_or_html(
@@ -616,15 +552,15 @@ async def send_rich_or_html(
     bot_id = getattr(bot, "id", None)
     if bot is not None:
         for attempt in range(2):
-            rich_msg = _with_banner(bot_id, banner_name, blocks)
+            rich_msg, used_cached = _with_banner(bot_id, banner_name, blocks)
             try:
-                sent = await _send_with_resilience(
+                sent = await send_with_resilience(
                     lambda rm=rich_msg: bot.send_rich_message(chat_id=chat_id, rich_message=rm),
                     chat_id=chat_id,
                     context="send_rich_message",
                 )
                 _cache_banner_file_id(bot_id, banner_name, sent)
-                return sent if isinstance(sent, int) else getattr(sent, "message_id", None)
+                return getattr(sent, "message_id", None)
             except TelegramForbiddenError:
                 logger.info("Cannot send rich message: bot was blocked by chat %s", chat_id)
                 return None
@@ -639,20 +575,16 @@ async def send_rich_or_html(
                 if is_terminal_telegram_error(exc):
                     logger.info("Cannot send rich message: terminal error for chat %s: %s", chat_id, exc)
                     return None
-                if attempt == 0 and bot_id is not None and banner_name and _is_bad_file_id_error(exc):
+                if attempt == 0 and used_cached and bot_id is not None and banner_name and _is_bad_file_id_error(exc):
                     _BANNER_FILE_IDS.pop((bot_id, banner_name), None)
                     continue
                 logger.warning("send_rich_message rejected; falling back to HTML: %s", exc)
                 break
             except Exception as exc:
-                if is_terminal_telegram_error(exc):
-                    logger.info("Cannot send rich message: terminal error for chat %s: %s", chat_id, exc)
-                    return None
                 logger.warning("send_rich_message failed; falling back to HTML: %s", exc)
                 break
 
-    sent = await safe_send_message(bot, chat_id, fallback_html, reply_markup=fallback_markup)
-    return sent if isinstance(sent, int) else getattr(sent, "message_id", None)
+    return await safe_send_message(bot, chat_id, fallback_html, reply_markup=fallback_markup)
 
 
 async def edit_rich_or_html(
@@ -680,109 +612,64 @@ async def edit_rich_or_html(
     rich_rejected = False
 
     if isinstance(msg, Message) and bot is not None:
-        retry_after_done = False
-        attempt = 0
-        while attempt < 2:
-            rich_msg = _with_banner(bot_id, banner_name, blocks)
-            try:
-                edited = await bot.edit_message_text(
+        for attempt in range(2):
+            rich_msg, used_cached = _with_banner(bot_id, banner_name, blocks)
+            status, res = await _run_edit_attempt(
+                lambda rm=rich_msg: bot.edit_message_text(
                     chat_id=msg.chat.id,
                     message_id=msg.message_id,
-                    rich_message=rich_msg,
-                )
-                _cache_banner_file_id(bot_id, banner_name, edited)
+                    rich_message=rm,
+                ),
+                chat_id=chat_id,
+                context="edit_rich",
+            )
+            if status == "ok":
+                _cache_banner_file_id(bot_id, banner_name, res)
                 return "edited"
-            except TelegramRetryAfter as exc:
-                if not retry_after_done:
-                    retry_after_done = True
-                    await asyncio.sleep(min(float(exc.retry_after), 30.0) + 0.5)
-                    continue
-                logger.warning("edit_rich rate-limited twice for chat %s: %s", chat_id, exc)
-                return "failed"
-            except TelegramForbiddenError:
-                logger.info("Cannot edit rich message: bot was blocked by chat %s", chat_id)
-                return "failed"
-            except (TelegramNetworkError, asyncio.TimeoutError, TelegramServerError) as net_exc:
-                logger.warning(
-                    "edit_rich network/server failure for chat %s (no fallback): %s",
-                    chat_id,
-                    net_exc,
-                )
-                return "failed"
-            except TelegramBadRequest as exc:
-                if is_terminal_telegram_error(exc):
-                    logger.info("Cannot edit rich message: terminal error for chat %s: %s", chat_id, exc)
-                    return "failed"
-                err_low = str(exc).lower()
-                if "message is not modified" in err_low:
-                    return "not_modified"
-                if attempt == 0 and bot_id is not None and banner_name and _is_bad_file_id_error(exc):
-                    _BANNER_FILE_IDS.pop((bot_id, banner_name), None)
-                    attempt += 1
-                    continue
-                if any(marker in err_low for marker in _NON_EDITABLE_TG_MARKERS):
-                    should_fallback_send = True
-                    logger.debug("edit_rich non-editable message; replacing: %s", exc)
-                    break
-                logger.warning("edit_rich TelegramBadRequest; falling back to HTML: %s", exc)
-                should_fallback_html = True
-                rich_rejected = True
+            if status in ("not_modified", "fatal"):
+                return "not_modified" if status == "not_modified" else "failed"
+            if status == "non_editable":
+                should_fallback_send = True
+                logger.debug("edit_rich non-editable message; replacing: %s", res)
                 break
-            except Exception as exc:
-                if is_terminal_telegram_error(exc):
-                    logger.info("Cannot edit rich message: terminal error for chat %s: %s", chat_id, exc)
-                    return "failed"
-                logger.warning("edit_rich unexpected error; falling back to HTML: %s", exc)
-                should_fallback_html = True
-                rich_rejected = True
-                break
+            if attempt == 0 and used_cached and bot_id is not None and banner_name and _is_bad_file_id_error(res):
+                _BANNER_FILE_IDS.pop((bot_id, banner_name), None)
+                continue
+            logger.warning("edit_rich rejected; falling back to HTML: %s", res)
+            should_fallback_html = True
+            rich_rejected = True
+            break
 
     if should_fallback_html and isinstance(msg, Message):
         clean_markup = sanitize_reply_markup(fallback_markup)
         link_preview_opts = LinkPreviewOptions(is_disabled=True)
-        for html_attempt in range(2):
-            try:
-                await msg.edit_text(
-                    fallback_html,
-                    reply_markup=clean_markup,
-                    parse_mode="HTML",
-                    link_preview_options=link_preview_opts,
-                )
-                return "edited"
-            except TelegramRetryAfter as exc:
-                if html_attempt == 0:
-                    await asyncio.sleep(min(float(exc.retry_after), 30.0) + 0.5)
-                    continue
-                logger.warning("HTML edit_text fallback rate-limited twice for chat %s", chat_id)
-                return "failed"
-            except TelegramForbiddenError:
-                logger.info("HTML edit_text fallback blocked by chat %s", chat_id)
-                return "failed"
-            except (TelegramNetworkError, asyncio.TimeoutError, TelegramServerError) as net_exc:
-                logger.warning("HTML edit_text fallback network/server error for chat %s: %s", chat_id, net_exc)
-                return "failed"
-            except TelegramBadRequest as exc:
-                if is_terminal_telegram_error(exc):
-                    return "failed"
-                err_low = str(exc).lower()
-                if "message is not modified" in err_low:
-                    return "not_modified"
-                if any(marker in err_low for marker in _NON_EDITABLE_TG_MARKERS):
-                    should_fallback_send = True
-                    break
-                logger.warning("HTML edit_text fallback failed: %s", exc)
-                return "failed"
-            except Exception as exc:
-                logger.warning("HTML edit_text fallback unexpected error: %s", exc)
-                return "failed"
+        status, res = await _run_edit_attempt(
+            lambda: msg.edit_text(
+                fallback_html,
+                reply_markup=clean_markup,
+                parse_mode="HTML",
+                link_preview_options=link_preview_opts,
+            ),
+            chat_id=chat_id,
+            context="edit_html_fallback",
+        )
+        if status == "ok":
+            return "edited"
+        if status == "not_modified":
+            return "not_modified"
+        if status == "non_editable":
+            should_fallback_send = True
+        else:
+            if status == "bad_request":
+                logger.warning("HTML edit_text fallback failed: %s", res)
+            return "failed"
 
     if not should_fallback_send or chat_id is None or bot is None:
         return "failed"
 
     old_msg_id = getattr(msg, "message_id", None) if isinstance(msg, Message) else None
     if rich_rejected:
-        sent = await safe_send_message(bot, chat_id, fallback_html, reply_markup=fallback_markup)
-        new_msg_id = sent if isinstance(sent, int) else getattr(sent, "message_id", None)
+        new_msg_id = await safe_send_message(bot, chat_id, fallback_html, reply_markup=fallback_markup)
     else:
         new_msg_id = await send_rich_or_html(
             bot,

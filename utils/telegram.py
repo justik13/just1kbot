@@ -38,7 +38,7 @@ def safe(value: str | None) -> str:
     return html.escape(str(value))
 
 
-async def _send_with_resilience(op, *, chat_id: int, context: str = "send"):
+async def send_with_resilience(op, *, chat_id: int, context: str = "send"):
     """
     Execute a Telegram send operation with duplicate-safe retry semantics.
 
@@ -70,6 +70,9 @@ async def _send_with_resilience(op, *, chat_id: int, context: str = "send"):
             context,
         )
         raise
+
+
+_send_with_resilience = send_with_resilience
 
 
 def is_terminal_telegram_error(exc: Exception) -> bool:

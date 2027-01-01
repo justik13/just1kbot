@@ -11,6 +11,22 @@ def now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def parse_iso_datetime(
+    raw: object,
+    *,
+    naive_tz: timezone = timezone.utc,
+) -> datetime | None:
+    """Parse an ISO-8601 timestamp string (supporting trailing 'Z') into an aware datetime."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=naive_tz)
+    except ValueError:
+        return None
+
+
 def to_msk(dt: datetime | date | None) -> datetime | None:
     if dt is None:
         return None
