@@ -509,3 +509,12 @@ class ServersStatusConfigPayload(BaseModel):
     tg_show_all: bool = False
     banner: StatusBannerPayload = Field(default_factory=StatusBannerPayload)
 
+    @model_validator(mode="after")
+    def _validate_custom_names(self) -> "ServersStatusConfigPayload":
+        if len(self.custom_names) > 200:
+            raise ValueError("Слишком много пользовательских названий (максимум 200)")
+        for k, v in self.custom_names.items():
+            if len(str(k)) > 64 or len(str(v)) > 120:
+                raise ValueError("Слишком длинный ключ или название локации")
+        return self
+

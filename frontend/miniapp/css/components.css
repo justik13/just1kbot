@@ -4481,6 +4481,7 @@ body.is-reordering * {
 }
 
 .status-banner-text {
+    white-space: pre-line;
     overflow-wrap: break-word;
 }
 

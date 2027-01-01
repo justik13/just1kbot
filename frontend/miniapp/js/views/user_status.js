@@ -4,6 +4,7 @@ import {
     formatRelativeTime,
     renderFlagHtml,
     safeFormatDate,
+    showToast,
 } from "../ui.js?v=2.8.0";
 
 const _STATUS_ICONS = {
@@ -63,6 +64,9 @@ export function renderUserStatusView(body, state, onBack) {
     let statusData = null;
     let loadError = "";
     let loading = true;
+    let lastRefreshAt = 0;
+    const _REFRESH_COOLDOWN_MS = 2000;
+    let pendingFocusBar = null;
 
     const renderContent = () => {
         if (!body.isConnected || state.tab !== "status") return;
@@ -94,7 +98,7 @@ export function renderUserStatusView(body, state, onBack) {
                 </section>
             `;
             body.querySelector("#statusBackBtn")?.addEventListener("click", onBack);
-            body.querySelector("#statusRefreshBtn")?.addEventListener("click", () => void fetchStatus());
+            body.querySelector("#statusRefreshBtn")?.addEventListener("click", () => void fetchStatus(true));
             return;
         }
 
@@ -117,7 +121,7 @@ export function renderUserStatusView(body, state, onBack) {
                 const selIdx = state.statusSelectedBar[key];
                 const hasSel = selIdx != null && bars[selIdx];
                 const lastIncText = it.last_incident && it.last_incident.text
-                    ? `Последний сбой: ${it.last_incident.text}`
+                    ? `${it.last_incident.active ? "Текущий сбой" : "Последний сбой"}: ${it.last_incident.text}`
                     : (hasEmptyBars ? "Наблюдение начато недавно" : `Сбоев за ${winKey === "24h" ? "24 ч" : "30 дн."} не было`);
                 const detailLine = hasSel ? bars[selIdx].label : lastIncText;
                 const flagSource = it.country_code || (it.kind === "infra" ? "\u{1F310}" : it.flag || "");
@@ -244,26 +248,46 @@ export function renderUserStatusView(body, state, onBack) {
                 } else {
                     state.statusSelectedBar[rowKey] = idx;
                 }
+                pendingFocusBar = { rowKey, idx };
                 renderContent();
             });
         });
-        body.querySelector("#statusRefreshBtn")?.addEventListener("click", () => void fetchStatus());
+        body.querySelector("#statusRefreshBtn")?.addEventListener("click", () => void fetchStatus(true));
+
+        if (pendingFocusBar) {
+            const { rowKey, idx } = pendingFocusBar;
+            pendingFocusBar = null;
+            const targetBar = Array.from(body.querySelectorAll("[data-bar-row]")).find(
+                (el) => el.dataset.barRow === rowKey && Number(el.dataset.barIdx) === idx
+            );
+            targetBar?.focus({ preventScroll: true });
+        }
     };
 
-    const fetchStatus = async () => {
+    const fetchStatus = async (isManual = false) => {
+        if (loading) return;
+        const nowMs = Date.now();
+        if (isManual && (nowMs - lastRefreshAt) < _REFRESH_COOLDOWN_MS) {
+            showToast("Данные актуальны, попробуйте через пару секунд", "warn");
+            return;
+        }
+        lastRefreshAt = nowMs;
         loading = true;
         loadError = "";
         renderContent();
         try {
             statusData = await api.getServersStatus();
         } catch (err) {
-            loadError = (err && err.message) || "Не удалось загрузить статус";
+            loadError = (err && err.message) || "Не удалось обновить статус";
+            if (statusData) {
+                showToast(loadError, "error");
+            }
         } finally {
             loading = false;
             renderContent();
         }
     };
 
-    renderContent();
-    void fetchStatus();
+    loading = false;
+    void fetchStatus(false);
 }

@@ -6,9 +6,11 @@ and the lightweight server_incidents table (writes only on incident open/close).
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import html
 import json
+import logging
 import time
 from typing import Any
 
@@ -34,16 +36,41 @@ from database.repositories.system_settings_repo import (
     get_system_setting,
     set_system_setting,
 )
-from utils.datetime_helpers import now_utc
+from utils.datetime_helpers import MSK_TZ, now_utc
+
+logger = logging.getLogger(__name__)
 
 _STATUS_CACHE_TTL_SEC = 15.0
+_MAX_30D_INCIDENTS = 10_000
 _TRACKING_STARTED_KEY = "server_status_tracking_started_at"
 STATUS_UI_CONFIG_SETTING_KEY = "server_status_ui_config"
 _VALID_BANNER_LEVELS = frozenset({"info", "warn", "down"})
 _MAX_CUSTOM_NAME_LEN = 60
 _MAX_BANNER_TEXT_LEN = 240
-_MSK_TZ = timezone(timedelta(hours=3))
 _status_cache: tuple[float, dict[str, Any]] | None = None
+_status_cache_lock: asyncio.Lock | None = None
+_status_cache_lock_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _get_status_cache_lock() -> asyncio.Lock:
+    global _status_cache_lock, _status_cache_lock_loop
+    try:
+        current_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+    if _status_cache_lock is None or _status_cache_lock_loop is not current_loop:
+        _status_cache_lock = asyncio.Lock()
+        _status_cache_lock_loop = current_loop
+    return _status_cache_lock
+
+
+def _fresh_cached_payload(cached_payload: dict[str, Any]) -> dict[str, Any]:
+    banner = cached_payload.get("banner")
+    if isinstance(banner, dict) and banner.get("ends_at"):
+        ends_dt = _parse_iso_dt(banner["ends_at"])
+        if ends_dt is not None and now_utc() >= ends_dt:
+            return {**cached_payload, "banner": None}
+    return cached_payload
 
 _COUNTRY_NAMES_RU: dict[str, str] = {
     "AE": "ОАЭ",
@@ -143,12 +170,12 @@ def _parse_banner_ends_at(raw: object, *, strict: bool = False) -> datetime | No
     text = str(raw).strip()
     if not text:
         return None
-    # Support HTML datetime-local ("YYYY-MM-DDTHH:MM") assumed as MSK
+    # Support HTML datetime-local ("YYYY-MM-DDTHH:MM" / ":SS") and date-only assumed as MSK.
     if len(text) == 16 and text[10] == "T":
         text = f"{text}:00+03:00"
     elif len(text) == 10 and text[4] == "-" and text[7] == "-":
         text = f"{text}T23:59:59+03:00"
-    dt = _parse_iso_dt(text)
+    dt = _parse_iso_dt(text, naive_tz=MSK_TZ)
     if dt is None:
         if strict:
             raise ValueError("Некорректный формат даты окончания баннера")
@@ -237,7 +264,7 @@ def resolve_active_banner(config: dict[str, Any] | None, now_dt: datetime) -> di
     level = str(banner.get("level") or "warn").lower()
     if level not in _VALID_BANNER_LEVELS:
         level = "warn"
-    ends_label = ends_dt.astimezone(_MSK_TZ).strftime("%d.%m %H:%M МСК") if ends_dt else ""
+    ends_label = ends_dt.astimezone(MSK_TZ).strftime("%d.%m %H:%M МСК") if ends_dt else ""
     return {
         "level": level,
         "text": text,
@@ -341,7 +368,8 @@ def _get_active_auto_blocked_eu_ids(
     extra = getattr(ru_server, "extra_data", None) or {}
     blocked = extract_extra_int_id_set(extra, "blocked_eu_ids")
     manual_blocked = extract_extra_int_id_set(extra, "manual_blocked_eu_ids")
-    return (blocked & enabled_eu_ids) - manual_blocked
+    effective_eu_ids = (enabled_eu_ids - manual_blocked) or enabled_eu_ids
+    return blocked & effective_eu_ids
 
 
 def _resolve_server_state(
@@ -370,7 +398,7 @@ def _resolve_server_state(
         auto_blocked = _get_active_auto_blocked_eu_ids(server, enabled_eu_ids)
         if auto_blocked:
             manual_blocked = extract_extra_int_id_set(extra, "manual_blocked_eu_ids")
-            effective_eu_ids = enabled_eu_ids - manual_blocked
+            effective_eu_ids = (enabled_eu_ids - manual_blocked) or enabled_eu_ids
             if effective_eu_ids and auto_blocked >= effective_eu_ids:
                 return "down"
             return "partial"
@@ -425,13 +453,13 @@ def _build_infra_item(ru_states: list[str], eu_states: list[str]) -> dict[str, A
     }
 
 
-def _parse_iso_dt(raw: object) -> datetime | None:
+def _parse_iso_dt(raw: object, *, naive_tz: timezone = timezone.utc) -> datetime | None:
     text = str(raw or "").strip()
     if not text:
         return None
     try:
         dt = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
-        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=naive_tz)
     except ValueError:
         return None
 
@@ -440,7 +468,7 @@ def _format_updated_msk(iso_raw: object) -> str:
     dt = _parse_iso_dt(iso_raw)
     if dt is None:
         return ""
-    return dt.astimezone(_MSK_TZ).strftime("%d.%m %H:%M МСК")
+    return dt.astimezone(MSK_TZ).strftime("%d.%m %H:%M МСК")
 
 
 def _format_duration_ru(seconds: int) -> str:
@@ -513,7 +541,7 @@ def _build_window_series(
     if is_hourly:
         current_start = now_dt.replace(minute=0, second=0, microsecond=0)
     else:
-        msk_now = now_dt.astimezone(_MSK_TZ)
+        msk_now = now_dt.astimezone(MSK_TZ)
         current_start = msk_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(
             timezone.utc
         )
@@ -522,17 +550,17 @@ def _build_window_series(
     obs_start = max(first_start, tracking_started_at)
     obs_total_sec = max(1.0, (now_dt - obs_start).total_seconds())
 
-    down_intervals = [
+    down_merged = _merge_intervals([
         (inc.started_at, inc.resolved_at or now_dt)
         for inc in incidents
         if inc.severity == "down"
-    ]
-    partial_intervals = [
+    ])
+    partial_merged = _merge_intervals([
         (inc.started_at, inc.resolved_at or now_dt)
         for inc in incidents
         if inc.severity == "partial"
-    ]
-    all_merged = _merge_intervals(down_intervals + partial_intervals)
+    ])
+    all_merged = _merge_intervals(down_merged + partial_merged)
     affected_total_sec = sum(
         _overlap_seconds(s, e, obs_start, now_dt) for s, e in all_merged
     )
@@ -544,9 +572,9 @@ def _build_window_series(
         b_start = first_start + bucket_delta * i
         b_end = min(now_dt, b_start + bucket_delta)
         msk_label = (
-            b_start.astimezone(_MSK_TZ).strftime("%d.%m %H:00")
+            b_start.astimezone(MSK_TZ).strftime("%d.%m %H:00")
             if is_hourly
-            else b_start.astimezone(_MSK_TZ).strftime("%d.%m")
+            else b_start.astimezone(MSK_TZ).strftime("%d.%m")
         )
         if b_end <= tracking_started_at:
             bars.append({
@@ -560,12 +588,10 @@ def _build_window_series(
         observed_buckets += 1
         eff_start = max(b_start, tracking_started_at)
         down_sec = sum(
-            _overlap_seconds(s, e, eff_start, b_end)
-            for s, e in _merge_intervals(down_intervals)
+            _overlap_seconds(s, e, eff_start, b_end) for s, e in down_merged
         )
         partial_sec = sum(
-            _overlap_seconds(s, e, eff_start, b_end)
-            for s, e in _merge_intervals(partial_intervals)
+            _overlap_seconds(s, e, eff_start, b_end) for s, e in partial_merged
         )
         aff_sec = sum(
             _overlap_seconds(s, e, eff_start, b_end) for s, e in all_merged
@@ -614,6 +640,86 @@ def _incident_summary_obj(inc: ServerIncident | None, now_dt: datetime) -> dict[
     }
 
 
+def _peek_monitor_state(srv: Any, mon_map: dict[int, Any]) -> Any | None:
+    if srv.id in mon_map:
+        return mon_map[srv.id]
+    try:
+        from services.workers.node_monitor import peek_server_monitor_state
+
+        return peek_server_monitor_state(srv.id)
+    except Exception:
+        return None
+
+
+def _collect_status_rows(
+    servers: list[Any],
+    *,
+    hidden_keys: set[str],
+    monitor_states: dict[int, Any] | None = None,
+) -> tuple[list[Any], dict[str, Any] | None, list[dict[str, Any]], dict[int, str]]:
+    """Collect active infra and exit status rows with consistent auto-numbering."""
+    mon_map = monitor_states or {}
+    active_servers = [s for s in servers if _is_server_lifecycle_active(s)]
+    enabled_eu_ids = {
+        int(s.id)
+        for s in active_servers
+        if get_server_role(s) == "eu_hub" and is_eu_hub_enabled(s)
+    }
+
+    ru_states: list[str] = []
+    eu_states: list[str] = []
+    exit_entries: list[dict[str, Any]] = []
+    server_id_to_item_key: dict[int, str] = {}
+
+    for srv in active_servers:
+        role = get_server_role(srv)
+        mon = _peek_monitor_state(srv, mon_map)
+        state_key = _resolve_server_state(srv, mon, enabled_eu_ids)
+        if role == "ru_hub":
+            ru_states.append(state_key)
+            server_id_to_item_key[int(srv.id)] = "infra"
+        elif role == "eu_hub":
+            eu_states.append(state_key)
+            server_id_to_item_key[int(srv.id)] = "infra"
+        elif role == "exit_node" and _is_exit_visible(srv):
+            srv_id = int(srv.id)
+            item_key = f"exit:{srv_id}"
+            cc = _resolve_country_code(srv)
+            base_name = _COUNTRY_NAMES_RU.get(cc, "Локация")
+            exit_entries.append({
+                "srv": srv,
+                "srv_id": srv_id,
+                "item_key": item_key,
+                "cc": cc,
+                "base_name": base_name,
+                "flag": _country_code_to_flag(cc) or "🌍",
+                "state": state_key,
+                "hidden": item_key in hidden_keys,
+            })
+
+    exit_entries.sort(key=lambda item: (item["base_name"], item["srv_id"]))
+    # Number duplicates strictly across visible rows so admin placeholders match user view.
+    visible_totals: dict[str, int] = {}
+    for entry in exit_entries:
+        if not entry["hidden"]:
+            bn = entry["base_name"]
+            visible_totals[bn] = visible_totals.get(bn, 0) + 1
+    visible_seen: dict[str, int] = {}
+    for entry in exit_entries:
+        bn = entry["base_name"]
+        if entry["hidden"]:
+            entry["auto_name"] = bn
+        else:
+            visible_seen[bn] = visible_seen.get(bn, 0) + 1
+            entry["auto_name"] = (
+                f"{bn} #{visible_seen[bn]}" if visible_totals[bn] > 1 else bn
+            )
+            server_id_to_item_key[entry["srv_id"]] = entry["item_key"]
+
+    infra_item = _build_infra_item(ru_states, eu_states)
+    return active_servers, infra_item, exit_entries, server_id_to_item_key
+
+
 def build_servers_status_from_rows(
     servers: list[Any],
     *,
@@ -634,77 +740,32 @@ def build_servers_status_from_rows(
     custom_names: dict[str, str] = cfg["custom_names"]
     active_banner = resolve_active_banner(cfg, ref_now)
 
-    def _get_mon(srv: Any) -> Any | None:
-        if srv.id in mon_map:
-            return mon_map[srv.id]
-        try:
-            from services.workers.node_monitor import get_server_monitor_state
+    active_servers, infra_item, exit_entries, server_id_to_item_key = _collect_status_rows(
+        servers,
+        hidden_keys=hidden_keys,
+        monitor_states=mon_map,
+    )
 
-            return get_server_monitor_state(srv.id, srv)
-        except Exception:
-            return None
-
-    active_servers = [s for s in servers if _is_server_lifecycle_active(s)]
-    enabled_eu_ids = {
-        int(s.id)
-        for s in active_servers
-        if get_server_role(s) == "eu_hub" and is_eu_hub_enabled(s)
-    }
-
-    ru_states: list[str] = []
-    eu_states: list[str] = []
-    exit_rows: list[tuple[str, str, str, str, int]] = []
-    server_id_to_item_key: dict[int, str] = {}
     server_id_to_meta: dict[int, tuple[str, str, str]] = {}
-
-    for srv in active_servers:
-        role = get_server_role(srv)
-        mon = _get_mon(srv)
-        state_key = _resolve_server_state(srv, mon, enabled_eu_ids)
-        if role == "ru_hub":
-            ru_states.append(state_key)
-            server_id_to_item_key[int(srv.id)] = "infra"
-        elif role == "eu_hub":
-            eu_states.append(state_key)
-            server_id_to_item_key[int(srv.id)] = "infra"
-        elif role == "exit_node" and _is_exit_visible(srv):
-            item_key = f"exit:{int(srv.id)}"
-            if item_key in hidden_keys:
-                continue
-            cc = _resolve_country_code(srv)
-            base_name = _COUNTRY_NAMES_RU.get(cc, "Локация")
-            flag = _country_code_to_flag(cc) or "🌍"
-            exit_rows.append((base_name, cc, flag, state_key, int(srv.id)))
-
-    exit_rows.sort(key=lambda item: (item[0], item[4]))
-    totals_by_name: dict[str, int] = {}
-    for base_name, _, _, _, _ in exit_rows:
-        totals_by_name[base_name] = totals_by_name.get(base_name, 0) + 1
-
-    seen_by_name: dict[str, int] = {}
     items: list[dict[str, Any]] = []
 
-    if "infra" not in hidden_keys:
-        infra_item = _build_infra_item(ru_states, eu_states)
-        if infra_item is not None:
-            if "infra" in custom_names:
-                infra_item["name"] = custom_names["infra"]
-            if "infra" in maintenance_keys:
-                infra_item["state"] = "maintenance"
-                infra_item["label"], infra_item["emoji"] = _STATE_META["maintenance"]
-            items.append(infra_item)
+    if "infra" not in hidden_keys and infra_item is not None:
+        if "infra" in custom_names:
+            infra_item["name"] = custom_names["infra"]
+        if "infra" in maintenance_keys:
+            infra_item["state"] = "maintenance"
+            infra_item["label"], infra_item["emoji"] = _STATE_META["maintenance"]
+        items.append(infra_item)
 
-    for base_name, cc, flag, state_key, srv_id in exit_rows:
-        seen_by_name[base_name] = seen_by_name.get(base_name, 0) + 1
-        auto_name = (
-            f"{base_name} #{seen_by_name[base_name]}"
-            if totals_by_name[base_name] > 1
-            else base_name
-        )
-        item_key = f"exit:{srv_id}"
-        display_name = custom_names.get(item_key) or auto_name
-        eff_state = "maintenance" if item_key in maintenance_keys else state_key
-        server_id_to_item_key[srv_id] = item_key
+    for entry in exit_entries:
+        if entry["hidden"]:
+            continue
+        srv_id = entry["srv_id"]
+        item_key = entry["item_key"]
+        cc = entry["cc"]
+        flag = entry["flag"]
+        display_name = custom_names.get(item_key) or entry["auto_name"]
+        eff_state = "maintenance" if item_key in maintenance_keys else entry["state"]
         server_id_to_meta[srv_id] = (cc, flag, display_name)
         label, emoji = _STATE_META[eff_state]
         items.append({
@@ -817,7 +878,7 @@ def build_servers_status_from_rows(
         overall_state = "ok"
         summary = "Все серверы работают"
         has_standby_maint = any(
-            _is_server_manually_disabled(s, _get_mon(s))
+            _is_server_manually_disabled(s, _peek_monitor_state(s, mon_map))
             for s in active_servers
             if get_server_role(s) in ("ru_hub", "eu_hub")
         )
@@ -950,29 +1011,39 @@ async def reconcile_server_incidents(
 
 
 async def get_user_servers_status(session: AsyncSession) -> dict[str, Any]:
-    """Return cached sanitized user-facing server status (15s TTL, no node HTTP calls)."""
+    """Return cached sanitized user-facing server status (15s TTL, single-flight, no node HTTP calls)."""
     global _status_cache
     mono_now = time.monotonic()
     if _status_cache is not None and (mono_now - _status_cache[0]) < _STATUS_CACHE_TTL_SEC:
-        return _status_cache[1]
+        return _fresh_cached_payload(_status_cache[1])
 
-    ref_now = now_utc()
-    since_dt = ref_now - timedelta(days=30)
-    servers = await get_all_servers(session)
-    incidents = await list_incidents_overlapping(session, since_dt, limit=1000)
-    raw_track = await get_system_setting(session, _TRACKING_STARTED_KEY, "")
-    track_dt = _parse_iso_dt(raw_track) or ref_now
-    ui_config = await load_status_ui_config(session)
+    async with _get_status_cache_lock():
+        mono_now = time.monotonic()
+        if _status_cache is not None and (mono_now - _status_cache[0]) < _STATUS_CACHE_TTL_SEC:
+            return _fresh_cached_payload(_status_cache[1])
 
-    payload = build_servers_status_from_rows(
-        servers,
-        incidents=incidents,
-        tracking_started_at=track_dt,
-        ui_config=ui_config,
-        now_dt=ref_now,
-    )
-    _status_cache = (mono_now, payload)
-    return payload
+        ref_now = now_utc()
+        since_dt = ref_now - timedelta(days=30)
+        servers = await get_all_servers(session)
+        incidents = await list_incidents_overlapping(session, since_dt, limit=_MAX_30D_INCIDENTS)
+        if len(incidents) >= _MAX_30D_INCIDENTS:
+            logger.warning(
+                "user servers status hit 30d incident cap (%d); uptime may be slightly overestimated",
+                _MAX_30D_INCIDENTS,
+            )
+        raw_track = await get_system_setting(session, _TRACKING_STARTED_KEY, "")
+        track_dt = _parse_iso_dt(raw_track) or ref_now
+        ui_config = await load_status_ui_config(session)
+
+        payload = build_servers_status_from_rows(
+            servers,
+            incidents=incidents,
+            tracking_started_at=track_dt,
+            ui_config=ui_config,
+            now_dt=ref_now,
+        )
+        _status_cache = (mono_now, payload)
+        return payload
 
 
 async def get_admin_servers_status_config(session: AsyncSession) -> dict[str, Any]:
@@ -983,34 +1054,12 @@ async def get_admin_servers_status_config(session: AsyncSession) -> dict[str, An
     maintenance_keys = set(cfg["maintenance_keys"])
     custom_names: dict[str, str] = cfg["custom_names"]
 
-    active_servers = [s for s in servers if _is_server_lifecycle_active(s)]
-    enabled_eu_ids = {
-        int(s.id)
-        for s in active_servers
-        if get_server_role(s) == "eu_hub" and is_eu_hub_enabled(s)
-    }
+    _, infra_item, exit_entries, _ = _collect_status_rows(
+        servers,
+        hidden_keys=hidden_keys,
+    )
 
     rows: list[dict[str, Any]] = []
-    ru_states: list[str] = []
-    eu_states: list[str] = []
-    exit_rows: list[tuple[str, str, int, Any, str]] = []
-
-    from services.workers.node_monitor import get_server_monitor_state
-
-    for srv in active_servers:
-        role = get_server_role(srv)
-        mon = get_server_monitor_state(srv.id, srv)
-        st_key = _resolve_server_state(srv, mon, enabled_eu_ids)
-        if role == "ru_hub":
-            ru_states.append(st_key)
-        elif role == "eu_hub":
-            eu_states.append(st_key)
-        elif role == "exit_node" and _is_exit_visible(srv):
-            cc = _resolve_country_code(srv)
-            base_name = _COUNTRY_NAMES_RU.get(cc, "Локация")
-            exit_rows.append((base_name, cc, int(srv.id), srv, st_key))
-
-    infra_item = _build_infra_item(ru_states, eu_states)
     if infra_item is not None:
         rows.append({
             "key": "infra",
@@ -1025,30 +1074,21 @@ async def get_admin_servers_status_config(session: AsyncSession) -> dict[str, An
             "live_state": infra_item["state"],
         })
 
-    exit_rows.sort(key=lambda item: (item[0], item[2]))
-    totals_by_name: dict[str, int] = {}
-    for base_name, _, _, _, _ in exit_rows:
-        totals_by_name[base_name] = totals_by_name.get(base_name, 0) + 1
-    seen_by_name: dict[str, int] = {}
-    for base_name, cc, srv_id, srv, st_key in exit_rows:
-        seen_by_name[base_name] = seen_by_name.get(base_name, 0) + 1
-        auto_name = (
-            f"{base_name} #{seen_by_name[base_name]}"
-            if totals_by_name[base_name] > 1
-            else base_name
-        )
-        item_key = f"exit:{srv_id}"
+    for entry in exit_entries:
+        srv_id = entry["srv_id"]
+        item_key = entry["item_key"]
+        srv = entry["srv"]
         rows.append({
             "key": item_key,
             "kind": "exit",
             "server_id": srv_id,
             "admin_name": str(getattr(srv, "name", "") or f"Server #{srv_id}"),
-            "country_code": cc,
-            "auto_name": auto_name,
+            "country_code": entry["cc"],
+            "auto_name": entry["auto_name"],
             "custom_name": custom_names.get(item_key, ""),
-            "hidden": item_key in hidden_keys,
+            "hidden": entry["hidden"],
             "mode": "maintenance" if item_key in maintenance_keys else "auto",
-            "live_state": st_key,
+            "live_state": entry["state"],
         })
 
     return {
@@ -1069,7 +1109,12 @@ async def get_admin_servers_incidents(
     raw_track = await get_system_setting(session, _TRACKING_STARTED_KEY, "")
     track_dt = _parse_iso_dt(raw_track) or ref_now
     rows = await list_recent_incidents(session, limit=limit)
-    rows_30d = await list_incidents_overlapping(session, since_30d, limit=1000)
+    rows_30d = await list_incidents_overlapping(session, since_30d, limit=_MAX_30D_INCIDENTS)
+    if len(rows_30d) >= _MAX_30D_INCIDENTS:
+        logger.warning(
+            "admin servers incidents hit 30d incident cap (%d); aggregates may be truncated",
+            _MAX_30D_INCIDENTS,
+        )
     obs_start = max(since_30d, track_dt)
     obs_sec = max(1.0, (ref_now - obs_start).total_seconds())
     merged = _merge_intervals([(r.started_at, r.resolved_at or ref_now) for r in rows_30d])
