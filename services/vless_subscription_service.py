@@ -317,7 +317,7 @@ class VlessSubscriptionService:
                 except Exception:
                     loc_uuid = eff_uuid
                 query = VlessSubscriptionService._append_fragment_query(
-                    f"encryption=none&security=tls&sni={domain}&alpn=http/1.1&fp={fp}"
+                    f"encryption=none&security=tls&sni={domain}&alpn=h2,http/1.1&fp={fp}"
                     f"&type=tcp&flow=xtls-rprx-vision",
                     frag_cfg,
                     client_type=client_type,
@@ -335,7 +335,7 @@ class VlessSubscriptionService:
                 hub_extra.get("server_description"),
             )
             query = VlessSubscriptionService._append_fragment_query(
-                f"encryption=none&security=tls&sni={domain}&alpn=http/1.1&fp={fp}"
+                f"encryption=none&security=tls&sni={domain}&alpn=h2,http/1.1&fp={fp}"
                 f"&type=tcp&flow=xtls-rprx-vision",
                 frag_cfg,
                 client_type=client_type,
