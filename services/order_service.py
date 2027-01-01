@@ -241,6 +241,7 @@ class OrderService:
         gb: int | None = None,
         operation: str | None = None,
         allow_early_downgrade: bool = False,
+        allow_welcome: bool = True,
         promo_ref_time: datetime | None = None,
         promo_snapshot: dict | None = None,
     ) -> dict:
@@ -1097,6 +1098,7 @@ class OrderService:
         *,
         operation: str | None = None,
         allow_early_downgrade: bool = False,
+        allow_welcome: bool = True,
         promo_ref_time: datetime | None = None,
         promo_snapshot: dict | None = None,
     ) -> dict:
@@ -1169,7 +1171,7 @@ class OrderService:
                     session,
                     user_id,
                     base_price,
-                    allow_welcome=True,
+                    allow_welcome=allow_welcome,
                     promo_ref_time=promo_ref_time,
                     promo_snapshot=promo_snapshot,
                 )
@@ -1239,7 +1241,7 @@ class OrderService:
                     session,
                     user_id,
                     base_due,
-                    allow_welcome=True,
+                    allow_welcome=allow_welcome,
                     promo_ref_time=promo_ref_time,
                     promo_snapshot=promo_snapshot,
                 )

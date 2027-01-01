@@ -346,44 +346,14 @@ async def _build_pre_expiry_autorenew_addon(
         now_dt = now_utc()
         promo_cfg = await load_promo_discount_config(session, now=now_dt)
         promo_pct = int(promo_cfg["percent"]) if promo_cfg.get("active") else 0
+        welcome_eligible = await is_eligible_for_referral_first_discount(session, user.id)
+        welcome_pct_val = int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100) if welcome_eligible else 0
+        welcome_used_by_wi = False
 
-        due_rub: int | None = None
-        if service == "white_internet" and wi_sub is not None:
-            eff_limit = int(wi_sub.pending_device_limit or wi_sub.device_limit or 1)
-            wi_base_due = calculate_wi_tier_price(eff_limit)
-            wi_is_active_period = is_wi_active_period(wi_sub, now_dt)
-            wi_welcome_pct = (
-                int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100)
-                if (not wi_is_active_period)
-                and await is_eligible_for_referral_first_discount(session, user.id)
-                else 0
-            )
-            wi_eff_due, _, _, _, _ = calculate_effective_discount(
-                wi_base_due, promo_pct=promo_pct, welcome_pct=wi_welcome_pct
-            )
-            due_rub = int(wi_eff_due)
-        elif service == "standard" and vless_sub is not None:
-            has_pending_downgrade = vless_sub.pending_device_limit is not None
-            if has_pending_downgrade:
-                std_limit = max(2, int(vless_sub.pending_device_limit))
-            else:
-                std_limit = max(2, await SubscriptionService.get_effective_device_limit(session, user))
-            quote = await OrderService.quote_standard_change(
-                session,
-                user.id,
-                std_limit,
-                30,
-                operation="renew",
-                allow_early_downgrade=has_pending_downgrade,
-            )
-            if not quote.get("blocked_reason") and quote.get("due_rub") is not None:
-                due_rub = int(quote["due_rub"])
-
-        if due_rub is None:
-            return NOTIFY_AUTORENEW_STATUS_ON_GENERIC, get_pre_expiry_keyboard()
-
-        effective_required_rub = due_rub
-        if service == "standard":
+        # In _process_auto_renewals WI runs first, so when both WI (inactive period)
+        # and Standard compete in the same window, only WI receives the one-time welcome discount.
+        competing_wi = None
+        if service == "standard" and vless_sub is not None:
             competing_wi = await session.scalar(
                 select(WhiteInternetSubscription)
                 .where(
@@ -400,19 +370,50 @@ async def _build_pre_expiry_autorenew_addon(
                 )
                 .limit(1)
             )
+            if competing_wi is not None and not is_wi_active_period(competing_wi, now_dt):
+                welcome_used_by_wi = bool(welcome_eligible)
+
+        due_rub: int | None = None
+        if service == "white_internet" and wi_sub is not None:
+            eff_limit = int(wi_sub.pending_device_limit or wi_sub.device_limit or 1)
+            wi_base_due = calculate_wi_tier_price(eff_limit)
+            wi_is_active_period = is_wi_active_period(wi_sub, now_dt)
+            welcome_used_by_wi = bool(welcome_eligible and not wi_is_active_period)
+            wi_eff_due, _, _, _, _ = calculate_effective_discount(
+                wi_base_due,
+                promo_pct=promo_pct,
+                welcome_pct=welcome_pct_val if welcome_used_by_wi else 0,
+            )
+            due_rub = int(wi_eff_due)
+        elif service == "standard" and vless_sub is not None:
+            has_pending_downgrade = vless_sub.pending_device_limit is not None
+            if has_pending_downgrade:
+                std_limit = max(2, int(vless_sub.pending_device_limit))
+            else:
+                std_limit = max(2, await SubscriptionService.get_effective_device_limit(session, user))
+            quote = await OrderService.quote_standard_change(
+                session,
+                user.id,
+                std_limit,
+                30,
+                operation="renew",
+                allow_early_downgrade=has_pending_downgrade,
+                allow_welcome=not welcome_used_by_wi,
+            )
+            if not quote.get("blocked_reason") and quote.get("due_rub") is not None:
+                due_rub = int(quote["due_rub"])
+
+        if due_rub is None:
+            return NOTIFY_AUTORENEW_STATUS_ON_GENERIC, get_pre_expiry_keyboard()
+
+        effective_required_rub = due_rub
+        if service == "standard":
             if competing_wi is not None:
                 wi_lim = int(competing_wi.pending_device_limit or competing_wi.device_limit or 1)
-                comp_wi_active = is_wi_active_period(competing_wi, now_dt)
-                comp_wi_welcome_pct = (
-                    int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100)
-                    if (not comp_wi_active)
-                    and await is_eligible_for_referral_first_discount(session, user.id)
-                    else 0
-                )
                 wi_comp_due, _, _, _, _ = calculate_effective_discount(
                     calculate_wi_tier_price(wi_lim),
                     promo_pct=promo_pct,
-                    welcome_pct=comp_wi_welcome_pct,
+                    welcome_pct=welcome_pct_val if welcome_used_by_wi else 0,
                 )
                 effective_required_rub += int(wi_comp_due)
         elif service == "white_internet":
@@ -442,6 +443,7 @@ async def _build_pre_expiry_autorenew_addon(
                     30,
                     operation="renew",
                     allow_early_downgrade=std_pending,
+                    allow_welcome=not welcome_used_by_wi,
                 )
                 if not std_quote.get("blocked_reason") and std_quote.get("due_rub") is not None:
                     effective_required_rub += int(std_quote["due_rub"])
