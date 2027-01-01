@@ -3,6 +3,6 @@
 -r requirements.txt
 
 # Static analysis and test runner (pins match .github/workflows/tests.yml).
-ruff==0.17.6
+ruff==0.17.8
 pytest==9.2.0
 pytest-asyncio==1.5.0
