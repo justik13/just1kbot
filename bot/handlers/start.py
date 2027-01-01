@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from aiogram import F, Router
 from aiogram.filters import CommandStart
-from aiogram.types import CallbackQuery, Message, RichTextDateTime
+from aiogram.types import CallbackQuery, Message
 from cachetools import TTLCache
 
 from bot import texts
@@ -26,6 +26,7 @@ from bot.keyboards.rich_ui import (
     build_servers_status_rich_blocks,
     build_start_rich_blocks,
     edit_rich_or_html,
+    rich_datetime,
     send_rich_or_html,
 )
 from bot.keyboards.start import (
@@ -70,6 +71,7 @@ from utils.telegram import (
     resolve_bot_username,
     safe,
     safe_send_message,
+    strip_html_tags,
 )
 
 router = Router()
@@ -149,7 +151,7 @@ async def _build_start_profile_context(session, db_user) -> dict:
     if is_hold and std_has_period:
         std_line = "Стандарт: <b>приостановлен</b>"
         std_kpi: object = "Пауза"
-        std_detail: str | None = None
+        std_detail: object = None
     elif std_active and vless_sub and vless_sub.expires_at:
         if is_permanent_subscription(vless_sub.expires_at):
             std_line = f"Стандарт: <b>без срока</b> ({vless_sub.device_limit or 2} устр.)"
@@ -163,17 +165,17 @@ async def _build_start_profile_context(session, db_user) -> dict:
                 f"(истёк {std_exp} — продлите)"
             )
             std_kpi = "Льготный"
-            std_detail = "Стандарт: продлите подписку"
+            std_detail = [
+                "Стандарт: истёк ",
+                rich_datetime(vless_sub.expires_at, fmt="d", fallback_format="%d.%m.%Y"),
+                " — продлите",
+            ]
         else:
             std_exp = format_tg_time(vless_sub.expires_at, format_spec="d", fallback_format="%d.%m.%Y")
             std_line = f"Стандарт: до <b>{std_exp}</b> ({vless_sub.device_limit or 2} устр.)"
             std_kpi = [
                 "до ",
-                RichTextDateTime(
-                    text=vless_sub.expires_at.strftime("%d.%m"),
-                    unix_time=int(vless_sub.expires_at.timestamp()),
-                    date_time_format="d",
-                ),
+                rich_datetime(vless_sub.expires_at, fmt="d", fallback_format="%d.%m.%Y"),
             ]
             std_detail = f"Стандарт: {vless_sub.device_limit or 2} устр."
     else:
@@ -208,11 +210,7 @@ async def _build_start_profile_context(session, db_user) -> dict:
         wi_kpi = "0 ГБ"
         wi_detail = [
             "Белый интернет: до ",
-            RichTextDateTime(
-                text=wi_sub.expires_at.strftime("%d.%m"),
-                unix_time=int(wi_sub.expires_at.timestamp()),
-                date_time_format="d",
-            ),
+            rich_datetime(wi_sub.expires_at, fmt="d", fallback_format="%d.%m.%Y"),
         ]
     elif wi_has_period and wi_sub and wi_sub.expires_at:
         total_bytes = int(wi_sub.base_traffic_bytes or 0) + int(wi_sub.extra_traffic_bytes or 0)
@@ -226,11 +224,7 @@ async def _build_start_profile_context(session, db_user) -> dict:
         wi_kpi = f"{rem_gb:.1f} ГБ"
         wi_detail = [
             "Белый интернет: до ",
-            RichTextDateTime(
-                text=wi_sub.expires_at.strftime("%d.%m"),
-                unix_time=int(wi_sub.expires_at.timestamp()),
-                date_time_format="d",
-            ),
+            rich_datetime(wi_sub.expires_at, fmt="d", fallback_format="%d.%m.%Y"),
         ]
     else:
         wi_line = "Белый интернет: <b>не подключён</b>"
@@ -274,7 +268,7 @@ async def _build_start_profile_context(session, db_user) -> dict:
             else:
                 friends_lbl = f"{n} активных друзей"
             ref_next_line = f" До ставки <b>{next_pct}%</b> — ещё <b>{friends_lbl}</b>."
-            ref_rich_next = f" (до {next_pct}%: ещё {n})"
+            ref_rich_next = f" (до {next_pct}%: ещё {friends_lbl})"
         referral_block = (
             f"<b>Партнёрская программа:</b> ваша ставка <b>{ref_rate_pct}%</b> ({safe(tier.name)}). "
             f"Друг получает скидку <b>{welcome_pct}%</b> на первый заказ, "
@@ -357,7 +351,7 @@ async def _build_start_profile_context(session, db_user) -> dict:
             "action_hint_plain": (
                 ""
                 if (has_active_sub and not is_hold and not is_std_grace_only and debt_rub <= 0 and not wi_exhausted)
-                else re.sub(r"<[^>]+>", "", action_hint)
+                else strip_html_tags(action_hint)
             ),
         },
     }
@@ -570,7 +564,7 @@ async def _get_mtproto_proxy_url() -> str | None:
     return None
 
 
-async def _build_fallback_bundle(user_id: int | None):
+async def _build_fallback_bundle(user_id: int | None, *, show_back_btn: bool = True):
     app_url = build_miniapp_url()
     admin_url = build_miniapp_url({"mode": "admin"}) if (user_id and is_admin(user_id)) else None
     mtproto_url = await _get_mtproto_proxy_url()
@@ -588,6 +582,7 @@ async def _build_fallback_bundle(user_id: int | None):
         admin_url=admin_url,
         mtproto_url=mtproto_url,
         support_url=support_url,
+        show_back_btn=show_back_btn,
     )
     return kb, rich_blocks
 
@@ -721,9 +716,10 @@ async def cb_servers_status_back(callback: CallbackQuery) -> None:
         async with session_scope() as session:
             db_user = await get_user_by_telegram_id(session, callback.from_user.id)
             if db_user is None:
-                kb, rich_blocks = await _build_fallback_bundle(callback.from_user.id)
+                kb, rich_blocks = await _build_fallback_bundle(callback.from_user.id, show_back_btn=False)
                 msg_text = texts.START_FALLBACK_MESSAGE
                 banner_name = "cabinet"
+                is_unregistered = True
             else:
                 has_discount = await is_eligible_for_referral_first_discount(session, db_user.id)
                 raw_proxy = await get_system_setting(session, "mtproto_proxy_url", "")
@@ -738,6 +734,7 @@ async def cb_servers_status_back(callback: CallbackQuery) -> None:
                     mtproto_url=mtproto_url,
                 )
                 banner_name = "start"
+                is_unregistered = False
     except Exception as exc:
         logger.warning("Failed to restore /start view from status: %s", exc)
         with contextlib.suppress(Exception):
@@ -755,6 +752,8 @@ async def cb_servers_status_back(callback: CallbackQuery) -> None:
     with contextlib.suppress(Exception):
         if outcome == "failed":
             await callback.answer(_MSG_EDIT_FAILED_ALERT, show_alert=False)
+        elif is_unregistered and outcome == "not_modified":
+            await callback.answer("Нажмите /start, чтобы открыть главное меню.", show_alert=False)
         else:
             await callback.answer()
 
