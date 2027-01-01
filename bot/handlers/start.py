@@ -483,22 +483,31 @@ async def _build_fallback_keyboard(user_id: int | None):
         mtproto_url=mtproto_url,
         connect_btn_text=texts.BTN_OPEN_CABINET,
         support_url=support_url,
+        is_fallback=True,
     )
 
 
 @router.message()
 async def cmd_fallback(message: Message) -> None:
-    """Fallback handler for unhandled messages; points user to the Mini App control panel."""
+    """Fallback handler for unhandled messages; keeps one active menu message with Mini App guide."""
     if not message.from_user or not message.chat:
         return
 
+    await _safe_delete_message(message.bot, message.chat.id, message.message_id)
+    prev_msg_id = _LAST_START_MESSAGES.get(message.chat.id)
+
     kb = await _build_fallback_keyboard(message.from_user.id)
-    await safe_send_message(
+    sent = await safe_send_message(
         message.bot,
         message.chat.id,
         texts.START_FALLBACK_MESSAGE,
         reply_markup=kb,
     )
+    new_msg_id = sent if isinstance(sent, int) else getattr(sent, "message_id", None)
+    if new_msg_id:
+        _LAST_START_MESSAGES[message.chat.id] = new_msg_id
+        if prev_msg_id and prev_msg_id != new_msg_id:
+            await _safe_delete_message(message.bot, message.chat.id, prev_msg_id)
 
 
 async def _build_start_message_and_kb(
@@ -582,16 +591,18 @@ async def _edit_or_send_message(
     if chat_id is None and callback.from_user is not None:
         chat_id = callback.from_user.id
     if chat_id is not None and callback.bot is not None:
+        old_msg_id = getattr(msg, "message_id", None) if isinstance(msg, Message) else None
         sent = await safe_send_message(
             callback.bot,
             chat_id,
             text_html,
             reply_markup=reply_markup,
         )
-        if isinstance(sent, int):
-            _LAST_START_MESSAGES[chat_id] = sent
-        elif sent and getattr(sent, "message_id", None):
-            _LAST_START_MESSAGES[chat_id] = sent.message_id
+        new_msg_id = sent if isinstance(sent, int) else getattr(sent, "message_id", None)
+        if new_msg_id:
+            _LAST_START_MESSAGES[chat_id] = new_msg_id
+            if old_msg_id and old_msg_id != new_msg_id:
+                await _safe_delete_message(callback.bot, chat_id, old_msg_id)
         return "sent"
     return "not_modified"
 
@@ -684,10 +695,4 @@ async def cb_legacy_fallback(callback: CallbackQuery) -> None:
         await callback.answer("Меню обновлено. Откройте кабинет.", show_alert=False)
     except Exception as exc:
         logger.debug("Legacy fallback callback.answer error: %s", exc)
-    if callback.message:
-        await safe_send_message(
-            callback.bot,
-            callback.message.chat.id,
-            texts.START_FALLBACK_MESSAGE,
-            reply_markup=kb,
-        )
+    await _edit_or_send_message(callback, texts.START_FALLBACK_MESSAGE, kb)
