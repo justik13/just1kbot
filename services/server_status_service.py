@@ -870,6 +870,10 @@ def build_servers_status_from_rows(
         overall_state = "maintenance"
         summary = "Идут технические работы"
         subtitle = "Скоро всё вернётся в обычный режим."
+    elif any(it["key"] == "infra" and it["state"] == "maintenance" for it in items):
+        overall_state = "maintenance"
+        summary = "Идут технические работы"
+        subtitle = "Основная инфраструктура на обслуживании."
     elif any(s == "maintenance" for s in states):
         overall_state = "ok"
         summary = "Активные локации работают"
@@ -1164,7 +1168,8 @@ def format_servers_status_tg_html(payload: dict[str, Any]) -> str:
     last_inc = payload.get("last_incident")
     if isinstance(last_inc, dict) and last_inc.get("text"):
         lines.append("")
-        lines.append(f"Последний сбой: {html.escape(str(last_inc['text']))}")
+        inc_label = "Текущий сбой" if last_inc.get("active") else "Последний сбой"
+        lines.append(f"{inc_label}: {html.escape(str(last_inc['text']))}")
 
     updated_msk = _format_updated_msk(payload.get("updated_at"))
     lines.append("")

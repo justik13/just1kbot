@@ -765,7 +765,36 @@ async def cb_legacy_fallback(callback: CallbackQuery) -> None:
             await callback.answer("Слишком часто — попробуйте через пару секунд.", show_alert=False)
         return
     kb = await _build_fallback_keyboard(callback.from_user.id if callback.from_user else None)
-    outcome = await _edit_or_send_message(callback, texts.START_FALLBACK_MESSAGE, kb)
+    msg = callback.message
+    chat_id = getattr(getattr(msg, "chat", None), "id", None)
+    if chat_id is None and callback.from_user is not None:
+        chat_id = callback.from_user.id
+    is_current_menu = (
+        isinstance(msg, Message)
+        and chat_id is not None
+        and _LAST_START_MESSAGES.get(chat_id) == msg.message_id
+    )
+    if is_current_menu:
+        outcome = await _edit_or_send_message(callback, texts.START_FALLBACK_MESSAGE, kb)
+    elif chat_id is not None and callback.bot is not None:
+        # Preserve older receipts/notifications intact; send a fresh menu beside them.
+        prev_menu_id = _LAST_START_MESSAGES.get(chat_id)
+        sent = await safe_send_message(
+            callback.bot,
+            chat_id,
+            texts.START_FALLBACK_MESSAGE,
+            reply_markup=kb,
+        )
+        new_msg_id = sent if isinstance(sent, int) else getattr(sent, "message_id", None)
+        if new_msg_id:
+            _LAST_START_MESSAGES[chat_id] = new_msg_id
+            if prev_menu_id and prev_menu_id != new_msg_id:
+                await _safe_delete_message(callback.bot, chat_id, prev_menu_id)
+            outcome = "sent"
+        else:
+            outcome = "failed"
+    else:
+        outcome = "failed"
     try:
         if outcome == "failed":
             await callback.answer(_MSG_EDIT_FAILED_ALERT, show_alert=False)

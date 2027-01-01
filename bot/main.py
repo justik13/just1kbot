@@ -201,8 +201,22 @@ async def setup_bot(
                 return None
             return await handler(event, data)
 
+    tg_user_limiter = HttpRateLimiter(rate_per_minute=120.0, burst=6, max_entries=10000)
+
+    class _UserThrottleMiddleware(BaseMiddleware):
+        async def __call__(self, handler, event, data):
+            from_user = getattr(event, "from_user", None)
+            uid = getattr(from_user, "id", None)
+            if uid is not None:
+                allowed, _ = tg_user_limiter.check(str(uid))
+                if not allowed:
+                    return None
+            return await handler(event, data)
+
     dp.message.middleware(_PrivateChatMiddleware())
     dp.callback_query.middleware(_PrivateChatMiddleware())
+    dp.message.middleware(_UserThrottleMiddleware())
+    dp.callback_query.middleware(_UserThrottleMiddleware())
 
     dp.include_router(notifications_router)
     dp.include_router(start_router)

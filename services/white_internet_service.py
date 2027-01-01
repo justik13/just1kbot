@@ -54,6 +54,8 @@ logger = logging.getLogger(__name__)
 
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
 _FEED_RESYNC_COOLDOWN: TTLCache[int, bool] = TTLCache(maxsize=2048, ttl=90.0)
+_INLINE_SYNC_INFLIGHT: set[int] = set()
+_INLINE_SYNC_RERUN: dict[int, tuple[bool, str]] = {}
 
 
 async def cancel_wi_background_tasks() -> None:
@@ -455,23 +457,23 @@ class WhiteInternetService:
 
         sub_id_snap = sub.id
 
-        async def _post_commit_sync() -> None:
+        async def _run_once(cur_force: bool, cur_reason: str) -> None:
             async with session_scope() as read_sess:
                 bg_sub = await white_internet_repo.get_subscription_by_id(read_sess, sub_id_snap)
                 if bg_sub is None or bg_sub.status != WhiteInternetStatus.ACTIVE:
                     return
-                if not force and (bg_sub.last_synced_version or 0) >= (bg_sub.desired_version or 1):
+                if not cur_force and (bg_sub.last_synced_version or 0) >= (bg_sub.desired_version or 1):
                     return
                 sync_inputs = await cls._collect_inline_sync_inputs(read_sess, bg_sub)
                 if sync_inputs is None:
                     return
                 target_version, desired_active, all_uuids, displaced_dev_uuids = sync_inputs
 
-            if reason == "feed_resync":
+            if cur_reason == "feed_resync":
                 if sub_id_snap in _FEED_RESYNC_COOLDOWN:
                     return
                 _FEED_RESYNC_COOLDOWN[sub_id_snap] = True
-            idem_key = None if force else f"{reason}:{sub_id_snap}:{target_version}"
+            idem_key = None if cur_force else f"{cur_reason}:{sub_id_snap}:{target_version}"
 
             all_ok, err_summary, bump_ver = await cls._sync_hubs_http(
                 target_hubs,
@@ -510,6 +512,24 @@ class WhiteInternetService:
                 elif err_summary and cur_desired == target_version:
                     locked_sub.last_sync_error = err_summary
                 await write_sess.flush()
+
+        async def _post_commit_sync() -> None:
+            if sub_id_snap in _INLINE_SYNC_INFLIGHT:
+                prev_force, prev_reason = _INLINE_SYNC_RERUN.get(sub_id_snap, (False, reason))
+                _INLINE_SYNC_RERUN[sub_id_snap] = (prev_force or force, prev_reason if prev_force else reason)
+                return
+            _INLINE_SYNC_INFLIGHT.add(sub_id_snap)
+            try:
+                cur_force, cur_reason = force, reason
+                for _ in range(3):
+                    await _run_once(cur_force, cur_reason)
+                    pending = _INLINE_SYNC_RERUN.pop(sub_id_snap, None)
+                    if pending is None:
+                        break
+                    cur_force, cur_reason = pending
+            finally:
+                _INLINE_SYNC_INFLIGHT.discard(sub_id_snap)
+                _INLINE_SYNC_RERUN.pop(sub_id_snap, None)
 
         queue_post_commit_task(session, _post_commit_sync)
 
