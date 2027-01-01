@@ -63,6 +63,7 @@ from bot.miniapp.handlers_user import (
     api_user_ny_event_open_box_handler,
     api_user_ny_event_view_handler,
     api_user_order_check_handler,
+    api_user_servers_status_handler,
     api_user_standard_checkout_handler,
     api_user_standard_downgrade_cancel_handler,
     api_user_standard_downgrade_handler,
@@ -295,5 +296,6 @@ def setup_miniapp_routes(app: web.Application) -> None:
     app.router.add_post("/api/app/user/ny-event/view", api_user_ny_event_view_handler)
     app.router.add_post("/api/app/user/ny-event/open-box", api_user_ny_event_open_box_handler)
     app.router.add_post("/api/app/user/ny-event/friend-pass", api_user_ny_event_friend_pass_handler)
+    app.router.add_get("/api/app/user/servers-status", api_user_servers_status_handler)
 
     logger.info("Registered modular Mini App routes: /app, /app/assets/*, /api/app/*")

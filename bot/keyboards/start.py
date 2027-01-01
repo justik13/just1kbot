@@ -72,4 +72,12 @@ def build_start_inline_keyboard(
                 )
             ]
         )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="Статус серверов",
+                callback_data="servers_status",
+            )
+        ]
+    )
     return InlineKeyboardMarkup(inline_keyboard=rows)

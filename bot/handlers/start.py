@@ -9,9 +9,10 @@ import re
 
 from urllib.parse import quote
 
-from aiogram import Router
+from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandStart
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from cachetools import TTLCache
 
 from bot import texts
@@ -44,6 +45,10 @@ from services.ny_event_service import (
     parse_ny_gift_token,
 )
 from services.referral_bonus import get_referral_tier
+from services.server_status_service import (
+    format_servers_status_tg_html,
+    get_user_servers_status,
+)
 from services.subscription import SubscriptionService
 from utils.admin import is_admin
 from utils.datetime_helpers import is_permanent_subscription, is_vpn_access_expired, now_utc
@@ -522,6 +527,66 @@ async def cmd_fallback(message: Message) -> None:
         texts.START_FALLBACK_MESSAGE,
         reply_markup=kb,
     )
+
+
+def _build_servers_status_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="Обновить", callback_data="servers_status_refresh"),
+                InlineKeyboardButton(text="Скрыть", callback_data="servers_status_close"),
+            ]
+        ]
+    )
+
+
+@router.callback_query(F.data == "servers_status_close")
+async def cb_servers_status_close(callback: CallbackQuery) -> None:
+    with contextlib.suppress(Exception):
+        await callback.answer()
+    if callback.message:
+        await _safe_delete_message(
+            callback.bot,
+            callback.message.chat.id,
+            callback.message.message_id,
+        )
+
+
+@router.callback_query(F.data.in_({"servers_status", "servers_status_refresh"}))
+async def cb_servers_status(callback: CallbackQuery) -> None:
+    is_refresh = (callback.data or "") == "servers_status_refresh"
+    try:
+        async with session_scope() as session:
+            payload = await get_user_servers_status(session, force_refresh=is_refresh)
+        text_html = format_servers_status_tg_html(payload)
+    except Exception as exc:
+        logger.warning("Failed to build servers status for bot user: %s", exc)
+        with contextlib.suppress(Exception):
+            await callback.answer("Не удалось получить статус. Попробуйте позже.", show_alert=False)
+        return
+
+    kb = _build_servers_status_keyboard()
+    if is_refresh and callback.message is not None:
+        try:
+            await callback.message.edit_text(text_html, reply_markup=kb, parse_mode="HTML")
+        except TelegramBadRequest as exc:
+            if "message is not modified" not in str(exc).lower():
+                logger.debug("Failed to edit servers status message: %s", exc)
+        except Exception as exc:
+            logger.debug("Failed to edit servers status message: %s", exc)
+        with contextlib.suppress(Exception):
+            await callback.answer("Статус обновлён")
+        return
+
+    with contextlib.suppress(Exception):
+        await callback.answer()
+    if callback.message:
+        await safe_send_message(
+            callback.bot,
+            callback.message.chat.id,
+            text_html,
+            reply_markup=kb,
+        )
 
 
 @router.callback_query()

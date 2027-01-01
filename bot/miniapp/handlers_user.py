@@ -1292,3 +1292,18 @@ async def api_user_ny_event_friend_pass_handler(request: web.Request) -> web.Res
         return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
     return web.json_response({"ok": True, **result})
+
+
+async def api_user_servers_status_handler(request: web.Request) -> web.Response:
+    """Return sanitized user-facing live server status (locations + infra summary)."""
+    ctx, err_resp = require_authenticated_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    from services.server_status_service import get_user_servers_status
+
+    force = (request.query.get("refresh") or "").strip().lower() in ("1", "true", "yes")
+    async with session_scope() as session:
+        payload = await get_user_servers_status(session, force_refresh=force)
+
+    return web.json_response({"ok": True, **payload})

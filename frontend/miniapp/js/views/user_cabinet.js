@@ -8,6 +8,7 @@ import {
     formatTrafficGb,
     isPermanentIso,
     openExternalLink,
+    openModal,
     remountAppRoot,
     renderDeviceTrafficHtml,
     safeFormatDate,
@@ -1887,6 +1888,10 @@ function _renderMoreTab(body, d, reload, root) {
                     <span class="settings-left">${_ICONS.book}<span>Пошаговая инструкция и видео</span></span>
                     <span style="display:inline-flex; color:var(--text-muted);">${_ICONS.chevronRight}</span>
                 </button>
+                <button id="openServersStatusBtn" type="button" class="settings-row">
+                    <span class="settings-left">${_ICONS.activity || _ICONS.globe || _ICONS.file}<span>Статус серверов</span></span>
+                    <span style="display:inline-flex; color:var(--text-muted);">${_ICONS.chevronRight}</span>
+                </button>
                 ${sup.support_url ? `
                     <button id="supportContactBtn" type="button" class="settings-row">
                         <span class="settings-left">${_ICONS.message}<span>Написать в поддержку</span></span>
@@ -2028,6 +2033,7 @@ function _renderMoreTab(body, d, reload, root) {
         _render(document.getElementById("appRoot") || root, { preserveScroll: false, remount: true });
         window.scrollTo(0, 0);
     });
+    body.querySelector("#openServersStatusBtn")?.addEventListener("click", () => _openServersStatusModal());
     body.querySelector("#shareRefBtn").addEventListener("click", () => openExternalLink(shareUrl));
     body.querySelector("#copyRefBtn").addEventListener("click", () => copyText(ref.link, "Ссылка скопирована"));
     body.querySelector("#refLinkBox")?.addEventListener("click", () => copyText(ref.link, "Ссылка скопирована"));
@@ -2040,6 +2046,64 @@ function _renderMoreTab(body, d, reload, root) {
     const privBtn = body.querySelector("#privacyLinkBtn");
     if (privBtn && sup.privacy_url) privBtn.addEventListener("click", () => openExternalLink(sup.privacy_url));
     bindNyEventBanner(body, _makeNyModalOptions(d, reload, root));
+}
+
+function _openServersStatusModal() {
+    const wrap = document.createElement("div");
+    wrap.style.display = "flex";
+    wrap.style.flexDirection = "column";
+    wrap.style.gap = "12px";
+
+    const _chipClass = (state) => {
+        if (state === "ok") return "chip-ok";
+        if (state === "down") return "chip-err";
+        if (state === "checking" || state === "partial") return "chip-warn";
+        return "chip-muted";
+    };
+
+    const _renderBody = (data) => {
+        const items = Array.isArray(data?.items) ? data.items : [];
+        const updatedText = data?.updated_at ? `Обновлено ${formatRelativeTime(data.updated_at)}` : "";
+        wrap.innerHTML = `
+            <div class="notice-box">
+                <span>${escapeHtml(data?.summary || "Статус серверов")}</span>
+            </div>
+            <div class="list-group">
+                ${items.length ? items.map((it) => `
+                    <div class="settings-row" style="cursor:default;">
+                        <span class="settings-left"><span>${escapeHtml(it.flag || "")}</span><span>${escapeHtml(it.name || "Локация")}</span></span>
+                        <span class="chip ${_chipClass(it.state)}">${escapeHtml(it.label || "")}</span>
+                    </div>
+                `).join("") : `<div class="settings-row" style="cursor:default;"><span class="muted">Список локаций пока пуст</span></div>`}
+            </div>
+            ${updatedText ? `<div class="muted" style="font-size:12px;">${escapeHtml(updatedText)}</div>` : ""}
+            <button id="refreshServersStatusBtn" type="button" class="btn btn-primary" style="width:100%;">Обновить</button>
+        `;
+        wrap.querySelector("#refreshServersStatusBtn")?.addEventListener("click", () => _load(true));
+    };
+
+    const _load = async (refresh = false) => {
+        const btn = wrap.querySelector("#refreshServersStatusBtn");
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = "Обновляю...";
+        } else {
+            wrap.innerHTML = `<div class="muted" style="font-size:13px;">Загрузка статуса...</div>`;
+        }
+        try {
+            const data = await api.getServersStatus(refresh);
+            _renderBody(data);
+        } catch (err) {
+            wrap.innerHTML = `
+                <div class="notice-box"><span>${escapeHtml(err?.message || "Не удалось загрузить статус")}</span></div>
+                <button id="refreshServersStatusBtn" type="button" class="btn btn-primary" style="width:100%;">Повторить</button>
+            `;
+            wrap.querySelector("#refreshServersStatusBtn")?.addEventListener("click", () => _load(true));
+        }
+    };
+
+    openModal("Статус серверов", wrap);
+    void _load(false);
 }
 
 function _resolveNextAutoRenew(d) {
