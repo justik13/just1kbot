@@ -163,6 +163,8 @@ class IncyGlobalSettingsPayload(BaseModel):
         cleaned = value.strip()
         if not cleaned:
             return ""
+        if any(ord(ch) < 33 or ord(ch) == 127 for ch in cleaned):
+            raise ValueError("URL не должен содержать пробелы или управляющие символы")
         lower = cleaned.lower()
         if not lower.startswith(("https://", "http://", "tg://")):
             raise ValueError("URL должен начинаться с https://, http:// или tg://")

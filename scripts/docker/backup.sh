@@ -52,12 +52,20 @@ if [ -n "${BACKUP_REMOTE_URI:-}" ]; then
         echo "ERROR: BACKUP_REMOTE_URI must use https:// scheme." >&2
         exit 1
     fi
+    if [[ "$REMOTE_URL" == *$'\n'* || "$REMOTE_URL" == *$'\r'* || "$REMOTE_URL" == *'"'* || "$REMOTE_URL" == *'\\'* ]]; then
+        echo "ERROR: BACKUP_REMOTE_URI contains forbidden characters." >&2
+        exit 1
+    fi
     echo "Загрузка encrypted backup во внешнее хранилище..."
     CURL_ARGS=(--fail --silent --show-error --retry 3 --retry-delay 2 --upload-file "$ENCRYPTED_FILE")
     if [ -n "${BACKUP_REMOTE_TOKEN:-}" ]; then
-        printf 'header = "Authorization: Bearer %s"\n' "$BACKUP_REMOTE_TOKEN" | curl --config - "${CURL_ARGS[@]}" "$REMOTE_URL"
+        if [[ "$BACKUP_REMOTE_TOKEN" == *$'\n'* || "$BACKUP_REMOTE_TOKEN" == *$'\r'* || "$BACKUP_REMOTE_TOKEN" == *'"'* || "$BACKUP_REMOTE_TOKEN" == *'\\'* ]]; then
+            echo "ERROR: BACKUP_REMOTE_TOKEN contains forbidden characters." >&2
+            exit 1
+        fi
+        printf 'url = "%s"\nheader = "Authorization: Bearer %s"\n' "$REMOTE_URL" "$BACKUP_REMOTE_TOKEN" | curl --config - "${CURL_ARGS[@]}"
     else
-        curl "${CURL_ARGS[@]}" "$REMOTE_URL"
+        printf 'url = "%s"\n' "$REMOTE_URL" | curl --config - "${CURL_ARGS[@]}"
     fi
     echo "Remote backup upload завершён."
 fi
