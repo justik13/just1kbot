@@ -431,57 +431,8 @@ EOF
     } > "$sub_caddy"
 }
 
-ensure_status_ingress_network() {
-    local status_caddy="${PROJECT_DIR}/caddy_conf.d/status.caddy"
-    if [[ ! -f "$status_caddy" ]]; then
-        return 0
-    fi
-
-    local project_basename
-    project_basename=$(basename "$PROJECT_DIR" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
-    local target_net=""
-    local candidate_nets=(
-        "${COMPOSE_PROJECT_NAME:-${project_basename}}_status_net"
-        "${project_basename}_status_net"
-        "just1kbot_status_net"
-    )
-    for net in "${candidate_nets[@]}"; do
-        if docker network inspect "$net" >/dev/null 2>&1; then
-            target_net="$net"
-            break
-        fi
-    done
-
-    if [[ -z "$target_net" ]]; then
-        return 0
-    fi
-
-    local kuma_cid
-    kuma_cid=$(docker ps -q -f name=^uptime-kuma$ 2>/dev/null | head -n 1 || true)
-    if [[ -n "$kuma_cid" ]]; then
-        if ! docker network inspect "$target_net" --format '{{range .Containers}}{{.Name}} {{end}}' 2>/dev/null | grep -qw "uptime-kuma"; then
-            info "Подключение Uptime Kuma к изолированной сети ${target_net}..."
-            docker network connect "$target_net" "$kuma_cid" 2>/dev/null || true
-        fi
-    fi
-}
-
-disconnect_status_ingress_network() {
-    local project_basename
-    project_basename=$(basename "$PROJECT_DIR" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
-    local net ep
-    for net in "${COMPOSE_PROJECT_NAME:-${project_basename}}_status_net" "${project_basename}_status_net" "just1kbot_status_net"; do
-        if docker network inspect "$net" >/dev/null 2>&1; then
-            for ep in $(docker network inspect "$net" --format '{{range .Containers}}{{.Name}} {{end}}' 2>/dev/null || true); do
-                docker network disconnect -f "$net" "$ep" 2>/dev/null || true
-            done
-        fi
-    done
-}
-
 dc_up() {
     docker compose up -d "$@"
-    ensure_status_ingress_network
 }
 
 
@@ -1175,7 +1126,6 @@ cmd_update_post() {
     fi
     if [[ "$need_network_recreate" == "true" ]]; then
         warn "Обновление изменило параметры docker-сетей — пересоздаю сети (краткий даунтайм ~1 мин, данные в volumes сохраняются)..."
-        disconnect_status_ingress_network
         docker compose down
         dc_up --remove-orphans
     elif [[ "$caddy_valid" != "true" ]]; then
@@ -2534,8 +2484,8 @@ cmd_uninstall() {
             fi
         done
         local networks=(
-            "${project_basename}_backend_net" "${project_basename}_frontend_net" "${project_basename}_status_net" "${project_basename}_default"
-            just1kbot_backend_net just1kbot_frontend_net just1kbot_status_net
+            "${project_basename}_backend_net" "${project_basename}_frontend_net" "${project_basename}_default"
+            just1kbot_backend_net just1kbot_frontend_net
         )
         for n in "${networks[@]}"; do
             if docker network inspect "$n" >/dev/null 2>&1; then

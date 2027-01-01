@@ -299,6 +299,7 @@ async def api_admin_servers_status_config_put_handler(request: web.Request) -> w
                     "hidden_count": len(saved["hidden_keys"]),
                     "maintenance_count": len(saved["maintenance_keys"]),
                     "renamed_count": len(saved["custom_names"]),
+                    "tg_show_all": bool(saved["tg_show_all"]),
                     "banner_enabled": bool(saved["banner"]["enabled"]),
                     "banner_level": saved["banner"]["level"],
                 },

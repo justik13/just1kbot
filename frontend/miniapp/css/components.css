@@ -4507,6 +4507,11 @@ body.is-reordering * {
     gap: 12px;
 }
 
+.status-cfg-head > span {
+    min-width: 0;
+    flex: 1;
+}
+
 .status-cfg-title {
     font-size: var(--text-sm);
     font-weight: 600;
@@ -4517,11 +4522,12 @@ body.is-reordering * {
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-wrap: wrap;
 }
 
 .status-cfg-ends-row .input {
     flex: 1;
-    min-width: 0;
+    min-width: 190px;
 }
 
 .status-cfg-row {

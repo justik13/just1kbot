@@ -506,5 +506,6 @@ class ServersStatusConfigPayload(BaseModel):
     hidden_keys: list[str] = Field(default_factory=list, max_length=200)
     maintenance_keys: list[str] = Field(default_factory=list, max_length=200)
     custom_names: dict[str, str] = Field(default_factory=dict)
+    tg_show_all: bool = False
     banner: StatusBannerPayload = Field(default_factory=StatusBannerPayload)
 

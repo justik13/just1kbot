@@ -158,6 +158,8 @@ function _buildStatusConfigTabHtml(data) {
     const bLevel = ["info", "warn", "down"].includes(banner.level) ? banner.level : "warn";
     const bText = String(banner.text || "");
     const bEnds = _isoToMskInput(banner.ends_at);
+    const tgShowAll = Boolean(cfg.tg_show_all);
+    const allHidden = rows.length > 0 && rows.every((r) => Boolean(r.hidden));
 
     return `
         <form id="statusCfgForm" class="stack-md" autocomplete="off">
@@ -187,11 +189,20 @@ function _buildStatusConfigTabHtml(data) {
                         <input id="statusBannerEnds" class="input" type="datetime-local" value="${escapeHtml(bEnds)}">
                         <button id="statusBannerEndsClear" type="button" class="btn btn-sm">Сброс</button>
                     </div>
+                    <div id="statusBannerPastHint" class="text-err" style="font-size:12px;" hidden>Дата окончания уже прошла — укажите будущую дату или нажмите «Сброс».</div>
+                </div>
+                <div class="status-cfg-head" style="padding-top:4px; border-top:1px solid var(--border-subtle);">
+                    <span style="font-size:13px; color:var(--text-secondary);">Показывать все локации в TG-боте</span>
+                    <label class="switch" aria-label="Показывать все локации в TG-боте">
+                        <input id="statusTgShowAll" type="checkbox" ${tgShowAll ? "checked" : ""}>
+                        <span class="switch-track"></span>
+                    </label>
                 </div>
             </section>
 
             <section class="stack-md" style="gap:8px;">
                 <div class="status-cfg-title">Локации и узлы</div>
+                <div id="statusAllHiddenHint" class="meta-text" style="color:var(--accent-amber-ink);" ${allHidden ? "" : "hidden"}>Все локации скрыты: пользователи увидят сообщение, что данные временно недоступны.</div>
                 ${rows.length ? rows.map((row) => {
                     const live = _LIVE_STATE_META[row.live_state] || _LIVE_STATE_META.maintenance;
                     const flagSrc = row.country_code || "\u{1F310}";
@@ -260,9 +271,33 @@ function _openNodeStatusModal() {
         if (!form) return;
         const clearBtn = form.querySelector("#statusBannerEndsClear");
         const endsInput = form.querySelector("#statusBannerEnds");
+        const bannerEnabledInput = form.querySelector("#statusBannerEnabled");
+        const pastHint = form.querySelector("#statusBannerPastHint");
+        const allHiddenHint = form.querySelector("#statusAllHiddenHint");
+        const syncHints = () => {
+            if (pastHint && endsInput && bannerEnabledInput) {
+                const rawEnds = endsInput.value.trim();
+                const isPast = Boolean(
+                    bannerEnabledInput.checked
+                    && rawEnds
+                    && new Date(`${rawEnds}:00+03:00`).getTime() <= Date.now()
+                );
+                pastHint.hidden = !isPast;
+            }
+            if (allHiddenHint) {
+                const visInputs = Array.from(form.querySelectorAll("[data-cfg-visible]"));
+                allHiddenHint.hidden = !(visInputs.length > 0 && visInputs.every((el) => !el.checked));
+            }
+        };
         clearBtn?.addEventListener("click", () => {
             if (endsInput) endsInput.value = "";
+            syncHints();
         });
+        endsInput?.addEventListener("input", syncHints);
+        endsInput?.addEventListener("change", syncHints);
+        bannerEnabledInput?.addEventListener("change", syncHints);
+        form.querySelectorAll("[data-cfg-visible]").forEach((el) => el.addEventListener("change", syncHints));
+        syncHints();
 
         form.addEventListener("submit", async (e) => {
             e.preventDefault();
@@ -294,6 +329,7 @@ function _openNodeStatusModal() {
                         hidden_keys: hiddenKeys,
                         maintenance_keys: maintenanceKeys,
                         custom_names: customNames,
+                        tg_show_all: Boolean(form.querySelector("#statusTgShowAll")?.checked),
                         banner: bannerPayload,
                     });
                     configData = res;

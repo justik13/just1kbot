@@ -32,6 +32,10 @@ def _stub_dynamic_trusted_proxies_dns(monkeypatch: pytest.MonkeyPatch):
         "utils.http_rate_limiter.refresh_dynamic_trusted_proxies",
         AsyncMock(return_value=set()),
     )
+    monkeypatch.setattr(
+        "services.server_status_service.reconcile_server_incidents",
+        AsyncMock(return_value=(0, 0)),
+    )
 
 
 def _make_ru_hub(server_id: int = 10, blocked_eu_ids: list[int] | None = None) -> Server:

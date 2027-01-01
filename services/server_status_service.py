@@ -127,6 +127,7 @@ def _default_status_ui_config() -> dict[str, Any]:
         "hidden_keys": [],
         "maintenance_keys": [],
         "custom_names": {},
+        "tg_show_all": False,
         "banner": {
             "enabled": False,
             "level": "warn",
@@ -207,11 +208,14 @@ def normalize_status_ui_config(raw: object, *, strict: bool = False) -> dict[str
         _validate_status_text_compliance(b_text, "Текст баннера")
     if strict and b_enabled and not b_text:
         raise ValueError("Введите текст баннера перед включением")
+    if strict and b_enabled and ends_dt is not None and ends_dt <= now_utc():
+        raise ValueError("Дата окончания баннера уже прошла. Укажите будущую дату или очистите поле.")
 
     return {
         "hidden_keys": sorted(hidden_keys),
         "maintenance_keys": sorted(maintenance_keys),
         "custom_names": custom_names,
+        "tg_show_all": bool(raw.get("tg_show_all", False)),
         "banner": {
             "enabled": b_enabled,
             "level": b_level,
@@ -830,6 +834,7 @@ def build_servers_status_from_rows(
         "summary": summary,
         "subtitle": subtitle,
         "banner": active_banner,
+        "tg_show_all": bool(cfg["tg_show_all"]),
         "updated_at": ref_now.isoformat(),
         "tracking_started_at": track_start.isoformat(),
         "last_incident": last_global,
@@ -1084,7 +1089,9 @@ def format_servers_status_tg_html(payload: dict[str, Any]) -> str:
     """Render concise HTML status summary safe for Telegram Bot API."""
     summary = html.escape(str(payload.get("summary") or "Статус серверов"))
     items = payload.get("items") or []
+    show_all = bool(payload.get("tg_show_all", False))
     problem_items = [it for it in items if it.get("state") != "ok"]
+    display_items = items if show_all else problem_items
     lines = ["<b>Статус серверов</b>", summary]
 
     banner = payload.get("banner")
@@ -1098,10 +1105,10 @@ def format_servers_status_tg_html(payload: dict[str, Any]) -> str:
     lines.append("")
     if not items:
         lines.append("Список локаций пока пуст.")
-    elif not problem_items:
+    elif not display_items:
         lines.append("🟢 Все локации работают штатно.")
     else:
-        for item in problem_items:
+        for item in display_items:
             emoji = str(item.get("emoji") or "•")
             flag = html.escape(str(item.get("flag") or ""))
             name = html.escape(str(item.get("name") or "Локация"))
