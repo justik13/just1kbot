@@ -25,7 +25,7 @@ async def list_incidents_overlapping(
     session: AsyncSession,
     since_dt: datetime,
     *,
-    limit: int = 1000,
+    limit: int | None = 1000,
 ) -> list[ServerIncident]:
     stmt = (
         select(ServerIncident)
@@ -36,8 +36,9 @@ async def list_incidents_overlapping(
             )
         )
         .order_by(ServerIncident.started_at.desc(), ServerIncident.id.desc())
-        .limit(limit)
     )
+    if limit is not None:
+        stmt = stmt.limit(limit)
     return list((await session.scalars(stmt)).all())
 
 

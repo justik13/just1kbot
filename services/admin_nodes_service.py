@@ -581,6 +581,7 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
 
         nodes = await list_nodes(session)
 
+    _invalidate_status_cache()
     if changed_eu_ids or role_changed_ids or exit_loc_changed_ids:
         from services.topology_sync_service import sync_v2_topology_to_nodes_nonblocking
 
@@ -749,6 +750,7 @@ async def check_single_node(server_id: int) -> dict[str, Any]:
                             changed = True
                     if changed:
                         srv = await update_server(session, srv, extra_data=extra)
+                        _invalidate_status_cache()
                 serialized = serialize_server_node(srv)
         except AdminNodeServiceError:
             raise
@@ -934,7 +936,18 @@ async def discover_and_add_node(
         }
 
     async with session_scope() as session:
-        return await _persist_new_node(session)
+        res = await _persist_new_node(session)
+    _invalidate_status_cache()
+    return res
+
+
+def _invalidate_status_cache() -> None:
+    try:
+        from services.server_status_service import invalidate_status_cache
+
+        invalidate_status_cache()
+    except Exception:
+        pass
 
 
 def _queue_topology_sync(session: AsyncSession) -> None:
@@ -1361,7 +1374,9 @@ async def update_node_settings(
         return serialize_server_node(updated)
 
     async with session_scope() as session:
-        return await _apply_update(session)
+        res = await _apply_update(session)
+    _invalidate_status_cache()
+    return res
 
 
 async def _bump_active_vless_versions_and_queue_resync(session: AsyncSession) -> None:
@@ -1535,6 +1550,7 @@ async def toggle_node(
         target_id=updated.id,
         details={"is_active": target_active},
     )
+    _invalidate_status_cache()
     return serialize_server_node(updated)
 
 
@@ -1715,6 +1731,7 @@ async def delete_node(
     from services.workers.node_monitor import clear_server_monitor_state
     clear_server_monitor_state(server_id)
     invalidate_pushed_topology_hash(server_id)
+    _invalidate_status_cache()
     _queue_topology_sync(session)
     await AuditService.log_action(
         session,
@@ -1809,4 +1826,6 @@ async def set_node_lifecycle(
             target_id=updated.id,
             details={"lifecycle_status": normalized},
         )
-        return serialize_server_node(updated)
+        res = serialize_server_node(updated)
+    _invalidate_status_cache()
+    return res

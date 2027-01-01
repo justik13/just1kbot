@@ -317,6 +317,11 @@ def get_server_monitor_state(server_id: int, server: Server | None = None) -> Se
     return _monitor_states[server_id]
 
 
+def peek_server_monitor_state(server_id: int) -> ServerMonitorState | None:
+    """Return in-memory monitor state without creating or mutating entries."""
+    return _monitor_states.get(server_id)
+
+
 def reset_server_monitor_state(server_id: int, new_state: str = ServerHealthState.ONLINE) -> None:
     st = get_server_monitor_state(server_id)
     st.health_state = new_state

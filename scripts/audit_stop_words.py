@@ -414,6 +414,7 @@ def run_audit() -> list[str]:
         "services/admin_nodes_service.py",
         "services/promo_discount.py",
         "services/referral_bonus.py",
+        "services/server_status_service.py",
         "services/subscription.py",
         "services/subscription_ui_config.py",
         "services/topology_sync_service.py",

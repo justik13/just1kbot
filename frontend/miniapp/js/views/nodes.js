@@ -277,10 +277,12 @@ function _openNodeStatusModal() {
         const syncHints = () => {
             if (pastHint && endsInput && bannerEnabledInput) {
                 const rawEnds = endsInput.value.trim();
+                const endsIso = rawEnds.length === 16 ? `${rawEnds}:00+03:00` : `${rawEnds}+03:00`;
+                const endsMs = rawEnds ? new Date(endsIso).getTime() : NaN;
                 const isPast = Boolean(
                     bannerEnabledInput.checked
-                    && rawEnds
-                    && new Date(`${rawEnds}:00+03:00`).getTime() <= Date.now()
+                    && Number.isFinite(endsMs)
+                    && endsMs <= Date.now()
                 );
                 pastHint.hidden = !isPast;
             }
