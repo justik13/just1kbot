@@ -343,7 +343,7 @@ async def _probe_v2_node(
         # /v1/health already embeds the full /v1/node/status payload; fall back to /v1/node/status only if health fails.
         health_ok, _epoch, health_data = await client.check_health(api_url, api_key)
         if isinstance(health_data, dict):
-            return health_data, health_data, (health_ok or True), None
+            return health_data, health_data, bool(health_ok), None
         status_ok, status_data, status_err = await client.get_node_status(api_url, api_key)
 
     return status_data, None, status_ok, status_err

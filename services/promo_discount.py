@@ -22,6 +22,30 @@ PROMO_DISCOUNT_DEFAULT_LABEL = "Праздничная скидка"
 PROMO_MSK_TZ = timezone(timedelta(hours=3))
 
 _DATE_ONLY_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+# Self-contained YooKassa compliance patterns for promo labels (mirrors GEMINI.md §2;
+# avoids importing scripts/audit_stop_words.py at runtime).
+_PROMO_LABEL_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("VPN", re.compile(r"(?<![A-Za-zА-Яа-яЁё])vpn(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("ВПН", re.compile(r"(?<![A-Za-zА-Яа-яЁё])впн(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("defaultvpn", re.compile(r"defaultvpn", re.IGNORECASE)),
+    ("обход блокировок", re.compile(r"обход\w*\s+блокиров\w*", re.IGNORECASE)),
+    ("обход", re.compile(r"(?<![A-Za-zА-Яа-яЁё])обход\w*", re.IGNORECASE)),
+    ("белые списки", re.compile(r"\bбел\w*\s+спис\w*", re.IGNORECASE)),
+    ("БС", re.compile(r"(?<![A-Za-zА-Яа-яЁё0-9])бс(?![A-Za-zА-Яа-яЁё0-9])", re.IGNORECASE)),
+    ("глушилки", re.compile(r"глушил\w*", re.IGNORECASE)),
+    ("LTE", re.compile(r"(?<![A-Za-z0-9])lte(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("xray", re.compile(r"(?<![A-Za-z0-9])xray(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("vless", re.compile(r"(?<![A-Za-z0-9])vless(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("wireguard", re.compile(r"(?<![A-Za-z0-9])wireguard(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("amneziawg", re.compile(r"amneziawg", re.IGNORECASE)),
+    ("amnezia", re.compile(r"amnezia", re.IGNORECASE)),
+    ("awg", re.compile(r"(?<![A-Za-z0-9])awg(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("прокси", re.compile(r"прокси", re.IGNORECASE)),
+    ("no-logs", re.compile(r"no[\s-]?logs?", re.IGNORECASE)),
+    ("без логов", re.compile(r"без\s+логов", re.IGNORECASE)),
+    ("антиблок", re.compile(r"антиблок\w*", re.IGNORECASE)),
+    ("пополнение", re.compile(r"пополнен\w*", re.IGNORECASE)),
+)
 _MONTHS_GENITIVE: tuple[str, ...] = (
     "",
     "января",
@@ -37,6 +61,31 @@ _MONTHS_GENITIVE: tuple[str, ...] = (
     "ноября",
     "декабря",
 )
+
+
+def normalize_promo_snapshot(raw: object) -> dict[str, Any]:
+    """Normalize a promo config or persisted snapshot into ``{active, percent, label}``."""
+    if not isinstance(raw, dict):
+        return {"active": False, "percent": 0, "label": ""}
+    try:
+        pct = int(raw.get("percent") or 0)
+    except (TypeError, ValueError):
+        pct = 0
+    active = bool(raw.get("active") and pct > 0)
+    return {
+        "active": active,
+        "percent": pct if active else 0,
+        "label": str(raw.get("label") or ""),
+    }
+
+
+def _validate_label_compliance(label: str) -> None:
+    for term, pattern in _PROMO_LABEL_FORBIDDEN_PATTERNS:
+        if pattern.search(label):
+            raise ValueError(
+                f"Название акции содержит недопустимую формулировку ({term}). "
+                "Укажите нейтральное название."
+            )
 
 
 def _sanitize_label(raw: object) -> str:
@@ -181,8 +230,17 @@ async def save_promo_discount_config(
     else:
         ends_dt = _parse_ends_at(current["ends_at"], strict=False)
 
+    if ("label" in patch and patch["label"] is not None) or next_enabled:
+        _validate_label_compliance(next_label)
+
     if next_enabled and next_percent <= 0:
         raise ValueError("Для включения акции укажите процент скидки от 1 до 50%")
+
+    ref_now = now or now_utc()
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    if next_enabled and ends_dt is not None and ends_dt <= ref_now:
+        raise ValueError("Дата окончания акции уже прошла — укажите будущую дату или отключите акцию")
 
     stored_payload = {
         "enabled": next_enabled,

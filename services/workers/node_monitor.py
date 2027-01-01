@@ -1042,13 +1042,21 @@ async def _evaluate_ru_hub_bridge_health(
                         prev_partial_fails = int(entry.get("partial_fails", 0) or 0)
                         prev_failed_exits = entry.get("partial_failed_exits")
                         prev_alerted_exits = entry.get("alerted_partial_exits")
+                        prev_failed_exits_norm = (
+                            sorted({str(t).strip() for t in prev_failed_exits if str(t).strip()})
+                            if isinstance(prev_failed_exits, list)
+                            else []
+                        )
+                        prev_last_partial_alert = entry.get("last_partial_alert_at")
                         has_partial_state = (
                             prev_partial_fails > 0
                             or bool(prev_fails_by_exit)
-                            or bool(prev_failed_exits)
+                            or bool(prev_failed_exits_norm)
                             or bool(prev_alerted_exits)
-                            or entry.get("last_partial_alert_at") is not None
+                            or prev_last_partial_alert is not None
                         )
+                        has_online_failed_exits = False
+                        partial_state_changed = False
                         pending_partial_alert: list[str] | None = None
                         if failed_exits:
                             entry.pop("partial_fails", None)
@@ -1063,6 +1071,7 @@ async def _evaluate_ru_hub_bridge_health(
                                 )
                                 if ex_srv is None or _is_exit_node_online(ex_srv):
                                     next_fails_by_exit[tag] = prev_fails_by_exit.get(tag, 0) + 1
+                            has_online_failed_exits = bool(next_fails_by_exit)
                             if next_fails_by_exit:
                                 entry["partial_fails_by_exit"] = next_fails_by_exit
                             else:
@@ -1083,6 +1092,19 @@ async def _evaluate_ru_hub_bridge_health(
                                 entry.pop("alerted_partial_exits", None)
                                 entry.pop("last_partial_alert_at", None)
 
+                            partial_state_changed = (
+                                prev_partial_fails > 0
+                                or prev_failed_exits_norm != failed_exits
+                                or next_fails_by_exit != prev_fails_by_exit
+                                or bool(prev_alerted_exits) != bool(alerted_pruned)
+                                or (
+                                    isinstance(prev_alerted_exits, list)
+                                    and sorted({str(t).strip() for t in prev_alerted_exits if str(t).strip()})
+                                    != alerted_pruned
+                                )
+                                or (not alerted_pruned and prev_last_partial_alert is not None)
+                            )
+
                             alertable_exits = [
                                 tag for tag, cnt in next_fails_by_exit.items() if cnt >= REQUIRED_BRIDGE_FAILS
                             ]
@@ -1101,14 +1123,21 @@ async def _evaluate_ru_hub_bridge_health(
                             entry.pop("partial_failed_exits", None)
                             entry.pop("alerted_partial_exits", None)
                             entry.pop("last_partial_alert_at", None)
+                            partial_state_changed = True
 
+                        # When every failed exit is globally offline and partial_failed_exits
+                        # is unchanged, avoid rewriting bridge_health_state every minute.
+                        only_offline_partial_steady = (
+                            bool(failed_exits)
+                            and not has_online_failed_exits
+                            and not partial_state_changed
+                        )
                         steady_healthy = (
                             (not was_blocked)
                             and prev_fails == 0
                             and not prev_error
                             and prev_succs >= 1
-                            and not failed_exits
-                            and not has_partial_state
+                            and ((not failed_exits and not has_partial_state) or only_offline_partial_steady)
                         )
                         base_succs = max(prev_succs, int(rt.get("succs") or 0)) if steady_healthy else prev_succs
                         succs = base_succs + 1
