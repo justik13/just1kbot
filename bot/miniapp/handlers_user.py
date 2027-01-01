@@ -94,7 +94,8 @@ from utils.links import (
 
 logger = logging.getLogger(__name__)
 _DEVICE_DELETE_COOLDOWN: TTLCache[int, float] = TTLCache(maxsize=5000, ttl=5)
-_ORDER_CHECK_COOLDOWN: TTLCache[tuple[int, str], float] = TTLCache(maxsize=5000, ttl=5)
+_DEVICE_PRIORITY_COOLDOWN: TTLCache[tuple[int, str], float] = TTLCache(maxsize=10000, ttl=10)
+_ORDER_CHECK_COOLDOWN: TTLCache[int, float] = TTLCache(maxsize=5000, ttl=5)
 
 
 async def _ensure_user(session, ctx) -> User:
@@ -802,7 +803,7 @@ async def api_user_order_check_handler(request: web.Request) -> web.Response:
     except ValueError:
         return web.json_response({"ok": False, "error": "Некорректный идентификатор заказа"}, status=400)
 
-    cooldown_key = (ctx.telegram_id, str(order_uuid))
+    cooldown_key = ctx.telegram_id
     now_mono = time.monotonic()
     last_check = _ORDER_CHECK_COOLDOWN.get(cooldown_key)
     on_cooldown = last_check is not None and (now_mono - last_check) < 5.0
@@ -1086,22 +1087,11 @@ async def api_user_devices_reset_handler(request: web.Request) -> web.Response:
 
         if deleted_uuids:
             vless_sub = await vless_subscription_repo.get_subscription_by_user_id(session, user.id)
-            sub_id = vless_sub.id if vless_sub else None
             if vless_sub is not None:
                 await vless_subscription_repo.add_pending_revocation_uuids(
                     session, vless_sub.id, deleted_uuids
                 )
-            sub_ver = getattr(vless_sub, "version", None) if vless_sub else None
-
-            for u in deleted_uuids:
-                VlessSubscriptionService.deprovision_background(
-                    u,
-                    version=sub_ver,
-                    sub_id=sub_id,
-                    session=session,
-                    services=("vless",),
-                )
-            VlessSubscriptionService.ensure_synced_background(user.id, session=session)
+                VlessSubscriptionService.ensure_synced_background(user.id, session=session)
 
             wi_sub = await white_internet_repo.get_subscription_by_user_id(session, user.id)
             if wi_sub is not None:
@@ -1126,6 +1116,16 @@ async def api_user_device_priority_handler(request: web.Request) -> web.Response
     hwid = unquote(request.match_info.get("hwid", "")).strip()
     if not hwid or len(hwid) > 128:
         return web.json_response({"ok": False, "error": "Invalid HWID"}, status=400)
+
+    prio_key = (ctx.telegram_id, "bi")
+    now_mono = time.monotonic()
+    last_prio = _DEVICE_PRIORITY_COOLDOWN.get(prio_key)
+    if last_prio is not None and (now_mono - last_prio) < 3.0:
+        return web.json_response(
+            {"ok": False, "error": "Подождите пару секунд перед следующим изменением."},
+            status=429,
+        )
+    _DEVICE_PRIORITY_COOLDOWN[prio_key] = now_mono
 
     payload, parse_err = await _parse_json_model(request, DevicePriorityPayload)
     if parse_err is not None or payload is None:
@@ -1187,6 +1187,16 @@ async def api_user_device_std_priority_handler(request: web.Request) -> web.Resp
     hwid = unquote(request.match_info.get("hwid", "")).strip()
     if not hwid or len(hwid) > 128:
         return web.json_response({"ok": False, "error": "Invalid HWID"}, status=400)
+
+    prio_key = (ctx.telegram_id, "std")
+    now_mono = time.monotonic()
+    last_prio = _DEVICE_PRIORITY_COOLDOWN.get(prio_key)
+    if last_prio is not None and (now_mono - last_prio) < 3.0:
+        return web.json_response(
+            {"ok": False, "error": "Подождите пару секунд перед следующим изменением."},
+            status=429,
+        )
+    _DEVICE_PRIORITY_COOLDOWN[prio_key] = now_mono
 
     payload, parse_err = await _parse_json_model(request, DevicePriorityPayload)
     if parse_err is not None or payload is None:

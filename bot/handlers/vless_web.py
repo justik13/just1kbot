@@ -176,9 +176,11 @@ _ip_rate_limiter = HttpRateLimiter(rate_per_minute=60.0, burst=15, max_entries=2
 _token_rate_limiter = HttpRateLimiter(rate_per_minute=30.0, burst=10, max_entries=2000)
 _report_ip_limiter = HttpRateLimiter(rate_per_minute=5.0, burst=3, max_entries=2000)
 _report_token_limiter = HttpRateLimiter(rate_per_minute=3.0, burst=2, max_entries=2000)
-_asset_rate_limiter = HttpRateLimiter(rate_per_minute=600.0, burst=150, max_entries=2000)
+_report_user_limiter = HttpRateLimiter(rate_per_minute=1.0, burst=2, max_entries=5000)
+_video_rate_limiter = HttpRateLimiter(rate_per_minute=40.0, burst=20, max_entries=2000)
 
 HWID_PATTERN = re.compile(r"^[a-zA-Z0-9_\-:]{3,128}$")
+SUB_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_\-]{16,128}$")
 
 
 def _get_vless_update_interval() -> str:
@@ -1006,6 +1008,7 @@ async def serve_unified_subscription_feed(
     user_agent = request.headers.get("User-Agent", "")
     client_name = parse_client_from_user_agent(user_agent)
     is_happ = bool((client_name and "happ" in client_name.lower()) or ("happ" in user_agent.lower()))
+    bot_username = await _resolve_bot_username(request)
 
     async with session_scope() as session:
         user, vless_sub, wi_sub = await _resolve_feed_subscriptions(session, token, token_source)
@@ -1083,7 +1086,6 @@ async def serve_unified_subscription_feed(
         active_ts = [ts for ts in (std_ts, wi_ts) if ts > 0]
         expire_ts = min(active_ts) if active_ts else 0
 
-        bot_username = await _resolve_bot_username(request)
         default_bot_url = f"https://t.me/{bot_username}"
         support_url = _sanitize_header_url(
             str(ui_settings.get("support_url") or ""),
@@ -1386,7 +1388,7 @@ async def vless_report_handler(request: web.Request) -> web.Response:
         )
 
     token = request.match_info.get("token", "").strip()
-    if not token or len(token) < 16:
+    if not token or not SUB_TOKEN_PATTERN.match(token):
         return web.json_response(
             {"ok": False, "error": texts.LANDING_REPORT_INVALID_LINK},
             status=400,
@@ -1469,6 +1471,13 @@ async def vless_report_handler(request: web.Request) -> web.Response:
                     headers={"Cache-Control": "no-store"},
                 )
             target_user_id = user.id
+            allowed_user, retry_after_user = _report_user_limiter.check(str(target_user_id))
+            if not allowed_user:
+                return web.json_response(
+                    {"ok": False, "error": texts.LANDING_REPORT_TOO_MANY_REQUESTS},
+                    status=429,
+                    headers={"Retry-After": str(retry_after_user), "Cache-Control": "no-store"},
+                )
 
             user_tag = f"@{html.escape(user.username)}" if user.username else "—"
             user_info = f"ID: <code>{user.telegram_id}</code> ({user_tag})"
@@ -1554,7 +1563,7 @@ async def vless_report_handler(request: web.Request) -> web.Response:
 async def vless_guide_video_handler(request: web.Request) -> web.Response:
     """Serve the iOS region-change video guide with HTTP Range support and long cache."""
     client_ip = get_trusted_client_ip(request, allow_yandex_header=True)
-    allowed, retry_after = _asset_rate_limiter.check(client_ip)
+    allowed, retry_after = _video_rate_limiter.check(client_ip)
     if not allowed:
         return web.Response(
             status=429,

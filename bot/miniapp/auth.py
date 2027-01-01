@@ -15,7 +15,11 @@ from utils.http_rate_limiter import HttpRateLimiter, get_trusted_client_ip
 
 logger = logging.getLogger(__name__)
 
-_api_rate_limiter = HttpRateLimiter(rate_per_minute=120.0, burst=30, max_entries=2000)
+# Users in RF often share exit_node / CGNAT IPs, so keep the pre-auth IP cap generous
+# and enforce tighter limits per authenticated Telegram user (with higher headroom for admins).
+_api_rate_limiter = HttpRateLimiter(rate_per_minute=600.0, burst=120, max_entries=2000)
+_user_api_rate_limiter = HttpRateLimiter(rate_per_minute=120.0, burst=40, max_entries=5000)
+_admin_api_rate_limiter = HttpRateLimiter(rate_per_minute=300.0, burst=80, max_entries=500)
 _asset_rate_limiter = HttpRateLimiter(rate_per_minute=600.0, burst=150, max_entries=2000)
 
 
@@ -75,6 +79,14 @@ def require_authenticated_user(
         return None, web.json_response(
             {"ok": False, "error": "Unauthorized"},
             status=401,
+        )
+    user_limiter = _admin_api_rate_limiter if ctx.is_admin else _user_api_rate_limiter
+    allowed, retry_after = user_limiter.check(str(ctx.telegram_id))
+    if not allowed:
+        return None, web.json_response(
+            {"ok": False, "error": "Too many requests"},
+            status=429,
+            headers={"Retry-After": str(retry_after)},
         )
     return ctx, None
 

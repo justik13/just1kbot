@@ -1,5 +1,6 @@
 import contextlib
 from datetime import timedelta
+import time
 
 from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -354,11 +355,19 @@ async def get_user_active_referrals_count(
     return int(result or 0)
 
 
+_LEADERBOARD_CACHE: dict[int, tuple[float, list[tuple[int, int]]]] = {}
+_LEADERBOARD_CACHE_TTL_SEC = 60.0
+
+
 async def get_referral_leaderboard(
     session: AsyncSession, limit: int = 5
 ) -> list[tuple[int, int]]:
     """Return top referrers by count of active referred users [(telegram_id, active_count), ...]."""
     limit = max(1, min(limit, 50))
+    now_m = time.monotonic()
+    cached = _LEADERBOARD_CACHE.get(limit)
+    if cached is not None and (now_m - cached[0]) < _LEADERBOARD_CACHE_TTL_SEC:
+        return list(cached[1])
     referrer = aliased(User)
     referral = aliased(User)
 
@@ -375,7 +384,9 @@ async def get_referral_leaderboard(
         .limit(limit)
     )
     rows = (await session.execute(stmt)).all()
-    return [(int(row[0]), int(row[1])) for row in rows]
+    result = [(int(row[0]), int(row[1])) for row in rows]
+    _LEADERBOARD_CACHE[limit] = (now_m, result)
+    return list(result)
 
 
 async def get_user_referral_rank(
