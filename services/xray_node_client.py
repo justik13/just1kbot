@@ -27,6 +27,16 @@ logger = logging.getLogger(__name__)
 
 _SSL_CONTEXT_CACHE: dict[tuple[str | None, bool], tuple[int | None, ssl.SSLContext]] = {}
 
+
+async def _read_bounded(stream: aiohttp.StreamReader, max_bytes: int) -> tuple[bytes, bool]:
+    buf = bytearray()
+    async for chunk in stream.iter_chunked(65536):
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            return bytes(buf[:max_bytes]), True
+    return bytes(buf), False
+
+
 EPOCH_FENCING_ERROR_PREFIXES: tuple[str, ...] = (
     "Epoch fencing failed",
     "epoch_drift_during_mutation",
@@ -256,8 +266,8 @@ class XrayNodeClient:
                 ) as resp:
                     status_code = resp.status
                     if status_code in (200, 201):
-                        raw_body = await resp.content.read(max_resp_bytes + 1)
-                        if len(raw_body) > max_resp_bytes:
+                        raw_body, exceeded = await _read_bounded(resp.content, max_resp_bytes)
+                        if exceeded:
                             return 0, None, f"Response body exceeded {max_resp_bytes} bytes limit"
                         body_text = raw_body.decode(resp.charset or "utf-8", errors="replace")
                         try:
@@ -268,8 +278,8 @@ class XrayNodeClient:
                     if status_code in (204,):
                         return status_code, None, None
 
-                    raw_err = await resp.content.read(max_err_bytes + 1)
-                    text = raw_err[:max_err_bytes].decode(resp.charset or "utf-8", errors="replace")
+                    raw_err, _ = await _read_bounded(resp.content, max_err_bytes)
+                    text = raw_err.decode(resp.charset or "utf-8", errors="replace")
                     if status_code in (502, 503, 504) and attempt < retries_limit:
                         logger.warning(
                             "%s %s failed with status %d (attempt %d/%d), retrying...",
