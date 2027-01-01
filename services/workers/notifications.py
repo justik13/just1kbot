@@ -329,10 +329,12 @@ async def _build_pre_expiry_autorenew_addon(
         return NOTIFY_AUTORENEW_STATUS_PAUSED, get_pre_expiry_keyboard()
 
     try:
+        from config.constants import REFERRAL_WELCOME_DISCOUNT_PERCENT
         from config.enums import WhiteInternetStatus
         from config.tariffs import calculate_wi_tier_price
         from database.models import WhiteInternetSubscription
         from database.repositories.account_ledger_repo import get_account_balance
+        from database.repositories.users_repo import is_eligible_for_referral_first_discount
         from services.order_service import OrderService
         from services.promo_discount import (
             calculate_effective_discount,
@@ -340,15 +342,27 @@ async def _build_pre_expiry_autorenew_addon(
         )
         from services.subscription import SubscriptionService
 
-        promo_cfg = await load_promo_discount_config(session)
+        now_dt = now_utc()
+        promo_cfg = await load_promo_discount_config(session, now=now_dt)
         promo_pct = int(promo_cfg["percent"]) if promo_cfg.get("active") else 0
 
         due_rub: int | None = None
         if service == "white_internet" and wi_sub is not None:
             eff_limit = int(wi_sub.pending_device_limit or wi_sub.device_limit or 1)
             wi_base_due = calculate_wi_tier_price(eff_limit)
+            wi_is_active_period = bool(
+                wi_sub.expires_at is not None
+                and wi_sub.expires_at > now_dt
+                and wi_sub.status not in (WhiteInternetStatus.EXPIRED, WhiteInternetStatus.DISABLED)
+            )
+            wi_welcome_pct = (
+                int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100)
+                if (not wi_is_active_period)
+                and await is_eligible_for_referral_first_discount(session, user.id)
+                else 0
+            )
             wi_eff_due, _, _, _, _ = calculate_effective_discount(
-                wi_base_due, promo_pct=promo_pct
+                wi_base_due, promo_pct=promo_pct, welcome_pct=wi_welcome_pct
             )
             due_rub = int(wi_eff_due)
         elif service == "standard" and vless_sub is not None:
@@ -372,7 +386,6 @@ async def _build_pre_expiry_autorenew_addon(
             return NOTIFY_AUTORENEW_STATUS_ON_GENERIC, get_pre_expiry_keyboard()
 
         effective_required_rub = due_rub
-        now_dt = now_utc()
         if service == "standard":
             competing_wi = await session.scalar(
                 select(WhiteInternetSubscription)
@@ -392,8 +405,21 @@ async def _build_pre_expiry_autorenew_addon(
             )
             if competing_wi is not None:
                 wi_lim = int(competing_wi.pending_device_limit or competing_wi.device_limit or 1)
+                comp_wi_active = bool(
+                    competing_wi.expires_at is not None
+                    and competing_wi.expires_at > now_dt
+                    and competing_wi.status not in (WhiteInternetStatus.EXPIRED, WhiteInternetStatus.DISABLED)
+                )
+                comp_wi_welcome_pct = (
+                    int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100)
+                    if (not comp_wi_active)
+                    and await is_eligible_for_referral_first_discount(session, user.id)
+                    else 0
+                )
                 wi_comp_due, _, _, _, _ = calculate_effective_discount(
-                    calculate_wi_tier_price(wi_lim), promo_pct=promo_pct
+                    calculate_wi_tier_price(wi_lim),
+                    promo_pct=promo_pct,
+                    welcome_pct=comp_wi_welcome_pct,
                 )
                 effective_required_rub += int(wi_comp_due)
         elif service == "white_internet":
@@ -468,10 +494,12 @@ async def _build_pre_expiry_autorenew_addon(
 
 async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
     """Automatically renew White Internet (priority) and Standard subscriptions from wallet balance."""
+    from config.constants import REFERRAL_WELCOME_DISCOUNT_PERCENT
     from config.enums import WhiteInternetStatus
     from config.tariffs import calculate_wi_tier_price
     from database.models import WhiteInternetSubscription
     from database.repositories.account_ledger_repo import get_account_balance
+    from database.repositories.users_repo import is_eligible_for_referral_first_discount
     from services.order_service import OrderService, acquire_user_account_lock
     from services.promo_discount import (
         calculate_effective_discount,
@@ -555,8 +583,21 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                     eff_limit = int(sub.pending_device_limit or sub.device_limit or 1)
                     promo_cfg = await load_promo_discount_config(session, now=current_time)
                     promo_pct = int(promo_cfg["percent"]) if promo_cfg.get("active") else 0
+                    wi_is_active_period = bool(
+                        sub.expires_at is not None
+                        and sub.expires_at > current_time
+                        and sub.status not in (WhiteInternetStatus.EXPIRED, WhiteInternetStatus.DISABLED)
+                    )
+                    wi_welcome_pct = (
+                        int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100)
+                        if (not wi_is_active_period)
+                        and await is_eligible_for_referral_first_discount(session, user.id)
+                        else 0
+                    )
                     due_rub, _, _, _, _ = calculate_effective_discount(
-                        calculate_wi_tier_price(eff_limit), promo_pct=promo_pct
+                        calculate_wi_tier_price(eff_limit),
+                        promo_pct=promo_pct,
+                        welcome_pct=wi_welcome_pct,
                     )
                     bal = await get_account_balance(
                         session, user_id=user.id, for_update=True, locked_user=user

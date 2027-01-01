@@ -206,10 +206,19 @@ class OrderService:
         *,
         allow_welcome: bool = True,
         promo_ref_time: datetime | None = None,
+        promo_snapshot: dict | None = None,
     ) -> tuple[Decimal, Decimal, str | None, int, str]:
-        promo_cfg = await load_promo_discount_config(session, now=promo_ref_time)
-        promo_pct = int(promo_cfg["percent"]) if promo_cfg.get("active") else 0
-        promo_label = str(promo_cfg.get("label") or "")
+        if isinstance(promo_snapshot, dict):
+            try:
+                raw_pct = int(promo_snapshot.get("percent") or 0)
+            except (TypeError, ValueError):
+                raw_pct = 0
+            promo_pct = raw_pct if promo_snapshot.get("active") else 0
+            promo_label = str(promo_snapshot.get("label") or "")
+        else:
+            promo_cfg = await load_promo_discount_config(session, now=promo_ref_time)
+            promo_pct = int(promo_cfg["percent"]) if promo_cfg.get("active") else 0
+            promo_label = str(promo_cfg.get("label") or "")
         welcome_pct = (
             int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100)
             if allow_welcome and await is_eligible_for_referral_first_discount(session, user_id)
@@ -234,6 +243,7 @@ class OrderService:
         operation: str | None = None,
         allow_early_downgrade: bool = False,
         promo_ref_time: datetime | None = None,
+        promo_snapshot: dict | None = None,
     ) -> dict:
         """Validate and compute authoritative price/parameters for a Standard or WI order."""
         order_meta: dict = {}
@@ -241,6 +251,27 @@ class OrderService:
         final_duration = 0
         final_devices = device_limit
         description = texts.CHECKOUT_DESCRIPTION_DEFAULT
+
+        eff_promo_snapshot: dict
+        if isinstance(promo_snapshot, dict):
+            try:
+                snap_pct = int(promo_snapshot.get("percent") or 0)
+            except (TypeError, ValueError):
+                snap_pct = 0
+            snap_active = bool(promo_snapshot.get("active") and snap_pct > 0)
+            eff_promo_snapshot = {
+                "active": snap_active,
+                "percent": snap_pct if snap_active else 0,
+                "label": str(promo_snapshot.get("label") or ""),
+            }
+        else:
+            promo_cfg = await load_promo_discount_config(session, now=promo_ref_time)
+            snap_active = bool(promo_cfg.get("active"))
+            eff_promo_snapshot = {
+                "active": snap_active,
+                "percent": int(promo_cfg["percent"]) if snap_active else 0,
+                "label": str(promo_cfg.get("label") or ""),
+            }
 
         if service_type == "standard":
             d_limit = int(device_limit or STANDARD_MIN_DEVICES)
@@ -253,6 +284,7 @@ class OrderService:
                 operation=operation,
                 allow_early_downgrade=allow_early_downgrade,
                 promo_ref_time=promo_ref_time,
+                promo_snapshot=eff_promo_snapshot,
             )
             if quote["operation"] == "downgrade":
                 raise ValueError("Use schedule_standard_downgrade for device downgrade")
@@ -299,6 +331,7 @@ class OrderService:
                         base_cost,
                         allow_welcome=bool(wi_quote["welcome_eligible"]),
                         promo_ref_time=promo_ref_time,
+                        promo_snapshot=eff_promo_snapshot,
                     )
                 )
                 if discount > 0:
@@ -333,6 +366,7 @@ class OrderService:
             "traffic_bytes": traffic_bytes,
             "description": description,
             "order_meta": order_meta,
+            "promo_snapshot": eff_promo_snapshot,
         }
 
     @staticmethod
@@ -508,6 +542,10 @@ class OrderService:
             return
 
         try:
+            raw_promo_snapshot = ap.get("promo_snapshot")
+            ap_promo_snapshot = (
+                raw_promo_snapshot if isinstance(raw_promo_snapshot, dict) else None
+            )
             async with savepoint(session):
                 prepared = await OrderService._prepare_service_purchase(
                     session,
@@ -518,6 +556,7 @@ class OrderService:
                     gb=ap.get("gb"),
                     operation=ap.get("operation"),
                     promo_ref_time=getattr(topup_order, "created_at", None),
+                    promo_snapshot=ap_promo_snapshot,
                 )
                 child_meta = dict(prepared["order_meta"])
                 child_meta["source_topup_order_id"] = str(topup_order.id)
@@ -1073,6 +1112,7 @@ class OrderService:
         operation: str | None = None,
         allow_early_downgrade: bool = False,
         promo_ref_time: datetime | None = None,
+        promo_snapshot: dict | None = None,
     ) -> dict:
         """Calculate quote for Standard purchase, renewal, mid-term upgrade, or deferred downgrade."""
         if (
@@ -1145,6 +1185,7 @@ class OrderService:
                     base_price,
                     allow_welcome=True,
                     promo_ref_time=promo_ref_time,
+                    promo_snapshot=promo_snapshot,
                 )
             )
             projected_end = now + timedelta(days=target_duration_days)
@@ -1214,6 +1255,7 @@ class OrderService:
                     base_due,
                     allow_welcome=True,
                     promo_ref_time=promo_ref_time,
+                    promo_snapshot=promo_snapshot,
                 )
             )
             max_expiry = now + timedelta(days=STANDARD_MAX_EXPIRY_DAYS)
@@ -1664,6 +1706,7 @@ class OrderService:
             "gb": int(gb) if gb is not None else None,
             "expected_price_rub": int(total_cost),
             "use_balance": bool(use_balance),
+            "promo_snapshot": prepared["promo_snapshot"],
         }
         topup_meta = {
             "operation": "topup",

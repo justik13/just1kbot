@@ -363,10 +363,21 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                 int(pending_limit or (wi_sub.device_limit if wi_sub else 1) or 1),
             ),
         )
+        wi_is_active_period = bool(
+            wi_sub is not None
+            and wi_sub.expires_at is not None
+            and wi_sub.expires_at > now
+            and wi_sub.status not in (WhiteInternetStatus.EXPIRED, WhiteInternetStatus.DISABLED)
+        )
         wi_due, _, _, _, _ = calculate_effective_discount(
             calculate_wi_tier_price(eff_wi_renew_limit),
             promo_pct=promo_pct,
             promo_label=promo_label,
+            welcome_pct=(
+                int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100)
+                if welcome_discount_eligible and not wi_is_active_period
+                else 0
+            ),
         )
         wi_autorenew_price = int(wi_due)
         wi_available_bytes = (

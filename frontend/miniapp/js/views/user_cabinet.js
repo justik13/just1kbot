@@ -1224,7 +1224,7 @@ function _renderTariffsTab(body, d, reload, root) {
             </ul>
             ${stdNextMin30 && !(std.active && stdIsPermanent) ? `
                 <div class="notice-box notice-info notice-compact">
-                    <span>${escapeHtml(stdNextLabel.charAt(0).toUpperCase() + stdNextLabel.slice(1))} «Стандарт» обновится: от <strong>${stdNextMin30} ₽ / 30 дн.</strong>${promoActive ? (std.active ? ` До 7 января можно продлить по старым ценам со скидкой −${promoPct}%.` : ` До 7 января действует скидка −${promoPct}% от текущих цен.`) : ""}</span>
+                    <span>${escapeHtml(stdNextLabel.charAt(0).toUpperCase() + stdNextLabel.slice(1))} «Стандарт» обновится: от <strong>${stdNextMin30} ₽ / 30 дн.</strong>${promoActive && promoEndsLabel ? (std.active ? ` ${escapeHtml(promoEndsLabel.charAt(0).toUpperCase() + promoEndsLabel.slice(1))} можно продлить по старым ценам со скидкой −${promoPct}%.` : ` ${escapeHtml(promoEndsLabel.charAt(0).toUpperCase() + promoEndsLabel.slice(1))} действует скидка −${promoPct}% от текущих цен.`) : ""}</span>
                 </div>
             ` : ""}
             ${std.active ? `
