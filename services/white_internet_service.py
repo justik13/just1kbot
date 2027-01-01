@@ -83,6 +83,19 @@ def expected_wi_inbound_tags(xhttp_locations: list | None) -> set[str]:
 MAX_BOOTSTRAP_FENCED_HEAL = 20
 
 
+def is_wi_active_period(
+    wi_sub: WhiteInternetSubscription | None,
+    now: datetime,
+) -> bool:
+    """Return True when a White Internet subscription has a live paid period at ``now``."""
+    return bool(
+        wi_sub is not None
+        and wi_sub.expires_at is not None
+        and wi_sub.expires_at > now
+        and wi_sub.status not in (WhiteInternetStatus.EXPIRED, WhiteInternetStatus.DISABLED)
+    )
+
+
 def _wi_inbounds_match(tags: set[str], exp_inbounds: set[str]) -> bool:
     if exp_inbounds:
         return exp_inbounds.issubset(tags)
@@ -378,12 +391,7 @@ class WhiteInternetService:
                 ) > ref_now + timedelta(days=WHITE_INTERNET_MAX_EXPIRY_DAYS):
                     raise ValueError(texts.WL_RENEWAL_HORIZON_EXCEEDED)
 
-        is_active_period = bool(
-            wi_sub is not None
-            and wi_sub.expires_at is not None
-            and wi_sub.expires_at > ref_now
-            and wi_sub.status not in (WhiteInternetStatus.EXPIRED, WhiteInternetStatus.DISABLED)
-        )
+        is_active_period = is_wi_active_period(wi_sub, ref_now)
         if op == "renew" and wi_sub is not None:
             cur_limit = max(1, min(WHITE_INTERNET_MAX_DEVICE_LIMIT, int(wi_sub.device_limit or 1)))
             if device_limit is not None:

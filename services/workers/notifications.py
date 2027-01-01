@@ -341,6 +341,7 @@ async def _build_pre_expiry_autorenew_addon(
             load_promo_discount_config,
         )
         from services.subscription import SubscriptionService
+        from services.white_internet_service import is_wi_active_period
 
         now_dt = now_utc()
         promo_cfg = await load_promo_discount_config(session, now=now_dt)
@@ -350,11 +351,7 @@ async def _build_pre_expiry_autorenew_addon(
         if service == "white_internet" and wi_sub is not None:
             eff_limit = int(wi_sub.pending_device_limit or wi_sub.device_limit or 1)
             wi_base_due = calculate_wi_tier_price(eff_limit)
-            wi_is_active_period = bool(
-                wi_sub.expires_at is not None
-                and wi_sub.expires_at > now_dt
-                and wi_sub.status not in (WhiteInternetStatus.EXPIRED, WhiteInternetStatus.DISABLED)
-            )
+            wi_is_active_period = is_wi_active_period(wi_sub, now_dt)
             wi_welcome_pct = (
                 int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100)
                 if (not wi_is_active_period)
@@ -405,11 +402,7 @@ async def _build_pre_expiry_autorenew_addon(
             )
             if competing_wi is not None:
                 wi_lim = int(competing_wi.pending_device_limit or competing_wi.device_limit or 1)
-                comp_wi_active = bool(
-                    competing_wi.expires_at is not None
-                    and competing_wi.expires_at > now_dt
-                    and competing_wi.status not in (WhiteInternetStatus.EXPIRED, WhiteInternetStatus.DISABLED)
-                )
+                comp_wi_active = is_wi_active_period(competing_wi, now_dt)
                 comp_wi_welcome_pct = (
                     int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100)
                     if (not comp_wi_active)
@@ -506,6 +499,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
         load_promo_discount_config,
     )
     from services.subscription import SubscriptionService
+    from services.white_internet_service import is_wi_active_period
 
     window_start = current_time - timedelta(hours=24)
     window_end = current_time + timedelta(hours=24)
@@ -583,11 +577,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                     eff_limit = int(sub.pending_device_limit or sub.device_limit or 1)
                     promo_cfg = await load_promo_discount_config(session, now=current_time)
                     promo_pct = int(promo_cfg["percent"]) if promo_cfg.get("active") else 0
-                    wi_is_active_period = bool(
-                        sub.expires_at is not None
-                        and sub.expires_at > current_time
-                        and sub.status not in (WhiteInternetStatus.EXPIRED, WhiteInternetStatus.DISABLED)
-                    )
+                    wi_is_active_period = is_wi_active_period(sub, current_time)
                     wi_welcome_pct = (
                         int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100)
                         if (not wi_is_active_period)

@@ -27,17 +27,24 @@ _DATE_ONLY_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 _PROMO_LABEL_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("VPN", re.compile(r"(?<![A-Za-zА-Яа-яЁё])vpn(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
     ("ВПН", re.compile(r"(?<![A-Za-zА-Яа-яЁё])впн(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("defaultvpn", re.compile(r"defaultvpn", re.IGNORECASE)),
     ("обход блокировок", re.compile(r"обход\w*\s+блокиров\w*", re.IGNORECASE)),
+    ("обход", re.compile(r"(?<![A-Za-zА-Яа-яЁё])обход\w*", re.IGNORECASE)),
     ("белые списки", re.compile(r"\bбел\w*\s+спис\w*", re.IGNORECASE)),
     ("БС", re.compile(r"(?<![A-Za-zА-Яа-яЁё0-9])бс(?![A-Za-zА-Яа-яЁё0-9])", re.IGNORECASE)),
     ("глушилки", re.compile(r"глушил\w*", re.IGNORECASE)),
     ("LTE", re.compile(r"(?<![A-Za-z0-9])lte(?![A-Za-z0-9])", re.IGNORECASE)),
     ("xray", re.compile(r"(?<![A-Za-z0-9])xray(?![A-Za-z0-9])", re.IGNORECASE)),
     ("vless", re.compile(r"(?<![A-Za-z0-9])vless(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("wireguard", re.compile(r"(?<![A-Za-z0-9])wireguard(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("amneziawg", re.compile(r"amneziawg", re.IGNORECASE)),
+    ("amnezia", re.compile(r"amnezia", re.IGNORECASE)),
+    ("awg", re.compile(r"(?<![A-Za-z0-9])awg(?![A-Za-z0-9])", re.IGNORECASE)),
     ("прокси", re.compile(r"прокси", re.IGNORECASE)),
     ("no-logs", re.compile(r"no[\s-]?logs?", re.IGNORECASE)),
     ("без логов", re.compile(r"без\s+логов", re.IGNORECASE)),
     ("антиблок", re.compile(r"антиблок\w*", re.IGNORECASE)),
+    ("пополнение", re.compile(r"пополнен\w*", re.IGNORECASE)),
 )
 _MONTHS_GENITIVE: tuple[str, ...] = (
     "",
@@ -54,6 +61,22 @@ _MONTHS_GENITIVE: tuple[str, ...] = (
     "ноября",
     "декабря",
 )
+
+
+def normalize_promo_snapshot(raw: object) -> dict[str, Any]:
+    """Normalize a promo config or persisted snapshot into ``{active, percent, label}``."""
+    if not isinstance(raw, dict):
+        return {"active": False, "percent": 0, "label": ""}
+    try:
+        pct = int(raw.get("percent") or 0)
+    except (TypeError, ValueError):
+        pct = 0
+    active = bool(raw.get("active") and pct > 0)
+    return {
+        "active": active,
+        "percent": pct if active else 0,
+        "label": str(raw.get("label") or ""),
+    }
 
 
 def _validate_label_compliance(label: str) -> None:

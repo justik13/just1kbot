@@ -84,7 +84,7 @@ from services.promo_discount import (
 from services.referral_bonus import get_referral_tier
 from services.subscription import SubscriptionService
 from services.vless_subscription_service import VlessSubscriptionService
-from services.white_internet_service import WhiteInternetService
+from services.white_internet_service import WhiteInternetService, is_wi_active_period
 from utils.datetime_helpers import now_utc
 from utils.links import (
     build_backup_sub_url as _build_backup_sub_url,
@@ -363,12 +363,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                 int(pending_limit or (wi_sub.device_limit if wi_sub else 1) or 1),
             ),
         )
-        wi_is_active_period = bool(
-            wi_sub is not None
-            and wi_sub.expires_at is not None
-            and wi_sub.expires_at > now
-            and wi_sub.status not in (WhiteInternetStatus.EXPIRED, WhiteInternetStatus.DISABLED)
-        )
+        wi_is_active_period = is_wi_active_period(wi_sub, now)
         wi_due, _, _, _, _ = calculate_effective_discount(
             calculate_wi_tier_price(eff_wi_renew_limit),
             promo_pct=promo_pct,

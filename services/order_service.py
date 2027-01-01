@@ -51,6 +51,7 @@ from services.order_notifications import mark_notify_pending
 from services.promo_discount import (
     calculate_effective_discount,
     load_promo_discount_config,
+    normalize_promo_snapshot,
 )
 from utils.datetime_helpers import is_permanent_subscription, now_utc
 
@@ -208,17 +209,15 @@ class OrderService:
         promo_ref_time: datetime | None = None,
         promo_snapshot: dict | None = None,
     ) -> tuple[Decimal, Decimal, str | None, int, str]:
-        if isinstance(promo_snapshot, dict):
-            try:
-                raw_pct = int(promo_snapshot.get("percent") or 0)
-            except (TypeError, ValueError):
-                raw_pct = 0
-            promo_pct = raw_pct if promo_snapshot.get("active") else 0
-            promo_label = str(promo_snapshot.get("label") or "")
-        else:
-            promo_cfg = await load_promo_discount_config(session, now=promo_ref_time)
-            promo_pct = int(promo_cfg["percent"]) if promo_cfg.get("active") else 0
-            promo_label = str(promo_cfg.get("label") or "")
+        snap = (
+            normalize_promo_snapshot(promo_snapshot)
+            if isinstance(promo_snapshot, dict)
+            else normalize_promo_snapshot(
+                await load_promo_discount_config(session, now=promo_ref_time)
+            )
+        )
+        promo_pct = snap["percent"]
+        promo_label = snap["label"]
         welcome_pct = (
             int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100)
             if allow_welcome and await is_eligible_for_referral_first_discount(session, user_id)
@@ -252,26 +251,13 @@ class OrderService:
         final_devices = device_limit
         description = texts.CHECKOUT_DESCRIPTION_DEFAULT
 
-        eff_promo_snapshot: dict
-        if isinstance(promo_snapshot, dict):
-            try:
-                snap_pct = int(promo_snapshot.get("percent") or 0)
-            except (TypeError, ValueError):
-                snap_pct = 0
-            snap_active = bool(promo_snapshot.get("active") and snap_pct > 0)
-            eff_promo_snapshot = {
-                "active": snap_active,
-                "percent": snap_pct if snap_active else 0,
-                "label": str(promo_snapshot.get("label") or ""),
-            }
-        else:
-            promo_cfg = await load_promo_discount_config(session, now=promo_ref_time)
-            snap_active = bool(promo_cfg.get("active"))
-            eff_promo_snapshot = {
-                "active": snap_active,
-                "percent": int(promo_cfg["percent"]) if snap_active else 0,
-                "label": str(promo_cfg.get("label") or ""),
-            }
+        eff_promo_snapshot = (
+            normalize_promo_snapshot(promo_snapshot)
+            if isinstance(promo_snapshot, dict)
+            else normalize_promo_snapshot(
+                await load_promo_discount_config(session, now=promo_ref_time)
+            )
+        )
 
         if service_type == "standard":
             d_limit = int(device_limit or STANDARD_MIN_DEVICES)
