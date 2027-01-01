@@ -93,6 +93,12 @@ _INTERNAL_PYTHON_TARGETS = frozenset({
     "config/constants.py",
 })
 
+# Exact module-level compliance pattern definitions whose string literals are
+# intentionally forbidden-word matchers, not user-facing text.
+_COMPLIANCE_MATCHER_CONSTANTS: dict[str, frozenset[str]] = {
+    "services/promo_discount.py": frozenset({"_PROMO_LABEL_FORBIDDEN_PATTERNS"}),
+}
+
 _USER_STRING_CALL_NAMES = frozenset({
     "ValueError",
     "safe_send_message",
@@ -161,8 +167,9 @@ def _check_text_compliance(
     return violations
 
 
-def _collect_docstring_and_logger_ids(tree: ast.AST) -> tuple[set[int], set[int]]:
+def _collect_skip_node_ids(tree: ast.AST, rel_path: str) -> set[int]:
     skip_ids: set[int] = set()
+    matcher_consts = _COMPLIANCE_MATCHER_CONSTANTS.get(rel_path, frozenset())
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if (
@@ -183,7 +190,15 @@ def _collect_docstring_and_logger_ids(tree: ast.AST) -> tuple[set[int], set[int]
                 for sub in ast.walk(node):
                     if isinstance(sub, (ast.Constant, ast.JoinedStr)):
                         skip_ids.add(id(sub))
-    return skip_ids, set()
+        elif matcher_consts and isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if node.value is not None and any(
+                isinstance(t, ast.Name) and t.id in matcher_consts for t in targets
+            ):
+                for sub in ast.walk(node.value):
+                    if isinstance(sub, (ast.Constant, ast.JoinedStr)):
+                        skip_ids.add(id(sub))
+    return skip_ids
 
 
 def _joined_str_text(node: ast.JoinedStr) -> str:
@@ -196,7 +211,7 @@ def _joined_str_text(node: ast.JoinedStr) -> str:
     return "".join(parts)
 
 
-def _extract_python_user_strings(fpath: Path) -> list[tuple[int, str, bool]]:
+def _extract_python_user_strings(fpath: Path, rel_path: str = "") -> list[tuple[int, str, bool]]:
     """Extract (lineno, text, is_checkout_desc) for user-facing strings in a Python file."""
     try:
         source = fpath.read_text(encoding="utf-8")
@@ -204,7 +219,7 @@ def _extract_python_user_strings(fpath: Path) -> list[tuple[int, str, bool]]:
     except Exception:
         return []
 
-    skip_ids, _ = _collect_docstring_and_logger_ids(tree)
+    skip_ids = _collect_skip_node_ids(tree, rel_path)
     desc_node_ids: set[int] = set()
     user_call_node_ids: set[int] = set()
 
@@ -419,7 +434,7 @@ def run_audit() -> list[str]:
         allow_compound_ident = (
             fpath.name.startswith("admin_") or rel_path in _INTERNAL_PYTHON_TARGETS
         )
-        for lineno, text_val, is_desc in _extract_python_user_strings(fpath):
+        for lineno, text_val, is_desc in _extract_python_user_strings(fpath, rel_path=rel_path):
             violations.extend(
                 _check_text_compliance(
                     f"{rel_path}:{lineno}",
