@@ -1,10 +1,9 @@
 import { api } from "../api.js?v=2.8.0";
-import { formatNodeDisabledReason, formatNodeHealthState } from "../admin_labels.js?v=2.8.0";
+import { formatNodeDisabledReason, formatNodeHealthState, roleLabel } from "../admin_labels.js?v=2.8.0";
 import {
     escapeHtml,
     formatDate,
     openModal,
-    roleLabel,
     showConfirmModal,
     showToast,
     withButtonLoading,

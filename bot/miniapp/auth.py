@@ -2,18 +2,28 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+from http.cookies import SimpleCookie
 import logging
+import time
 
 from aiohttp import web
 
+from config.settings import get_settings
 from services.miniapp_auth_service import (
+    DEFAULT_INIT_DATA_MAX_AGE_SECONDS,
     InitDataExpiredError,
     MiniAppUserContext,
     authenticate_miniapp_request,
 )
+from utils.admin import is_admin
 from utils.http_rate_limiter import HttpRateLimiter, get_trusted_client_ip
 
 logger = logging.getLogger(__name__)
+
+ADMIN_ASSETS_COOKIE_NAME = "j1k_admin_assets"
+ADMIN_ASSETS_COOKIE_PATH = "/app/assets/"
 
 # Users in RF often share exit_node / CGNAT IPs, so keep the pre-auth IP cap generous
 # and enforce tighter limits per authenticated Telegram user (with higher headroom for admins).
@@ -110,3 +120,121 @@ async def require_admin_user(
         )
 
     return ctx, None
+
+
+def _is_https_request(request: web.Request) -> bool:
+    if request.secure:
+        return True
+    xfp = (request.headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
+    return xfp == "https"
+
+
+def _sign_admin_assets_token(telegram_id: int, exp: int, bot_token: str) -> str:
+    payload = f"{int(telegram_id)}.{int(exp)}"
+    sig = hmac.new(
+        bot_token.encode("utf-8"),
+        f"j1k_admin_assets:v1:{payload}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:32]
+    return f"{payload}.{sig}"
+
+
+def _emit_admin_assets_cookie(
+    response: web.StreamResponse,
+    value: str,
+    *,
+    max_age: int,
+    is_https: bool,
+    clear: bool = False,
+) -> None:
+    """Emit admin assets Set-Cookie header with CHIPS Partitioned attribute on HTTPS."""
+    cookie: SimpleCookie = SimpleCookie()
+    cookie[ADMIN_ASSETS_COOKIE_NAME] = value
+    morsel = cookie[ADMIN_ASSETS_COOKIE_NAME]
+    morsel["path"] = ADMIN_ASSETS_COOKIE_PATH
+    morsel["httponly"] = True
+    morsel["max-age"] = "0" if clear else str(max_age)
+    if clear:
+        morsel["expires"] = "Thu, 01 Jan 1970 00:00:00 GMT"
+    if is_https:
+        morsel["secure"] = True
+        morsel["samesite"] = "None"
+    else:
+        morsel["samesite"] = "Lax"
+    header_val = morsel.OutputString()
+    if is_https:
+        # Python 3.12's http.cookies.Morsel rejects "partitioned" as a reserved key;
+        # append CHIPS Partitioned directly so cross-site Telegram WebViews keep the cookie.
+        header_val = f"{header_val}; Partitioned"
+    response.headers.add("Set-Cookie", header_val)
+
+
+def set_admin_assets_cookie(
+    response: web.StreamResponse,
+    request: web.Request,
+    telegram_id: int,
+    *,
+    auth_date: int | None = None,
+) -> None:
+    """Issue an HttpOnly HMAC cookie matching initData lifetime for admin-only JS assets."""
+    bot_token = get_settings().BOT_TOKEN
+    if not bot_token:
+        return
+    now_ts = int(time.time())
+    exp = (
+        int(auth_date) + DEFAULT_INIT_DATA_MAX_AGE_SECONDS
+        if auth_date is not None
+        else now_ts + DEFAULT_INIT_DATA_MAX_AGE_SECONDS
+    )
+    max_age = exp - now_ts
+    if max_age <= 0:
+        return
+    token = _sign_admin_assets_token(telegram_id, exp, bot_token)
+    _emit_admin_assets_cookie(
+        response,
+        token,
+        max_age=max_age,
+        is_https=_is_https_request(request),
+    )
+
+
+def clear_admin_assets_cookie(response: web.StreamResponse, request: web.Request) -> None:
+    """Clear the admin JS asset cookie for non-admin sessions.
+
+    Note: the cookie is scoped to Path=/app/assets/, so browsers will NOT send it
+    back to /api/app/me — always emit the clearing Set-Cookie header so demoted
+    admins drop any previously stored cookie.
+    """
+    _emit_admin_assets_cookie(
+        response,
+        "",
+        max_age=0,
+        is_https=_is_https_request(request),
+        clear=True,
+    )
+
+
+def has_valid_admin_assets_cookie(request: web.Request) -> bool:
+    """Verify signed admin JS asset cookie against current BOT_TOKEN and ADMIN_IDS."""
+    raw = request.cookies.get(ADMIN_ASSETS_COOKIE_NAME) or ""
+    parts = raw.split(".")
+    if len(parts) != 3:
+        return False
+    tid_raw, exp_raw, sig = parts
+    if (
+        not (tid_raw.isascii() and tid_raw.isdigit())
+        or not (exp_raw.isascii() and exp_raw.isdigit())
+        or not sig
+    ):
+        return False
+    tid = int(tid_raw)
+    exp = int(exp_raw)
+    if exp <= int(time.time()):
+        return False
+    bot_token = get_settings().BOT_TOKEN
+    if not bot_token:
+        return False
+    expected = _sign_admin_assets_token(tid, exp, bot_token).rsplit(".", 1)[1]
+    if not hmac.compare_digest(sig.encode("utf-8"), expected.encode("utf-8")):
+        return False
+    return bool(is_admin(tid))

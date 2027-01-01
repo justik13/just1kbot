@@ -16,7 +16,11 @@ from cachetools import TTLCache
 from sqlalchemy import and_, func, or_, select
 
 from bot.miniapp.admin_common import parse_json_model as _parse_json_model
-from bot.miniapp.auth import require_authenticated_user
+from bot.miniapp.auth import (
+    clear_admin_assets_cookie,
+    require_authenticated_user,
+    set_admin_assets_cookie,
+)
 from bot.miniapp.schemas import (
     AutoRenewPayload,
     DevicePriorityPayload,
@@ -1285,7 +1289,7 @@ async def api_me_handler(request: web.Request) -> web.Response:
         return err_resp  # type: ignore[return-value]
 
     display_name = " ".join(part for part in (ctx.first_name, ctx.last_name) if part).strip()
-    return web.json_response({
+    resp = web.json_response({
         "ok": True,
         "user": {
             "telegram_id": ctx.telegram_id,
@@ -1294,6 +1298,11 @@ async def api_me_handler(request: web.Request) -> web.Response:
             "is_admin": ctx.is_admin,
         },
     })
+    if ctx.is_admin:
+        set_admin_assets_cookie(resp, request, ctx.telegram_id, auth_date=ctx.auth_date)
+    else:
+        clear_admin_assets_cookie(resp, request)
+    return resp
 
 
 async def api_user_ny_event_friend_pass_handler(request: web.Request) -> web.Response:
