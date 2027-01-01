@@ -61,7 +61,7 @@ const _state = {
     avatarFailed: false,
     guidesReturnTab: "connect",
     guidesReturnScrollY: 0,
-    statusReturnTab: "more",
+    statusReturnTab: null,
     statusReturnScrollY: 0,
     statusRange: "30d",
     statusSelectedBar: {},
@@ -528,7 +528,7 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
     } else if (_state.tab === "status") {
         const goBackStatus = () => {
             _setCabinetBackButton(null);
-            _state.tab = _state.statusReturnTab || "more";
+            _state.tab = _state.statusReturnTab || (hasAny ? "connect" : "tariffs");
             _render(document.getElementById("appRoot"), { preserveScroll: false, remount: true });
             requestAnimationFrame(() => window.scrollTo(0, _state.statusReturnScrollY || 0));
         };

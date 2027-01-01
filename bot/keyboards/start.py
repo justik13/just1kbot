@@ -69,7 +69,7 @@ def build_start_inline_keyboard(
             rows.append(
                 [
                     InlineKeyboardButton(
-                        text="↗ Доступ к Telegram",
+                        text="Доступ к Telegram ↗",
                         url=clean_mtproto_url,
                     )
                 ]
@@ -121,7 +121,7 @@ def build_start_inline_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="↗ Доступ к Telegram",
+                    text="Доступ к Telegram ↗",
                     url=clean_mtproto_url,
                 )
             ]

@@ -870,6 +870,10 @@ def build_servers_status_from_rows(
         overall_state = "maintenance"
         summary = "Идут технические работы"
         subtitle = "Скоро всё вернётся в обычный режим."
+    elif any(it["key"] == "infra" and it["state"] == "maintenance" for it in items):
+        overall_state = "maintenance"
+        summary = "Идут технические работы"
+        subtitle = "Основная инфраструктура на обслуживании."
     elif any(s == "maintenance" for s in states):
         overall_state = "ok"
         summary = "Активные локации работают"
