@@ -1,0 +1,824 @@
+"""Native user-facing server status and admin incident history service.
+
+Replaces external Uptime Kuma monitoring using existing node_monitor signals
+and the lightweight server_incidents table (writes only on incident open/close).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import html
+import time
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from config.enums import ServerHealthState, ServerLifecycleStatus
+from database.models import ServerIncident
+from database.repositories.server_incidents_repo import (
+    get_open_incidents,
+    insert_open_incident,
+    list_incidents_overlapping,
+    list_recent_incidents,
+    resolve_incidents,
+    serialize_incident_admin,
+)
+from database.repositories.servers_repo import (
+    extract_extra_int_id_set,
+    get_all_servers,
+    get_server_role,
+    is_eu_hub_enabled,
+)
+from database.repositories.system_settings_repo import (
+    get_system_setting,
+    set_system_setting,
+)
+from utils.datetime_helpers import now_utc
+
+_STATUS_CACHE_TTL_SEC = 15.0
+_TRACKING_STARTED_KEY = "server_status_tracking_started_at"
+_MSK_TZ = timezone(timedelta(hours=3))
+_status_cache: tuple[float, dict[str, Any]] | None = None
+
+_COUNTRY_NAMES_RU: dict[str, str] = {
+    "AE": "ОАЭ",
+    "AT": "Австрия",
+    "BE": "Бельгия",
+    "BG": "Болгария",
+    "CA": "Канада",
+    "CH": "Швейцария",
+    "CY": "Кипр",
+    "CZ": "Чехия",
+    "DE": "Германия",
+    "DK": "Дания",
+    "EE": "Эстония",
+    "ES": "Испания",
+    "FI": "Финляндия",
+    "FR": "Франция",
+    "GB": "Великобритания",
+    "HK": "Гонконг",
+    "HU": "Венгрия",
+    "IE": "Ирландия",
+    "IT": "Италия",
+    "JP": "Япония",
+    "KZ": "Казахстан",
+    "LT": "Литва",
+    "LV": "Латвия",
+    "MD": "Молдова",
+    "NL": "Нидерланды",
+    "NO": "Норвегия",
+    "PL": "Польша",
+    "PT": "Португалия",
+    "RO": "Румыния",
+    "RS": "Сербия",
+    "RU": "Россия",
+    "SE": "Швеция",
+    "SG": "Сингапур",
+    "SK": "Словакия",
+    "TR": "Турция",
+    "UA": "Украина",
+    "US": "США",
+}
+
+_STATE_META: dict[str, tuple[str, str]] = {
+    "ok": ("Работает", "🟢"),
+    "checking": ("Проверяется", "🟡"),
+    "partial": ("Частичные перебои", "🟡"),
+    "down": ("Временный сбой", "🔴"),
+    "maintenance": ("Техработы", "⚪"),
+}
+
+
+def invalidate_status_cache() -> None:
+    global _status_cache
+    _status_cache = None
+
+
+def _country_code_to_flag(code: str) -> str:
+    cc = (code or "").strip().upper()
+    if cc == "UK":
+        cc = "GB"
+    if len(cc) != 2 or not cc.isalpha():
+        return ""
+    return chr(0x1F1E6 + ord(cc[0]) - ord("A")) + chr(0x1F1E6 + ord(cc[1]) - ord("A"))
+
+
+def _flag_emoji_to_country_code(raw: str) -> str:
+    chars = [ch for ch in (raw or "").strip() if 0x1F1E6 <= ord(ch) <= 0x1F1FF]
+    if len(chars) >= 2:
+        code = chr(ord("A") + ord(chars[0]) - 0x1F1E6) + chr(
+            ord("A") + ord(chars[1]) - 0x1F1E6
+        )
+        return "GB" if code == "UK" else code
+    return ""
+
+
+def _resolve_country_code(server: Any) -> str:
+    extra = getattr(server, "extra_data", None) or {}
+    cc = str(extra.get("country_code") or "").strip().upper()
+    if cc == "UK":
+        cc = "GB"
+    if len(cc) == 2 and cc.isalpha():
+        return cc
+    return _flag_emoji_to_country_code(str(getattr(server, "country_flag", "") or ""))
+
+
+def _is_exit_visible(server: Any) -> bool:
+    extra = getattr(server, "extra_data", None)
+    if not isinstance(extra, dict):
+        return True
+    raw_in_std = extra.get("in_standard")
+    in_standard = True if raw_in_std is None else bool(raw_in_std)
+    in_white_internet = bool(extra.get("in_white_internet", False))
+    return in_standard or in_white_internet
+
+
+def _is_server_lifecycle_active(server: Any) -> bool:
+    lifecycle = getattr(server, "lifecycle_status", None)
+    return lifecycle in (None, ServerLifecycleStatus.ACTIVE)
+
+
+def _is_server_manually_disabled(server: Any, mon: Any | None) -> bool:
+    if not bool(getattr(server, "is_active", False)):
+        return True
+    db_state = str(getattr(server, "health_state", "") or "").upper()
+    if db_state == ServerHealthState.MANUAL_DISABLED:
+        return True
+    if mon is not None and str(getattr(mon, "health_state", "") or "").upper() == ServerHealthState.MANUAL_DISABLED:
+        return True
+    return False
+
+
+def _get_active_auto_blocked_eu_ids(
+    ru_server: Any,
+    enabled_eu_ids: set[int],
+) -> set[int]:
+    if not enabled_eu_ids:
+        return set()
+    extra = getattr(ru_server, "extra_data", None) or {}
+    blocked = extract_extra_int_id_set(extra, "blocked_eu_ids")
+    manual_blocked = extract_extra_int_id_set(extra, "manual_blocked_eu_ids")
+    return (blocked & enabled_eu_ids) - manual_blocked
+
+
+def _resolve_server_state(
+    server: Any,
+    mon: Any | None,
+    enabled_eu_ids: set[int],
+) -> str:
+    if _is_server_manually_disabled(server, mon):
+        return "maintenance"
+    db_state = str(getattr(server, "health_state", "") or "").upper()
+    mon_state = str(getattr(mon, "health_state", "") or "").upper() if mon is not None else ""
+    if ServerHealthState.PROBLEM in (db_state, mon_state):
+        return "down"
+    if ServerHealthState.WAITING_CONFIRMATION in (db_state, mon_state):
+        return "checking"
+    if get_server_role(server) == "ru_hub":
+        extra = getattr(server, "extra_data", None) or {}
+        has_ingress_err = bool(getattr(mon, "ingress_problem", False)) or bool(
+            extra.get("ingress_problem", False)
+        )
+        has_cdn_err = bool(getattr(mon, "cdn_problem", False)) or bool(
+            extra.get("cdn_problem", False)
+        )
+        if has_ingress_err or has_cdn_err:
+            return "partial"
+        auto_blocked = _get_active_auto_blocked_eu_ids(server, enabled_eu_ids)
+        if auto_blocked:
+            manual_blocked = extract_extra_int_id_set(extra, "manual_blocked_eu_ids")
+            effective_eu_ids = enabled_eu_ids - manual_blocked
+            if effective_eu_ids and auto_blocked >= effective_eu_ids:
+                return "down"
+            return "partial"
+    return "ok"
+
+
+def _build_infra_item(ru_states: list[str], eu_states: list[str]) -> dict[str, Any] | None:
+    if not ru_states and not eu_states:
+        return None
+
+    def _role_summary(states: list[str]) -> str:
+        if not states:
+            return "ok"
+        active_states = [s for s in states if s != "maintenance"]
+        if not active_states:
+            return "maintenance"
+        if any(s == "ok" for s in active_states):
+            # Healthy hub available; ignore standby hubs in maintenance.
+            if any(s in ("down", "partial") for s in active_states):
+                return "partial"
+            return "ok"
+        if any(s == "partial" for s in active_states):
+            return "partial"
+        if any(s == "checking" for s in active_states):
+            return "checking"
+        return "down"
+
+    ru_sum = _role_summary(ru_states)
+    eu_sum = _role_summary(eu_states)
+    pair = [s for s in (ru_sum, eu_sum) if s != "ok"]
+    if not pair:
+        state_key = "ok"
+    elif "down" in (ru_sum, eu_sum):
+        state_key = "down"
+    elif "partial" in (ru_sum, eu_sum):
+        state_key = "partial"
+    elif "checking" in (ru_sum, eu_sum):
+        state_key = "checking"
+    else:
+        state_key = "maintenance"
+
+    label, emoji = _STATE_META[state_key]
+    return {
+        "key": "infra",
+        "kind": "infra",
+        "country_code": "",
+        "flag": "🌐",
+        "name": "Инфраструктура подключения",
+        "state": state_key,
+        "label": label,
+        "emoji": emoji,
+    }
+
+
+def _parse_iso_dt(raw: object) -> datetime | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _format_updated_msk(iso_raw: object) -> str:
+    dt = _parse_iso_dt(iso_raw)
+    if dt is None:
+        return ""
+    return dt.astimezone(_MSK_TZ).strftime("%d.%m %H:%M МСК")
+
+
+def _format_duration_ru(seconds: int) -> str:
+    sec = max(0, int(seconds))
+    if sec < 60:
+        return "меньше 1 мин"
+    mins = sec // 60
+    if mins < 60:
+        return f"{mins} мин"
+    hours = mins // 60
+    rem_mins = mins % 60
+    if hours < 24:
+        return f"{hours} ч {rem_mins} мин" if rem_mins else f"{hours} ч"
+    days = hours // 24
+    rem_hours = hours % 24
+    return f"{days} дн. {rem_hours} ч" if rem_hours else f"{days} дн."
+
+
+def _format_relative_short_ru(dt: datetime, now_dt: datetime) -> str:
+    diff_sec = max(0, int((now_dt - dt).total_seconds()))
+    if diff_sec < 60:
+        return "только что"
+    mins = diff_sec // 60
+    if mins < 60:
+        return f"{mins} мин назад"
+    hours = mins // 60
+    if hours < 24:
+        return f"{hours} ч назад"
+    days = hours // 24
+    return f"{days} дн. назад"
+
+
+def _overlap_seconds(
+    inc_start: datetime,
+    inc_end: datetime,
+    win_start: datetime,
+    win_end: datetime,
+) -> float:
+    start = max(inc_start, win_start)
+    end = min(inc_end, win_end)
+    if end <= start:
+        return 0.0
+    return (end - start).total_seconds()
+
+
+def _merge_intervals(intervals: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    if not intervals:
+        return []
+    ordered = sorted(intervals, key=lambda pair: pair[0])
+    merged = [ordered[0]]
+    for start, end in ordered[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _build_window_series(
+    incidents: list[ServerIncident],
+    *,
+    now_dt: datetime,
+    tracking_started_at: datetime,
+    bucket_count: int,
+    bucket_delta: timedelta,
+    is_hourly: bool,
+) -> dict[str, Any]:
+    """Compute honest uptime buckets and percentage strictly over observed intervals."""
+    if is_hourly:
+        current_start = now_dt.replace(minute=0, second=0, microsecond=0)
+    else:
+        msk_now = now_dt.astimezone(_MSK_TZ)
+        current_start = msk_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(
+            timezone.utc
+        )
+
+    first_start = current_start - bucket_delta * (bucket_count - 1)
+    obs_start = max(first_start, tracking_started_at)
+    obs_total_sec = max(1.0, (now_dt - obs_start).total_seconds())
+
+    down_intervals = [
+        (inc.started_at, inc.resolved_at or now_dt)
+        for inc in incidents
+        if inc.severity == "down"
+    ]
+    partial_intervals = [
+        (inc.started_at, inc.resolved_at or now_dt)
+        for inc in incidents
+        if inc.severity == "partial"
+    ]
+    all_merged = _merge_intervals(down_intervals + partial_intervals)
+    affected_total_sec = sum(
+        _overlap_seconds(s, e, obs_start, now_dt) for s, e in all_merged
+    )
+    uptime_pct = round(max(0.0, min(100.0, 100.0 * (obs_total_sec - affected_total_sec) / obs_total_sec)), 2)
+
+    bars: list[dict[str, Any]] = []
+    observed_buckets = 0
+    for i in range(bucket_count):
+        b_start = first_start + bucket_delta * i
+        b_end = min(now_dt, b_start + bucket_delta)
+        msk_label = (
+            b_start.astimezone(_MSK_TZ).strftime("%d.%m %H:00")
+            if is_hourly
+            else b_start.astimezone(_MSK_TZ).strftime("%d.%m")
+        )
+        if b_end <= tracking_started_at:
+            bars.append({
+                "st": "empty",
+                "ts": b_start.isoformat(),
+                "label": f"{msk_label}: нет данных",
+                "affected_sec": 0,
+            })
+            continue
+
+        observed_buckets += 1
+        eff_start = max(b_start, tracking_started_at)
+        down_sec = sum(
+            _overlap_seconds(s, e, eff_start, b_end)
+            for s, e in _merge_intervals(down_intervals)
+        )
+        partial_sec = sum(
+            _overlap_seconds(s, e, eff_start, b_end)
+            for s, e in _merge_intervals(partial_intervals)
+        )
+        aff_sec = sum(
+            _overlap_seconds(s, e, eff_start, b_end) for s, e in all_merged
+        )
+        if down_sec > 0:
+            st = "down"
+            label = f"{msk_label}: сбой ({_format_duration_ru(int(down_sec))})"
+        elif partial_sec > 0:
+            st = "partial"
+            label = f"{msk_label}: перебои ({_format_duration_ru(int(partial_sec))})"
+        else:
+            st = "ok"
+            label = f"{msk_label}: норма (100%)"
+        bars.append({
+            "st": st,
+            "ts": b_start.isoformat(),
+            "label": label,
+            "affected_sec": int(aff_sec),
+        })
+
+    return {
+        "uptime_pct": uptime_pct,
+        "observed_units": max(1, observed_buckets),
+        "bars": bars,
+    }
+
+
+def _incident_summary_obj(inc: ServerIncident | None, now_dt: datetime) -> dict[str, Any] | None:
+    if inc is None:
+        return None
+    end_dt = inc.resolved_at or now_dt
+    dur_sec = max(0, int((end_dt - inc.started_at).total_seconds()))
+    active = inc.resolved_at is None
+    rel_text = (
+        f"идёт {_format_duration_ru(dur_sec)}"
+        if active
+        else f"{_format_relative_short_ru(inc.resolved_at or inc.started_at, now_dt)}, {_format_duration_ru(dur_sec)}"
+    )
+    return {
+        "started_at": inc.started_at.isoformat(),
+        "resolved_at": inc.resolved_at.isoformat() if inc.resolved_at else None,
+        "duration_sec": dur_sec,
+        "active": active,
+        "severity": inc.severity,
+        "text": rel_text,
+    }
+
+
+def build_servers_status_from_rows(
+    servers: list[Any],
+    *,
+    incidents: list[ServerIncident] | None = None,
+    tracking_started_at: datetime | None = None,
+    monitor_states: dict[int, Any] | None = None,
+    now_dt: datetime | None = None,
+) -> dict[str, Any]:
+    """Build sanitized user-facing status snapshot with 24h/30d history."""
+    ref_now = now_dt or now_utc()
+    track_start = tracking_started_at or ref_now
+    all_incidents = incidents or []
+    mon_map = monitor_states or {}
+
+    def _get_mon(srv: Any) -> Any | None:
+        if srv.id in mon_map:
+            return mon_map[srv.id]
+        try:
+            from services.workers.node_monitor import get_server_monitor_state
+
+            return get_server_monitor_state(srv.id, srv)
+        except Exception:
+            return None
+
+    active_servers = [s for s in servers if _is_server_lifecycle_active(s)]
+    enabled_eu_ids = {
+        int(s.id)
+        for s in active_servers
+        if get_server_role(s) == "eu_hub" and is_eu_hub_enabled(s)
+    }
+
+    ru_states: list[str] = []
+    eu_states: list[str] = []
+    exit_rows: list[tuple[str, str, str, str, int]] = []
+    server_id_to_item_key: dict[int, str] = {}
+    server_id_to_meta: dict[int, tuple[str, str, str]] = {}
+
+    for srv in active_servers:
+        role = get_server_role(srv)
+        mon = _get_mon(srv)
+        state_key = _resolve_server_state(srv, mon, enabled_eu_ids)
+        if role == "ru_hub":
+            ru_states.append(state_key)
+            server_id_to_item_key[int(srv.id)] = "infra"
+        elif role == "eu_hub":
+            eu_states.append(state_key)
+            server_id_to_item_key[int(srv.id)] = "infra"
+        elif role == "exit_node" and _is_exit_visible(srv):
+            cc = _resolve_country_code(srv)
+            base_name = _COUNTRY_NAMES_RU.get(cc, "Локация")
+            flag = _country_code_to_flag(cc) or "🌍"
+            exit_rows.append((base_name, cc, flag, state_key, int(srv.id)))
+
+    exit_rows.sort(key=lambda item: (item[0], item[4]))
+    totals_by_name: dict[str, int] = {}
+    for base_name, _, _, _, _ in exit_rows:
+        totals_by_name[base_name] = totals_by_name.get(base_name, 0) + 1
+
+    seen_by_name: dict[str, int] = {}
+    items: list[dict[str, Any]] = []
+
+    infra_item = _build_infra_item(ru_states, eu_states)
+    if infra_item is not None:
+        items.append(infra_item)
+
+    for base_name, cc, flag, state_key, srv_id in exit_rows:
+        seen_by_name[base_name] = seen_by_name.get(base_name, 0) + 1
+        display_name = (
+            f"{base_name} #{seen_by_name[base_name]}"
+            if totals_by_name[base_name] > 1
+            else base_name
+        )
+        item_key = f"exit:{srv_id}"
+        server_id_to_item_key[srv_id] = item_key
+        server_id_to_meta[srv_id] = (cc, flag, display_name)
+        label, emoji = _STATE_META[state_key]
+        items.append({
+            "key": item_key,
+            "kind": "exit",
+            "country_code": cc,
+            "flag": flag,
+            "name": display_name,
+            "state": state_key,
+            "label": label,
+            "emoji": emoji,
+        })
+
+    # Map incidents to user-facing item keys (deleted/hidden exit nodes map by country snapshot only for feed)
+    incidents_by_key: dict[str, list[ServerIncident]] = {}
+    for inc in all_incidents:
+        if inc.server_role in ("ru_hub", "eu_hub") or inc.scope in ("ingress", "cdn", "bridge"):
+            target_key = "infra"
+        elif inc.server_id is not None and int(inc.server_id) in server_id_to_item_key:
+            target_key = server_id_to_item_key[int(inc.server_id)]
+        else:
+            continue
+        incidents_by_key.setdefault(target_key, []).append(inc)
+
+    for item in items:
+        item_incs = incidents_by_key.get(item["key"], [])
+        latest = item_incs[0] if item_incs else None
+        item["last_incident"] = _incident_summary_obj(latest, ref_now)
+        item["windows"] = {
+            "24h": _build_window_series(
+                item_incs,
+                now_dt=ref_now,
+                tracking_started_at=track_start,
+                bucket_count=24,
+                bucket_delta=timedelta(hours=1),
+                is_hourly=True,
+            ),
+            "30d": _build_window_series(
+                item_incs,
+                now_dt=ref_now,
+                tracking_started_at=track_start,
+                bucket_count=30,
+                bucket_delta=timedelta(days=1),
+                is_hourly=False,
+            ),
+        }
+
+    # Build sanitized recent events feed (max 8 entries)
+    recent_incidents: list[dict[str, Any]] = []
+    for inc in all_incidents[:8]:
+        if inc.server_role in ("ru_hub", "eu_hub") or inc.scope in ("ingress", "cdn", "bridge"):
+            ev_cc = ""
+            ev_flag = "🌐"
+            ev_name = "Инфраструктура подключения"
+        elif inc.server_id is not None and int(inc.server_id) in server_id_to_meta:
+            ev_cc, ev_flag, ev_name = server_id_to_meta[int(inc.server_id)]
+        else:
+            ev_cc = (inc.country_code or "").upper()
+            ev_flag = _country_code_to_flag(ev_cc) or "🌍"
+            ev_name = _COUNTRY_NAMES_RU.get(ev_cc, "Локация")
+        ev_active = inc.resolved_at is None
+        ev_state = inc.severity if ev_active else "ok"
+        ev_note = ("Сбой" if inc.severity == "down" else "Перебои") if ev_active else "Восстановлено"
+        end_dt = inc.resolved_at or ref_now
+        dur_sec = max(0, int((end_dt - inc.started_at).total_seconds()))
+        time_text = (
+            f"Идёт {_format_duration_ru(dur_sec)}"
+            if ev_active
+            else f"{_format_relative_short_ru(inc.resolved_at or inc.started_at, ref_now)}, {_format_duration_ru(dur_sec)}"
+        )
+        recent_incidents.append({
+            "country_code": ev_cc,
+            "flag": ev_flag,
+            "name": ev_name,
+            "state": ev_state,
+            "note": ev_note,
+            "time_text": time_text,
+            "started_at": inc.started_at.isoformat(),
+            "resolved_at": inc.resolved_at.isoformat() if inc.resolved_at else None,
+            "duration_sec": dur_sec,
+            "active": ev_active,
+        })
+
+    states = [it["state"] for it in items]
+    if not states:
+        overall_state = "maintenance"
+        summary = "Данные о статусе временно недоступны"
+        subtitle = "Попробуйте обновить позже."
+    elif any(s == "down" for s in states):
+        overall_state = "down"
+        summary = "Есть временные перебои"
+        subtitle = "Часть локаций недоступна. Выберите другую в приложении."
+    elif any(s in ("partial", "checking") for s in states):
+        overall_state = "partial"
+        summary = "Наблюдаются частичные перебои"
+        subtitle = "Резервный маршрут активен, часть узлов восстанавливается."
+    elif all(s == "maintenance" for s in states):
+        overall_state = "maintenance"
+        summary = "Идут технические работы"
+        subtitle = "Скоро всё вернётся в обычный режим."
+    else:
+        overall_state = "ok"
+        summary = "Все серверы работают"
+        has_standby_maint = any(
+            _is_server_manually_disabled(s, _get_mon(s))
+            for s in active_servers
+            if get_server_role(s) in ("ru_hub", "eu_hub")
+        )
+        if has_standby_maint:
+            subtitle = "Резервный узел на обслуживании. Доступ не затронут."
+        elif (ref_now - track_start) < timedelta(hours=24):
+            subtitle = "История доступности копится с сегодняшнего дня."
+        else:
+            subtitle = "Все активные локации отвечают."
+
+    last_global = _incident_summary_obj(all_incidents[0], ref_now) if all_incidents else None
+    return {
+        "overall_state": overall_state,
+        "summary": summary,
+        "subtitle": subtitle,
+        "updated_at": ref_now.isoformat(),
+        "tracking_started_at": track_start.isoformat(),
+        "last_incident": last_global,
+        "items": items,
+        "recent_incidents": recent_incidents,
+    }
+
+
+async def reconcile_server_incidents(
+    session: AsyncSession,
+    servers: list[Any],
+    *,
+    monitor_states: dict[int, Any] | None = None,
+    now_dt: datetime | None = None,
+) -> tuple[int, int]:
+    """Idempotently open/close confirmed server_incidents rows to match live state."""
+    ref_now = now_dt or now_utc()
+    mon_map = monitor_states or {}
+
+    existing_track = await get_system_setting(session, _TRACKING_STARTED_KEY, "")
+    if not existing_track or _parse_iso_dt(existing_track) is None:
+        await set_system_setting(session, _TRACKING_STARTED_KEY, ref_now.isoformat())
+
+    active_servers = [s for s in servers if _is_server_lifecycle_active(s)]
+    enabled_eu_ids = {
+        int(s.id)
+        for s in active_servers
+        if get_server_role(s) == "eu_hub" and is_eu_hub_enabled(s)
+    }
+
+    desired: dict[str, dict[str, Any]] = {}
+    for srv in active_servers:
+        mon = mon_map.get(srv.id)
+        if _is_server_manually_disabled(srv, mon):
+            continue
+        role = get_server_role(srv)
+        db_state = str(getattr(srv, "health_state", "") or "").upper()
+        mon_state = str(getattr(mon, "health_state", "") or "").upper() if mon is not None else ""
+        cc = _resolve_country_code(srv)
+        name_snap = str(getattr(srv, "name", "") or f"Server #{srv.id}")
+        extra = getattr(srv, "extra_data", None) or {}
+
+        if ServerHealthState.PROBLEM in (db_state, mon_state):
+            key = f"{srv.id}:core:0"
+            desired[key] = {
+                "incident_key": key,
+                "server_id": int(srv.id),
+                "related_server_id": None,
+                "server_role": role,
+                "country_code": cc,
+                "server_name_snapshot": name_snap,
+                "scope": "core",
+                "severity": "down",
+                "cause": "healthcheck PROBLEM",
+            }
+
+        if role == "ru_hub":
+            if bool(getattr(mon, "ingress_problem", False)) or bool(extra.get("ingress_problem", False)):
+                key = f"{srv.id}:ingress:0"
+                desired[key] = {
+                    "incident_key": key,
+                    "server_id": int(srv.id),
+                    "related_server_id": None,
+                    "server_role": role,
+                    "country_code": cc,
+                    "server_name_snapshot": name_snap,
+                    "scope": "ingress",
+                    "severity": "partial",
+                    "cause": "origin probe failed",
+                }
+            if bool(getattr(mon, "cdn_problem", False)) or bool(extra.get("cdn_problem", False)):
+                key = f"{srv.id}:cdn:0"
+                desired[key] = {
+                    "incident_key": key,
+                    "server_id": int(srv.id),
+                    "related_server_id": None,
+                    "server_role": role,
+                    "country_code": cc,
+                    "server_name_snapshot": name_snap,
+                    "scope": "cdn",
+                    "severity": "partial",
+                    "cause": "cdn probe failed",
+                }
+            for eu_id in sorted(_get_active_auto_blocked_eu_ids(srv, enabled_eu_ids)):
+                key = f"{srv.id}:bridge:{eu_id}"
+                desired[key] = {
+                    "incident_key": key,
+                    "server_id": int(srv.id),
+                    "related_server_id": int(eu_id),
+                    "server_role": role,
+                    "country_code": cc,
+                    "server_name_snapshot": name_snap,
+                    "scope": "bridge",
+                    "severity": "partial",
+                    "cause": f"bridge to eu_hub #{eu_id} blocked",
+                }
+
+    open_rows = await get_open_incidents(session)
+    open_keys = {row.incident_key for row in open_rows}
+
+    to_resolve = [row.id for row in open_rows if row.incident_key not in desired]
+    to_open = [payload for key, payload in desired.items() if key not in open_keys]
+
+    resolved_count = await resolve_incidents(session, to_resolve, ref_now) if to_resolve else 0
+    opened_count = 0
+    for payload in to_open:
+        if await insert_open_incident(session, started_at=ref_now, **payload):
+            opened_count += 1
+
+    if opened_count or resolved_count:
+        invalidate_status_cache()
+    return opened_count, resolved_count
+
+
+async def get_user_servers_status(session: AsyncSession) -> dict[str, Any]:
+    """Return cached sanitized user-facing server status (15s TTL, no node HTTP calls)."""
+    global _status_cache
+    mono_now = time.monotonic()
+    if _status_cache is not None and (mono_now - _status_cache[0]) < _STATUS_CACHE_TTL_SEC:
+        return _status_cache[1]
+
+    ref_now = now_utc()
+    since_dt = ref_now - timedelta(days=30)
+    servers = await get_all_servers(session)
+    incidents = await list_incidents_overlapping(session, since_dt, limit=1000)
+    raw_track = await get_system_setting(session, _TRACKING_STARTED_KEY, "")
+    track_dt = _parse_iso_dt(raw_track) or ref_now
+
+    payload = build_servers_status_from_rows(
+        servers,
+        incidents=incidents,
+        tracking_started_at=track_dt,
+        now_dt=ref_now,
+    )
+    _status_cache = (mono_now, payload)
+    return payload
+
+
+async def get_admin_servers_incidents(
+    session: AsyncSession,
+    *,
+    limit: int = 60,
+) -> dict[str, Any]:
+    """Return technical server incident history strictly for admin views."""
+    ref_now = now_utc()
+    since_30d = ref_now - timedelta(days=30)
+    raw_track = await get_system_setting(session, _TRACKING_STARTED_KEY, "")
+    track_dt = _parse_iso_dt(raw_track) or ref_now
+    rows = await list_recent_incidents(session, limit=limit)
+    rows_30d = await list_incidents_overlapping(session, since_30d, limit=1000)
+    obs_start = max(since_30d, track_dt)
+    obs_sec = max(1.0, (ref_now - obs_start).total_seconds())
+    merged = _merge_intervals([(r.started_at, r.resolved_at or ref_now) for r in rows_30d])
+    aff_sec = sum(_overlap_seconds(s, e, obs_start, ref_now) for s, e in merged)
+    uptime_30d = round(max(0.0, min(100.0, 100.0 * (obs_sec - aff_sec) / obs_sec)), 2)
+
+    return {
+        "tracking_started_at": track_dt.isoformat(),
+        "uptime_30d_pct": uptime_30d,
+        "total_30d": len(rows_30d),
+        "open_count": sum(1 for r in rows_30d if r.resolved_at is None),
+        "incidents": [serialize_incident_admin(r, now_dt=ref_now) for r in rows],
+    }
+
+
+def format_servers_status_tg_html(payload: dict[str, Any]) -> str:
+    """Render concise HTML status summary safe for Telegram Bot API."""
+    summary = html.escape(str(payload.get("summary") or "Статус серверов"))
+    items = payload.get("items") or []
+    problem_items = [it for it in items if it.get("state") != "ok"]
+    lines = ["<b>Статус серверов</b>", summary, ""]
+
+    if not items:
+        lines.append("Список локаций пока пуст.")
+    elif not problem_items:
+        lines.append("🟢 Все локации работают штатно.")
+    else:
+        for item in problem_items:
+            emoji = str(item.get("emoji") or "•")
+            flag = html.escape(str(item.get("flag") or ""))
+            name = html.escape(str(item.get("name") or "Локация"))
+            label = html.escape(str(item.get("label") or ""))
+            flag_part = f"{flag} " if flag else ""
+            lines.append(f"{emoji} {flag_part}{name} — <b>{label}</b>")
+
+    last_inc = payload.get("last_incident")
+    if isinstance(last_inc, dict) and last_inc.get("text"):
+        lines.append("")
+        lines.append(f"Последний сбой: {html.escape(str(last_inc['text']))}")
+
+    updated_msk = _format_updated_msk(payload.get("updated_at"))
+    lines.append("")
+    if updated_msk:
+        lines.append(f"<i>Обновлено: {html.escape(updated_msk)} · история в кабинете</i>")
+    else:
+        lines.append("<i>Подробная история доступна в кабинете</i>")
+    return "\n".join(lines)

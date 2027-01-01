@@ -2711,6 +2711,19 @@ async def check_node_resources_and_alerts(bot: Bot):
         await _run_topology_sync_with_retry_tracking("monitor_cycle", only_changed=True)
 
     try:
+        from services.server_status_service import reconcile_server_incidents
+
+        async with session_scope() as session:
+            fresh_servers = await get_all_servers(session)
+            await reconcile_server_incidents(
+                session,
+                fresh_servers,
+                monitor_states=_monitor_states,
+            )
+    except Exception as inc_exc:
+        logger.warning("Failed to reconcile server_incidents in monitor cycle: %s", inc_exc)
+
+    try:
         from utils.http_rate_limiter import refresh_dynamic_trusted_proxies
 
         await refresh_dynamic_trusted_proxies(servers)

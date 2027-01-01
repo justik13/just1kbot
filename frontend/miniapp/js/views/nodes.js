@@ -84,6 +84,66 @@ function _nodeScopeLabels(node) {
     return items.join("");
 }
 
+function _formatIncidentDuration(sec) {
+    const s = Math.max(0, Number(sec || 0));
+    if (s < 60) return "меньше 1 мин";
+    const mins = Math.floor(s / 60);
+    if (mins < 60) return `${mins} мин`;
+    const hours = Math.floor(mins / 60);
+    const rem = mins % 60;
+    if (hours < 24) return rem ? `${hours} ч ${rem} мин` : `${hours} ч`;
+    const days = Math.floor(hours / 24);
+    const remH = hours % 24;
+    return remH ? `${days} дн. ${remH} ч` : `${days} дн.`;
+}
+
+function _openNodeIncidentsModal() {
+    const wrap = document.createElement("div");
+    wrap.className = "stack-md";
+    wrap.innerHTML = `<div class="muted" style="text-align:center; padding:16px 0;">Загрузка журнала сбоев...</div>`;
+    openModal("История сбоев (30 дней)", wrap);
+
+    void api.getAdminServersIncidents(60).then((data) => {
+        if (!wrap.isConnected) return;
+        const list = Array.isArray(data.incidents) ? data.incidents : [];
+        const uptimePct = Number(data.uptime_30d_pct ?? 100);
+        const pctStr = uptimePct >= 100 ? "100%" : `${uptimePct.toFixed(2)}%`;
+        wrap.innerHTML = `
+            <div class="grid-2">
+                <div class="pulse-card">
+                    <span class="pulse-label">Аптайм 30 дн.</span>
+                    <span class="pulse-val">${escapeHtml(pctStr)}</span>
+                </div>
+                <div class="pulse-card">
+                    <span class="pulse-label">Сбоев (30 дн.)</span>
+                    <span class="pulse-val">${Number(data.total_30d || 0)}</span>
+                    ${Number(data.open_count || 0) > 0 ? `<span class="pulse-sub" style="color:var(--accent-red);">Активных: ${Number(data.open_count)}</span>` : ""}
+                </div>
+            </div>
+            ${list.length ? `
+                <div class="history-list">
+                    ${list.map((inc) => `
+                        <div class="history-row">
+                            <div class="history-row-head">
+                                <span class="mono" style="font-weight:600;">${escapeHtml(inc.server_name || `Server #${inc.server_id || "?"}`)}</span>
+                                <span class="chip ${inc.active ? (inc.severity === "down" ? "chip-err" : "chip-warn") : "chip-ok"}">${escapeHtml(inc.active ? inc.scope : `${inc.scope} · ок`)}</span>
+                            </div>
+                            <div class="meta-text">${escapeHtml(inc.cause || inc.server_role || "")}</div>
+                            <div class="history-row-meta">
+                                <span>${escapeHtml(formatRelativeTime(inc.started_at))}</span>
+                                <span>${escapeHtml(inc.active ? `идёт ${_formatIncidentDuration(inc.duration_sec)}` : _formatIncidentDuration(inc.duration_sec))}</span>
+                            </div>
+                        </div>
+                    `).join("")}
+                </div>
+            ` : `<div class="muted" style="text-align:center; padding:12px 0;">Подтверждённых сбоев пока не зафиксировано.</div>`}
+        `;
+    }).catch((err) => {
+        if (!wrap.isConnected) return;
+        wrap.innerHTML = `<div class="text-err">${escapeHtml(err.message || "Не удалось загрузить историю сбоев")}</div>`;
+    });
+}
+
 function _openAddNodeModal(onReload, onSelectNode) {
     const form = document.createElement("form");
     form.className = "field";
@@ -281,6 +341,7 @@ export function renderNodesView(root, state, onReload, onSelectNode) {
                         <span class="meta-text">${escapeHtml(pollStatusLabel)}</span>
                     </div>
                     <div class="actions-row" style="gap:8px; flex-shrink:0;">
+                        <button id="nodeIncidentsOpenBtn" type="button" class="btn btn-sm">История сбоев</button>
                         <button id="addNodeOpenBtn" type="button" class="btn btn-sm btn-primary">+ Добавить</button>
                         <button id="reloadNodesBtn" type="button" class="btn btn-sm">${_REFRESH_ICON}<span>Обновить</span></button>
                     </div>
@@ -299,6 +360,9 @@ export function renderNodesView(root, state, onReload, onSelectNode) {
 
     root.querySelector("#addNodeOpenBtn").addEventListener("click", () => {
         _openAddNodeModal(onReload, onSelectNode);
+    });
+    root.querySelector("#nodeIncidentsOpenBtn")?.addEventListener("click", () => {
+        _openNodeIncidentsModal();
     });
 
     const reloadBtn = root.querySelector("#reloadNodesBtn");

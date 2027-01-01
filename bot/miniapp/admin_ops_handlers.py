@@ -238,6 +238,20 @@ async def api_admin_finances_handler(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, **data})
 
 
+async def api_admin_servers_incidents_handler(request: web.Request) -> web.Response:
+    """Return technical server incident history for admin views."""
+    ctx, err_resp = await require_admin_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    from services.server_status_service import get_admin_servers_incidents
+
+    limit = parse_bounded_int_query(request, "limit", default=60, min_value=1, max_value=200)
+    async with session_scope() as session:
+        data = await get_admin_servers_incidents(session, limit=limit)
+    return web.json_response({"ok": True, **data})
+
+
 async def api_admin_audit_logs_handler(request: web.Request) -> web.Response:
     ctx, err_resp = await require_admin_user(request)
     if err_resp is not None or ctx is None:
