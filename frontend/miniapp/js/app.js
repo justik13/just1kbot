@@ -388,48 +388,60 @@ async function _renderAdminView(options = {}) {
                 _renderAdminView();
             };
             _updateTelegramBackButton(onBack);
-            const { renderNodeDetailView } = await _loadAdminModule("nodeDetail");
-            if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
-            const currentCheckSeq = appState.nodeCheckSeq[node.id] || 0;
-            const currentMutationSeq = appState.nodesMutationSeq[node.id] || 0;
-            const onNodeChecked = (updatedNode, checkResult, expectedSeq = null) => {
-                if (expectedSeq != null && expectedSeq !== (appState.nodeCheckSeq[node.id] || 0)) {
-                    return;
-                }
-                const idx = appState.nodes.findIndex((n) => n.id === node.id);
-                if (idx < 0) return;
-                const canReplaceNode = currentMutationSeq === (appState.nodesMutationSeq[node.id] || 0);
-                if (
-                    canReplaceNode &&
-                    updatedNode &&
-                    typeof updatedNode === "object" &&
-                    updatedNode.id === node.id
-                ) {
-                    appState.nodes[idx] = updatedNode;
-                }
-                if (checkResult && typeof checkResult === "object") {
-                    appState.nodeCheckResults[node.id] = checkResult;
-                }
-                if (
-                    appState.mode === "admin" &&
-                    appState.adminTab === "nodes" &&
-                    appState.selectedNodeId === node.id
-                ) {
-                    _renderAdminView();
-                }
-            };
-            renderNodeDetailView(
-                root,
-                node,
-                onBack,
-                _reloadNodesAndRender,
-                appState.nodes || [],
-                appState.onOpenSubscription,
-                appState.nodeCheckResults[node.id] || null,
-                onNodeChecked,
-                currentCheckSeq
-            );
-            window.scrollTo(0, 0);
+            try {
+                const { renderNodeDetailView } = await _loadAdminModule("nodeDetail");
+                if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
+                const currentCheckSeq = appState.nodeCheckSeq[node.id] || 0;
+                const currentMutationSeq = appState.nodesMutationSeq[node.id] || 0;
+                const onNodeChecked = (updatedNode, checkResult, expectedSeq = null) => {
+                    if (expectedSeq != null && expectedSeq !== (appState.nodeCheckSeq[node.id] || 0)) {
+                        return;
+                    }
+                    const idx = appState.nodes.findIndex((n) => n.id === node.id);
+                    if (idx < 0) return;
+                    const canReplaceNode = currentMutationSeq === (appState.nodesMutationSeq[node.id] || 0);
+                    if (
+                        canReplaceNode &&
+                        updatedNode &&
+                        typeof updatedNode === "object" &&
+                        updatedNode.id === node.id
+                    ) {
+                        appState.nodes[idx] = updatedNode;
+                    }
+                    if (checkResult && typeof checkResult === "object") {
+                        appState.nodeCheckResults[node.id] = checkResult;
+                    }
+                    if (
+                        appState.mode === "admin" &&
+                        appState.adminTab === "nodes" &&
+                        appState.selectedNodeId === node.id
+                    ) {
+                        _renderAdminView();
+                    }
+                };
+                renderNodeDetailView(
+                    root,
+                    node,
+                    onBack,
+                    _reloadNodesAndRender,
+                    appState.nodes || [],
+                    appState.onOpenSubscription,
+                    appState.nodeCheckResults[node.id] || null,
+                    onNodeChecked,
+                    currentCheckSeq
+                );
+                window.scrollTo(0, 0);
+            } catch (err) {
+                if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
+                if (err && err.code === "init_data_expired") return;
+                showToast(err.message || "Ошибка загрузки раздела", "error");
+                _renderTabErrorCard(
+                    root,
+                    "Ошибка загрузки раздела",
+                    err.message || "Попробуйте повторить запрос",
+                    () => _renderAdminView()
+                );
+            }
             return;
         }
         appState.selectedNodeId = null;
@@ -472,12 +484,24 @@ async function _renderAdminView(options = {}) {
         };
         _updateTelegramBackButton(onBack);
         window.scrollTo(0, 0);
-        const { renderUserDetailView } = await _loadAdminModule("userDetail");
-        if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
-        const detailPromise = renderUserDetailView(root, userSummary, onBack, onReloadUser, appState, {
-            isActive: () => seq === _tabSwitchSeq && appState.mode === "admin",
-        });
-        await detailPromise;
+        try {
+            const { renderUserDetailView } = await _loadAdminModule("userDetail");
+            if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
+            const detailPromise = renderUserDetailView(root, userSummary, onBack, onReloadUser, appState, {
+                isActive: () => seq === _tabSwitchSeq && appState.mode === "admin",
+            });
+            await detailPromise;
+        } catch (err) {
+            if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
+            if (err && err.code === "init_data_expired") return;
+            showToast(err.message || "Ошибка загрузки раздела", "error");
+            _renderTabErrorCard(
+                root,
+                "Ошибка загрузки раздела",
+                err.message || "Попробуйте повторить запрос",
+                () => _renderAdminView()
+            );
+        }
         return;
     }
 

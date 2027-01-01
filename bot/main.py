@@ -193,6 +193,7 @@ async def setup_bot(
     dp.callback_query.middleware(CorrelationMiddleware())
 
     from aiogram import BaseMiddleware
+    from aiogram.types import CallbackQuery
 
     class _PrivateChatMiddleware(BaseMiddleware):
         async def __call__(self, handler, event, data):
@@ -210,6 +211,11 @@ async def setup_bot(
             if uid is not None:
                 allowed, _ = tg_user_limiter.check(str(uid))
                 if not allowed:
+                    if isinstance(event, CallbackQuery):
+                        try:
+                            await event.answer()
+                        except Exception:
+                            pass
                     return None
             return await handler(event, data)
 
