@@ -161,7 +161,7 @@ def _check_text_compliance(
 
     if strict_checkout and "обход" in low:
         violations.append(f"[{label}] Checkout description contains forbidden 'обход'")
-    if strict_checkout and ("пополнение баланса" in low or "пополнение" in low):
+    if strict_checkout and "пополнение" in low:
         violations.append(f"[{label}] Checkout description contains forbidden 'пополнение'")
 
     return violations
@@ -170,6 +170,16 @@ def _check_text_compliance(
 def _collect_skip_node_ids(tree: ast.AST, rel_path: str) -> set[int]:
     skip_ids: set[int] = set()
     matcher_consts = _COMPLIANCE_MATCHER_CONSTANTS.get(rel_path, frozenset())
+    if matcher_consts and isinstance(tree, ast.Module):
+        for stmt in tree.body:
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                if stmt.value is not None and any(
+                    isinstance(t, ast.Name) and t.id in matcher_consts for t in targets
+                ):
+                    for sub in ast.walk(stmt.value):
+                        if isinstance(sub, (ast.Constant, ast.JoinedStr)):
+                            skip_ids.add(id(sub))
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if (
@@ -188,14 +198,6 @@ def _collect_skip_node_ids(tree: ast.AST, rel_path: str) -> set[int]:
             )
             if is_logger:
                 for sub in ast.walk(node):
-                    if isinstance(sub, (ast.Constant, ast.JoinedStr)):
-                        skip_ids.add(id(sub))
-        elif matcher_consts and isinstance(node, (ast.Assign, ast.AnnAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if node.value is not None and any(
-                isinstance(t, ast.Name) and t.id in matcher_consts for t in targets
-            ):
-                for sub in ast.walk(node.value):
                     if isinstance(sub, (ast.Constant, ast.JoinedStr)):
                         skip_ids.add(id(sub))
     return skip_ids
