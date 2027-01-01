@@ -1302,8 +1302,7 @@ async def api_user_servers_status_handler(request: web.Request) -> web.Response:
 
     from services.server_status_service import get_user_servers_status
 
-    force = (request.query.get("refresh") or "").strip().lower() in ("1", "true", "yes")
     async with session_scope() as session:
-        payload = await get_user_servers_status(session, force_refresh=force)
+        payload = await get_user_servers_status(session)
 
     return web.json_response({"ok": True, **payload})

@@ -307,6 +307,5 @@ export const api = {
         requestJson("/api/app/user/ny-event/friend-pass", {
             method: "POST",
         }),
-    getServersStatus: (refresh = false) =>
-        requestJson(`/api/app/user/servers-status${refresh ? "?refresh=1" : ""}`),
+    getServersStatus: () => requestJson("/api/app/user/servers-status"),
 };

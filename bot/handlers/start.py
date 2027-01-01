@@ -557,7 +557,7 @@ async def cb_servers_status(callback: CallbackQuery) -> None:
     is_refresh = (callback.data or "") == "servers_status_refresh"
     try:
         async with session_scope() as session:
-            payload = await get_user_servers_status(session, force_refresh=is_refresh)
+            payload = await get_user_servers_status(session)
         text_html = format_servers_status_tg_html(payload)
     except Exception as exc:
         logger.warning("Failed to build servers status for bot user: %s", exc)

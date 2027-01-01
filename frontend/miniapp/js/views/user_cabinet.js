@@ -1889,7 +1889,7 @@ function _renderMoreTab(body, d, reload, root) {
                     <span style="display:inline-flex; color:var(--text-muted);">${_ICONS.chevronRight}</span>
                 </button>
                 <button id="openServersStatusBtn" type="button" class="settings-row">
-                    <span class="settings-left">${_ICONS.activity || _ICONS.globe || _ICONS.file}<span>Статус серверов</span></span>
+                    <span class="settings-left">${_ICONS.globe}<span>Статус серверов</span></span>
                     <span style="display:inline-flex; color:var(--text-muted);">${_ICONS.chevronRight}</span>
                 </button>
                 ${sup.support_url ? `
@@ -2079,10 +2079,10 @@ function _openServersStatusModal() {
             ${updatedText ? `<div class="muted" style="font-size:12px;">${escapeHtml(updatedText)}</div>` : ""}
             <button id="refreshServersStatusBtn" type="button" class="btn btn-primary" style="width:100%;">Обновить</button>
         `;
-        wrap.querySelector("#refreshServersStatusBtn")?.addEventListener("click", () => _load(true));
+        wrap.querySelector("#refreshServersStatusBtn")?.addEventListener("click", () => _load());
     };
 
-    const _load = async (refresh = false) => {
+    const _load = async () => {
         const btn = wrap.querySelector("#refreshServersStatusBtn");
         if (btn) {
             btn.disabled = true;
@@ -2091,19 +2091,19 @@ function _openServersStatusModal() {
             wrap.innerHTML = `<div class="muted" style="font-size:13px;">Загрузка статуса...</div>`;
         }
         try {
-            const data = await api.getServersStatus(refresh);
+            const data = await api.getServersStatus();
             _renderBody(data);
         } catch (err) {
             wrap.innerHTML = `
                 <div class="notice-box"><span>${escapeHtml(err?.message || "Не удалось загрузить статус")}</span></div>
                 <button id="refreshServersStatusBtn" type="button" class="btn btn-primary" style="width:100%;">Повторить</button>
             `;
-            wrap.querySelector("#refreshServersStatusBtn")?.addEventListener("click", () => _load(true));
+            wrap.querySelector("#refreshServersStatusBtn")?.addEventListener("click", () => _load());
         }
     };
 
     openModal("Статус серверов", wrap);
-    void _load(false);
+    void _load();
 }
 
 function _resolveNextAutoRenew(d) {

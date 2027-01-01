@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import html
 import time
 from typing import Any
@@ -15,6 +16,7 @@ from services.workers.node_monitor import get_server_monitor_state
 from utils.datetime_helpers import now_utc
 
 _STATUS_CACHE_TTL_SEC = 15.0
+_MSK_TZ = timezone(timedelta(hours=3))
 _status_cache: tuple[float, dict[str, Any]] | None = None
 
 _COUNTRY_NAMES_RU: dict[str, str] = {
@@ -72,13 +74,19 @@ def _resolve_server_state(server: Any) -> str:
     db_state = str(getattr(server, "health_state", "") or "").upper()
     if db_state == ServerHealthState.MANUAL_DISABLED:
         return "maintenance"
-    mon_state = str(get_server_monitor_state(server.id, server).health_state or "").upper()
+    mon = get_server_monitor_state(server.id, server)
+    mon_state = str(mon.health_state or "").upper()
     if mon_state == ServerHealthState.MANUAL_DISABLED:
         return "maintenance"
     if ServerHealthState.PROBLEM in (db_state, mon_state):
         return "down"
     if ServerHealthState.WAITING_CONFIRMATION in (db_state, mon_state):
         return "checking"
+    if get_server_role(server) == "ru_hub" and (
+        bool(getattr(mon, "ingress_problem", False))
+        or bool(getattr(mon, "cdn_problem", False))
+    ):
+        return "partial"
     return "ok"
 
 
@@ -96,32 +104,18 @@ def _build_infra_item(ru_states: list[str], eu_states: list[str]) -> dict[str, s
     if not ru_states and not eu_states:
         return None
 
-    def _layer_status(states: list[str]) -> str:
-        if not states:
-            return "maintenance"
-        if any(s == "ok" for s in states):
-            return "ok" if all(s == "ok" for s in states) else "partial"
-        if any(s == "checking" for s in states):
-            return "checking"
-        if any(s == "down" for s in states):
-            return "down"
-        return "maintenance"
-
-    ru_ok = any(s == "ok" for s in ru_states) if ru_states else True
+    ru_ok = any(s in ("ok", "partial") for s in ru_states) if ru_states else True
     eu_ok = any(s == "ok" for s in eu_states) if eu_states else True
     all_states = ru_states + eu_states
 
     if ru_ok and eu_ok:
-        if all(s == "ok" for s in all_states):
-            state_key = "ok"
-        else:
-            state_key = "partial"
+        state_key = "ok" if all(s == "ok" for s in all_states) else "partial"
     elif any(s == "down" for s in all_states):
         state_key = "down"
     elif any(s == "checking" for s in all_states):
         state_key = "checking"
     else:
-        state_key = _layer_status(all_states)
+        state_key = "maintenance"
 
     label, emoji = _STATE_META[state_key]
     return {
@@ -209,25 +203,30 @@ def build_servers_status_from_rows(servers: list[Any]) -> dict[str, Any]:
     }
 
 
-async def get_user_servers_status(
-    session: AsyncSession,
-    *,
-    force_refresh: bool = False,
-) -> dict[str, Any]:
+async def get_user_servers_status(session: AsyncSession) -> dict[str, Any]:
     """Return cached user-facing server status snapshot (15s TTL, no node HTTP calls)."""
     global _status_cache
     mono_now = time.monotonic()
-    if (
-        not force_refresh
-        and _status_cache is not None
-        and (mono_now - _status_cache[0]) < _STATUS_CACHE_TTL_SEC
-    ):
+    if _status_cache is not None and (mono_now - _status_cache[0]) < _STATUS_CACHE_TTL_SEC:
         return _status_cache[1]
 
     servers = await get_all_servers(session)
     payload = build_servers_status_from_rows(servers)
     _status_cache = (mono_now, payload)
     return payload
+
+
+def _format_updated_msk(iso_raw: object) -> str:
+    text = str(iso_raw or "").strip()
+    if not text:
+        return ""
+    try:
+        dt = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(_MSK_TZ).strftime("%d.%m %H:%M МСК")
+    except ValueError:
+        return ""
 
 
 def format_servers_status_tg_html(payload: dict[str, Any]) -> str:
@@ -244,4 +243,8 @@ def format_servers_status_tg_html(payload: dict[str, Any]) -> str:
             name = html.escape(str(item.get("name") or "Локация"))
             label = html.escape(str(item.get("label") or ""))
             lines.append(f"{emoji} {flag} {name} — <b>{label}</b>")
+    updated_msk = _format_updated_msk(payload.get("updated_at"))
+    if updated_msk:
+        lines.append("")
+        lines.append(f"<i>Обновлено: {html.escape(updated_msk)}</i>")
     return "\n".join(lines)
