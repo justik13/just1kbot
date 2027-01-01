@@ -910,7 +910,7 @@ def build_servers_status_from_rows(
     for item in items:
         if item["kind"] == "exit" and item["key"].startswith("exit:"):
             raw_id = item["key"].split(":", 1)[1]
-            if raw_id.isdigit():
+            if raw_id.isascii() and raw_id.isdigit():
                 item["key"] = _opaque_exit_key(int(raw_id))
 
     last_global = _incident_summary_obj(visible_incidents[0], ref_now) if visible_incidents else None

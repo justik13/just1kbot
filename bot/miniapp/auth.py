@@ -172,9 +172,12 @@ def set_admin_assets_cookie(
 
 
 def clear_admin_assets_cookie(response: web.StreamResponse, request: web.Request) -> None:
-    """Clear the admin JS asset cookie for non-admin sessions."""
-    if ADMIN_ASSETS_COOKIE_NAME not in request.cookies:
-        return
+    """Clear the admin JS asset cookie for non-admin sessions.
+
+    Note: the cookie is scoped to Path=/app/assets/, so browsers will NOT send it
+    back to /api/app/me — always emit the clearing Set-Cookie header so demoted
+    admins drop any previously stored cookie.
+    """
     is_https = _is_https_request(request)
     response.del_cookie(
         ADMIN_ASSETS_COOKIE_NAME,
