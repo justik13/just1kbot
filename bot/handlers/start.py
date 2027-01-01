@@ -489,11 +489,10 @@ async def _build_fallback_keyboard(user_id: int | None):
 
 @router.message()
 async def cmd_fallback(message: Message) -> None:
-    """Fallback handler for unhandled messages; keeps one active menu message with Mini App guide."""
+    """Fallback handler for unhandled messages; keeps user message and one active bot menu."""
     if not message.from_user or not message.chat:
         return
 
-    await _safe_delete_message(message.bot, message.chat.id, message.message_id)
     prev_msg_id = _LAST_START_MESSAGES.get(message.chat.id)
 
     kb = await _build_fallback_keyboard(message.from_user.id)

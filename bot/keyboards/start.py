@@ -88,14 +88,12 @@ def build_start_inline_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=f"⧉ {texts.BTN_COPY_SUB_URL}",
+                    text=texts.BTN_COPY_SUB_URL,
                     copy_text=CopyTextButton(text=clean_sub_url),
-                ),
-                status_btn,
+                )
             ]
         )
-    else:
-        rows.append([status_btn])
+    rows.append([status_btn])
 
     if clean_admin_url:
         rows.append(
