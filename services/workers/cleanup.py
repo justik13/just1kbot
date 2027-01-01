@@ -35,6 +35,7 @@ OLD_RECORDS_INTERVAL = 86400.0
 
 AUDIT_LOG_RETENTION_DAYS = 180
 WEBHOOK_INBOX_RETENTION_DAYS = 30
+SERVER_INCIDENTS_RETENTION_DAYS = 60
 
 _last_vless_reconcile: float | None = None
 _last_old_cleanup: float = 0.0
@@ -1198,12 +1199,23 @@ async def _cleanup_old_records():
         DeviceRegistrationEvent.created_at < threshold_device_events,
     )
 
-    if deleted_logs > 0 or webhooks_deleted > 0 or device_events_deleted > 0:
+    from database.repositories.server_incidents_repo import prune_resolved_incidents
+
+    threshold_incidents = current_time - timedelta(days=SERVER_INCIDENTS_RETENTION_DAYS)
+    incidents_deleted = 0
+    try:
+        async with session_scope() as session:
+            incidents_deleted = await prune_resolved_incidents(session, threshold_incidents)
+    except Exception as exc:
+        logger.warning("Failed to prune old server_incidents: %s", exc)
+
+    if deleted_logs > 0 or webhooks_deleted > 0 or device_events_deleted > 0 or incidents_deleted > 0:
         logger.info(
-            "Cleanup: %s old audit logs, %s old webhooks, %s old device events deleted",
+            "Cleanup: %s old audit logs, %s old webhooks, %s old device events, %s old server incidents deleted",
             deleted_logs,
             webhooks_deleted,
             device_events_deleted,
+            incidents_deleted,
         )
 
 

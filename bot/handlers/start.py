@@ -6,10 +6,12 @@ import asyncio
 import contextlib
 import logging
 import re
+import time
 
 from urllib.parse import quote
 
-from aiogram import Router
+from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandStart
 from aiogram.types import CallbackQuery, Message
 from cachetools import TTLCache
@@ -20,7 +22,10 @@ from bot.keyboards.notifications import (
     get_action_notification_keyboard,
     get_referral_onboarding_keyboard,
 )
-from bot.keyboards.start import build_start_inline_keyboard
+from bot.keyboards.start import (
+    build_servers_status_inline_keyboard,
+    build_start_inline_keyboard,
+)
 from config.constants import (
     DEFAULT_FALLBACK_BOT_USERNAME,
     REFERRAL_WELCOME_DISCOUNT_PERCENT,
@@ -32,6 +37,7 @@ from database.repositories.account_ledger_repo import get_account_balance
 from database.repositories.system_settings_repo import get_system_setting
 from database.repositories.users_repo import (
     get_user_active_referrals_count,
+    get_user_by_telegram_id,
     is_eligible_for_referral_first_discount,
 )
 from database.repositories.vless_subscription_repo import (
@@ -44,6 +50,10 @@ from services.ny_event_service import (
     parse_ny_gift_token,
 )
 from services.referral_bonus import get_referral_tier
+from services.server_status_service import (
+    format_servers_status_tg_html,
+    get_user_servers_status,
+)
 from services.subscription import SubscriptionService
 from utils.admin import is_admin
 from utils.datetime_helpers import is_permanent_subscription, is_vpn_access_expired, now_utc
@@ -64,6 +74,8 @@ async def cancel_start_background_tasks() -> None:
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
 _LAST_START_MESSAGES: TTLCache[int, int] = TTLCache(maxsize=10000, ttl=172800)
+_STATUS_CB_COOLDOWN: TTLCache[int, float] = TTLCache(maxsize=10000, ttl=60)
+_STATUS_CB_COOLDOWN_SEC = 2.0
 
 
 async def _safe_delete_message(bot, chat_id: int, message_id: int) -> None:
@@ -401,48 +413,13 @@ async def cmd_start(message: Message) -> None:
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)
 
-    start_app_tab = profile_ctx.get("start_app_tab")
-    app_url = build_miniapp_url({"tab": start_app_tab} if start_app_tab else None)
-    admin_url = build_miniapp_url({"mode": "admin"}) if is_admin(tg_user.id) else None
-    support_url = get_support_url()
-    bot_username = (await resolve_bot_username(message.bot) or DEFAULT_FALLBACK_BOT_USERNAME).lstrip("@")
-    ref_link = f"https://t.me/{bot_username}?start=ref_{db_user.telegram_id}"
-    share_text = f"Держи приглашение: скидка {profile_ctx['welcome_discount_pct']}% на первый заказ"
-    referral_share_url = (
-        f"https://t.me/share/url?url={quote(ref_link, safe='')}"
-        f"&text={quote(share_text, safe='')}"
-    )
-
-    raw_name = db_user.first_name or tg_user.first_name
-    greeting_line = f"Привет, <b>{safe(raw_name)}</b>." if raw_name else "Привет."
-    discount_line = (
-        texts.START_REFERRAL_DISCOUNT_LINE.format(
-            discount_pct=profile_ctx["welcome_discount_pct"]
-        )
-        if has_discount
-        else ""
-    )
-    kb = build_start_inline_keyboard(
-        app_url,
+    msg_text, kb = await _build_start_message_and_kb(
+        message.bot,
+        tg_user,
+        db_user,
+        profile_ctx,
+        has_discount=has_discount,
         mtproto_url=mtproto_url,
-        referral_share_url=referral_share_url,
-        connect_btn_text=(
-            texts.BTN_MINIAPP_CONNECT
-            if (
-                profile_ctx["has_active_sub"]
-                and not profile_ctx.get("is_std_grace_only")
-                and not start_app_tab
-            )
-            else texts.BTN_OPEN_CABINET
-        ),
-        admin_url=admin_url,
-        sub_url=profile_ctx.get("effective_sub_url"),
-        support_url=support_url,
-    )
-    msg_text = texts.START_HUB_MESSAGE.format(
-        greeting_line=greeting_line,
-        discount_line=discount_line,
-        **profile_ctx,
     )
     if gift_result is not None:
         if gift_result.status == "claimed":
@@ -522,6 +499,174 @@ async def cmd_fallback(message: Message) -> None:
         texts.START_FALLBACK_MESSAGE,
         reply_markup=kb,
     )
+
+
+async def _build_start_message_and_kb(
+    bot,
+    tg_user,
+    db_user,
+    profile_ctx: dict,
+    *,
+    has_discount: bool,
+    mtproto_url: str | None,
+):
+    start_app_tab = profile_ctx.get("start_app_tab")
+    app_url = build_miniapp_url({"tab": start_app_tab} if start_app_tab else None)
+    admin_url = build_miniapp_url({"mode": "admin"}) if is_admin(tg_user.id) else None
+    support_url = get_support_url()
+    bot_username = (await resolve_bot_username(bot) or DEFAULT_FALLBACK_BOT_USERNAME).lstrip("@")
+    ref_link = f"https://t.me/{bot_username}?start=ref_{db_user.telegram_id}"
+    share_text = f"Держи приглашение: скидка {profile_ctx['welcome_discount_pct']}% на первый заказ"
+    referral_share_url = (
+        f"https://t.me/share/url?url={quote(ref_link, safe='')}"
+        f"&text={quote(share_text, safe='')}"
+    )
+
+    raw_name = db_user.first_name or tg_user.first_name
+    greeting_line = f"Привет, <b>{safe(raw_name)}</b>." if raw_name else "Привет."
+    discount_line = (
+        texts.START_REFERRAL_DISCOUNT_LINE.format(
+            discount_pct=profile_ctx["welcome_discount_pct"]
+        )
+        if has_discount
+        else ""
+    )
+    kb = build_start_inline_keyboard(
+        app_url,
+        mtproto_url=mtproto_url,
+        referral_share_url=referral_share_url,
+        connect_btn_text=(
+            texts.BTN_MINIAPP_CONNECT
+            if (
+                profile_ctx["has_active_sub"]
+                and not profile_ctx.get("is_std_grace_only")
+                and not start_app_tab
+            )
+            else texts.BTN_OPEN_CABINET
+        ),
+        admin_url=admin_url,
+        sub_url=profile_ctx.get("effective_sub_url"),
+        support_url=support_url,
+    )
+    msg_text = texts.START_HUB_MESSAGE.format(
+        greeting_line=greeting_line,
+        discount_line=discount_line,
+        **profile_ctx,
+    )
+    return msg_text, kb
+
+
+async def _edit_or_send_message(
+    callback: CallbackQuery,
+    text_html: str,
+    reply_markup,
+) -> str:
+    """Edit the existing message in place; fall back to sending a new one only if Telegram rejects editing.
+
+    Returns: "edited", "not_modified", or "sent".
+    """
+    msg = callback.message
+    if isinstance(msg, Message):
+        try:
+            await msg.edit_text(text_html, reply_markup=reply_markup, parse_mode="HTML")
+            return "edited"
+        except TelegramBadRequest as exc:
+            err_low = str(exc).lower()
+            if "message is not modified" in err_low:
+                return "not_modified"
+            logger.debug("Fallback to send after edit_text error: %s", exc)
+        except Exception as exc:
+            logger.debug("Fallback to send after unexpected edit_text error: %s", exc)
+
+    chat_id = getattr(getattr(msg, "chat", None), "id", None)
+    if chat_id is None and callback.from_user is not None:
+        chat_id = callback.from_user.id
+    if chat_id is not None and callback.bot is not None:
+        sent = await safe_send_message(
+            callback.bot,
+            chat_id,
+            text_html,
+            reply_markup=reply_markup,
+        )
+        if isinstance(sent, int):
+            _LAST_START_MESSAGES[chat_id] = sent
+        elif sent and getattr(sent, "message_id", None):
+            _LAST_START_MESSAGES[chat_id] = sent.message_id
+        return "sent"
+    return "not_modified"
+
+
+@router.callback_query(F.data == "servers_status_back")
+async def cb_servers_status_back(callback: CallbackQuery) -> None:
+    """Return to the /start hub view by editing the current message in place."""
+    if not callback.from_user:
+        with contextlib.suppress(Exception):
+            await callback.answer()
+        return
+
+    try:
+        async with session_scope() as session:
+            db_user = await get_user_by_telegram_id(session, callback.from_user.id)
+            if db_user is None:
+                kb = await _build_fallback_keyboard(callback.from_user.id)
+                msg_text = texts.START_FALLBACK_MESSAGE
+            else:
+                has_discount = await is_eligible_for_referral_first_discount(session, db_user.id)
+                raw_proxy = await get_system_setting(session, "mtproto_proxy_url", "")
+                mtproto_url = str(raw_proxy).strip() if raw_proxy and str(raw_proxy).strip() else None
+                profile_ctx = await _build_start_profile_context(session, db_user)
+                msg_text, kb = await _build_start_message_and_kb(
+                    callback.bot,
+                    callback.from_user,
+                    db_user,
+                    profile_ctx,
+                    has_discount=has_discount,
+                    mtproto_url=mtproto_url,
+                )
+    except Exception as exc:
+        logger.warning("Failed to restore /start view from status: %s", exc)
+        with contextlib.suppress(Exception):
+            await callback.answer("Не удалось вернуться в меню. Нажмите /start.", show_alert=False)
+        return
+
+    await _edit_or_send_message(callback, msg_text, kb)
+    with contextlib.suppress(Exception):
+        await callback.answer()
+
+
+@router.callback_query(F.data.in_({"servers_status", "servers_status_refresh"}))
+async def cb_servers_status(callback: CallbackQuery) -> None:
+    """Show or refresh sanitized server status by editing the current message in place."""
+    is_refresh = (callback.data or "") == "servers_status_refresh"
+    uid = callback.from_user.id if callback.from_user else 0
+    now_m = time.monotonic()
+    if is_refresh and uid:
+        last_ts = _STATUS_CB_COOLDOWN.get(uid)
+        if last_ts is not None and (now_m - last_ts) < _STATUS_CB_COOLDOWN_SEC:
+            with contextlib.suppress(Exception):
+                await callback.answer("Данные актуальны, обновляются раз в 15 с.", show_alert=False)
+            return
+        _STATUS_CB_COOLDOWN[uid] = now_m
+
+    try:
+        async with session_scope() as session:
+            payload = await get_user_servers_status(session)
+        text_html = format_servers_status_tg_html(payload)
+    except Exception as exc:
+        logger.warning("Failed to build servers status for bot user: %s", exc)
+        with contextlib.suppress(Exception):
+            await callback.answer("Не удалось получить статус. Попробуйте позже.", show_alert=False)
+        return
+
+    kb = build_servers_status_inline_keyboard(build_miniapp_url({"tab": "status"}))
+    outcome = await _edit_or_send_message(callback, text_html, kb)
+    with contextlib.suppress(Exception):
+        if is_refresh and outcome == "not_modified":
+            await callback.answer("Данные актуальны (кэш 15 с).")
+        elif is_refresh:
+            await callback.answer("Статус обновлён")
+        else:
+            await callback.answer()
 
 
 @router.callback_query()

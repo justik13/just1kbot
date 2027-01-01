@@ -72,4 +72,30 @@ def build_start_inline_keyboard(
                 )
             ]
         )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="Статус серверов",
+                callback_data="servers_status",
+            )
+        ]
+    )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def build_servers_status_inline_keyboard(miniapp_status_url: str) -> InlineKeyboardMarkup:
+    """Inline keyboard for editing the status summary message in place."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="Обновить", callback_data="servers_status_refresh"),
+                InlineKeyboardButton(text="Назад", callback_data="servers_status_back"),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Открыть историю в кабинете",
+                    web_app=WebAppInfo(url=miniapp_status_url),
+                )
+            ],
+        ]
+    )

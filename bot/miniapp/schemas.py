@@ -494,3 +494,27 @@ class PromoDiscountSettingsPayload(BaseModel):
             raise ValueError("Необходимо передать хотя бы один параметр скидки")
         return self
 
+
+class StatusBannerPayload(BaseModel):
+    enabled: bool = False
+    level: Literal["info", "warn", "down"] = "warn"
+    text: str = Field(default="", max_length=240)
+    ends_at: str | None = Field(default=None, max_length=64)
+
+
+class ServersStatusConfigPayload(BaseModel):
+    hidden_keys: list[str] = Field(default_factory=list, max_length=200)
+    maintenance_keys: list[str] = Field(default_factory=list, max_length=200)
+    custom_names: dict[str, str] = Field(default_factory=dict)
+    tg_show_all: bool = False
+    banner: StatusBannerPayload = Field(default_factory=StatusBannerPayload)
+
+    @model_validator(mode="after")
+    def _validate_custom_names(self) -> "ServersStatusConfigPayload":
+        if len(self.custom_names) > 200:
+            raise ValueError("Слишком много пользовательских названий (максимум 200)")
+        for k, v in self.custom_names.items():
+            if len(str(k)) > 64 or len(str(v)) > 120:
+                raise ValueError("Слишком длинный ключ или название локации")
+        return self
+

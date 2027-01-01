@@ -1054,6 +1054,12 @@ export function renderFlagHtml(flagOrCode, width = 20) {
     if (code && svgs[code]) {
         return svgs[code]();
     }
+    if (code) {
+        const emoji = countryCodeToEmoji(code);
+        if (emoji) {
+            return `<span style="font-size:${Math.max(14, width - 2)}px; line-height:1;" role="img" aria-label="${escapeHtml(code)}">${escapeHtml(emoji)}</span>`;
+        }
+    }
     if (flagOrCode && flagOrCode !== "\u{1F310}") {
         return `<span style="font-size:${Math.max(14, width - 2)}px; line-height:1;">${escapeHtml(flagOrCode)}</span>`;
     }

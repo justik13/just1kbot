@@ -317,6 +317,11 @@ def get_server_monitor_state(server_id: int, server: Server | None = None) -> Se
     return _monitor_states[server_id]
 
 
+def peek_server_monitor_state(server_id: int) -> ServerMonitorState | None:
+    """Return in-memory monitor state without creating or mutating entries."""
+    return _monitor_states.get(server_id)
+
+
 def reset_server_monitor_state(server_id: int, new_state: str = ServerHealthState.ONLINE) -> None:
     st = get_server_monitor_state(server_id)
     st.health_state = new_state
@@ -2709,6 +2714,19 @@ async def check_node_resources_and_alerts(bot: Bot):
 
     if ctx.topology_dirty or is_topology_retry_pending():
         await _run_topology_sync_with_retry_tracking("monitor_cycle", only_changed=True)
+
+    try:
+        from services.server_status_service import reconcile_server_incidents
+
+        async with session_scope() as session:
+            fresh_servers = await get_all_servers(session)
+            await reconcile_server_incidents(
+                session,
+                fresh_servers,
+                monitor_states=_monitor_states,
+            )
+    except Exception as inc_exc:
+        logger.warning("Failed to reconcile server_incidents in monitor cycle: %s", inc_exc)
 
     try:
         from utils.http_rate_limiter import refresh_dynamic_trusted_proxies

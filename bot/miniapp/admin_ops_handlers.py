@@ -26,6 +26,7 @@ from bot.miniapp.schemas import (
     NyEventTogglePayload,
     PaymentsMaintenancePayload,
     PromoDiscountSettingsPayload,
+    ServersStatusConfigPayload,
 )
 from config.constants import NY_EVENT_SETTING_KEY, NY_WINTER_THEME_SETTING_KEY
 from config.enums import AdminAuditAction, ServerHealthState
@@ -235,6 +236,78 @@ async def api_admin_finances_handler(request: web.Request) -> web.Response:
             offset=offset,
             limit=limit,
         )
+    return web.json_response({"ok": True, **data})
+
+
+async def api_admin_servers_incidents_handler(request: web.Request) -> web.Response:
+    """Return technical server incident history for admin views."""
+    ctx, err_resp = await require_admin_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    from services.server_status_service import get_admin_servers_incidents
+
+    limit = parse_bounded_int_query(request, "limit", default=60, min_value=1, max_value=200)
+    async with session_scope() as session:
+        data = await get_admin_servers_incidents(session, limit=limit)
+    return web.json_response({"ok": True, **data})
+
+
+async def api_admin_servers_status_config_get_handler(request: web.Request) -> web.Response:
+    """Return user-facing server status display settings and editable rows."""
+    ctx, err_resp = await require_admin_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    from services.server_status_service import get_admin_servers_status_config
+
+    async with session_scope() as session:
+        data = await get_admin_servers_status_config(session)
+    return web.json_response({"ok": True, **data})
+
+
+async def api_admin_servers_status_config_put_handler(request: web.Request) -> web.Response:
+    """Save user-facing server status display settings (hidden, custom names, maintenance mode, banner)."""
+    ctx, err_resp = await require_admin_user(request)
+    if err_resp is not None or ctx is None:
+        return err_resp  # type: ignore[return-value]
+
+    payload, json_err = await parse_json_model(request, ServersStatusConfigPayload)
+    if json_err is not None or payload is None:
+        return json_err  # type: ignore[return-value]
+
+    from services.server_status_service import (
+        get_admin_servers_status_config,
+        save_status_ui_config,
+    )
+
+    try:
+        async with session_scope() as session:
+            saved = await save_status_ui_config(
+                session,
+                payload.model_dump(),
+                updated_by=ctx.telegram_id,
+            )
+            await AuditService.log_action(
+                session,
+                admin_id=ctx.telegram_id,
+                action=AdminAuditAction.SERVER_STATUS_CONFIG_UPDATED,
+                target_type="system_setting",
+                target_id=None,
+                details={
+                    "key": "server_status_ui_config",
+                    "hidden_count": len(saved["hidden_keys"]),
+                    "maintenance_count": len(saved["maintenance_keys"]),
+                    "renamed_count": len(saved["custom_names"]),
+                    "tg_show_all": bool(saved["tg_show_all"]),
+                    "banner_enabled": bool(saved["banner"]["enabled"]),
+                    "banner_level": saved["banner"]["level"],
+                },
+            )
+            data = await get_admin_servers_status_config(session)
+    except ValueError as exc:
+        return safe_admin_error_response(exc)
+
     return web.json_response({"ok": True, **data})
 
 

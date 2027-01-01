@@ -34,6 +34,7 @@ import {
     syncWinterTheme,
 } from "../ny_event.js?v=2.8.0";
 import { getPlatformApps, loadGuidesData, renderUserGuidesView } from "./user_guides.js?v=2.8.0";
+import { renderStatusBannerHtml, renderUserStatusView } from "./user_status.js?v=2.8.0";
 
 function _consumeInitialTopupParam() {
     try {
@@ -60,6 +61,10 @@ const _state = {
     avatarFailed: false,
     guidesReturnTab: "connect",
     guidesReturnScrollY: 0,
+    statusReturnTab: "more",
+    statusReturnScrollY: 0,
+    statusRange: "30d",
+    statusSelectedBar: {},
     profileReturnScrollY: 0,
     historyFilter: "all",
     guideTab: null,
@@ -289,7 +294,7 @@ export async function loadAndRenderUserCabinet(initialRoot, options = {}) {
         const wiActive = _wiHasActivePeriod(d.wi);
         const urlParams = new URLSearchParams(window.location.search);
         const requestedTab = urlParams.get("tab");
-        if (requestedTab && ["connect", "tariffs", "profile", "more"].includes(requestedTab)) {
+        if (requestedTab && ["connect", "tariffs", "profile", "more", "guides", "status"].includes(requestedTab)) {
             _state.tab = requestedTab;
         } else {
             _state.tab = (stdActive || wiActive) ? "connect" : "tariffs";
@@ -437,7 +442,7 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
         { id: "tariffs", label: "Тарифы", icon: _ICONS.card },
         { id: "more", label: "Ещё", icon: _ICONS.more },
     ];
-    const validTabs = ["connect", "tariffs", "more", "profile", "guides"];
+    const validTabs = ["connect", "tariffs", "more", "profile", "guides", "status"];
 
     if (!validTabs.includes(_state.tab)) {
         _state.tab = hasAny ? "connect" : "tariffs";
@@ -520,6 +525,15 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
         };
         _setCabinetBackButton(goBack);
         renderUserGuidesView(body, _state, d, goBack);
+    } else if (_state.tab === "status") {
+        const goBackStatus = () => {
+            _setCabinetBackButton(null);
+            _state.tab = _state.statusReturnTab || "more";
+            _render(document.getElementById("appRoot"), { preserveScroll: false, remount: true });
+            requestAnimationFrame(() => window.scrollTo(0, _state.statusReturnScrollY || 0));
+        };
+        _setCabinetBackButton(goBackStatus);
+        renderUserStatusView(body, _state, goBackStatus);
     } else {
         const goBackProfile = () => {
             _setCabinetBackButton(null);
@@ -534,7 +548,7 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
     if (savedDetails) {
         _restoreDetailStates(body, savedDetails);
     }
-    if (preserveScroll && prevScrollY > 0 && _state.tab !== "profile" && _state.tab !== "guides") {
+    if (preserveScroll && prevScrollY > 0 && _state.tab !== "profile" && _state.tab !== "guides" && _state.tab !== "status") {
         window.scrollTo(0, prevScrollY);
     }
     return root;
@@ -673,6 +687,7 @@ function _renderConnectTab(body, d, reload, root) {
                     <h1 class="hero-headline-lg">Нет активных подписок</h1>
                     <p class="hero-sub">Оформите «Стандарт» или «Белый интернет»: ссылка подключения активируется сразу после оплаты</p>
                 </div>
+                ${renderStatusBannerHtml(d.status_banner)}
                 ${renderNyEventBannerHtml(d.ny_event)}
                 <button id="goTariffsBtn" type="button" class="btn btn-primary btn-lg">Перейти к тарифам</button>
                 ${_buildGuideHtml()}
@@ -933,6 +948,8 @@ function _renderConnectTab(body, d, reload, root) {
                 <h1 class="hero-headline-lg">${headlineText}</h1>
                 ${isStdGrace ? `<p class="hero-sub">Продлите подписку сейчас, чтобы доступ не отключился.</p>` : ""}
             </div>
+
+            ${renderStatusBannerHtml(d.status_banner)}
 
             ${d.payments_maintenance && (isStdGrace || wiExhausted) ? `
                 <div class="notice-box notice-warn" style="margin:0;">
@@ -1887,6 +1904,10 @@ function _renderMoreTab(body, d, reload, root) {
                     <span class="settings-left">${_ICONS.book}<span>Пошаговая инструкция и видео</span></span>
                     <span style="display:inline-flex; color:var(--text-muted);">${_ICONS.chevronRight}</span>
                 </button>
+                <button id="openServersStatusBtn" type="button" class="settings-row">
+                    <span class="settings-left">${_ICONS.globe}<span>Статус серверов</span></span>
+                    <span style="display:inline-flex; color:var(--text-muted);">${_ICONS.chevronRight}</span>
+                </button>
                 ${sup.support_url ? `
                     <button id="supportContactBtn" type="button" class="settings-row">
                         <span class="settings-left">${_ICONS.message}<span>Написать в поддержку</span></span>
@@ -2025,6 +2046,13 @@ function _renderMoreTab(body, d, reload, root) {
         _state.guidesReturnTab = "more";
         _state.guidesReturnScrollY = window.scrollY;
         _state.tab = "guides";
+        _render(document.getElementById("appRoot") || root, { preserveScroll: false, remount: true });
+        window.scrollTo(0, 0);
+    });
+    body.querySelector("#openServersStatusBtn")?.addEventListener("click", () => {
+        _state.statusReturnTab = "more";
+        _state.statusReturnScrollY = window.scrollY;
+        _state.tab = "status";
         _render(document.getElementById("appRoot") || root, { preserveScroll: false, remount: true });
         window.scrollTo(0, 0);
     });

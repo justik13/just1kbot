@@ -879,3 +879,59 @@ class NyEventClaim(Base):
         onupdate=now_utc,
         server_default=text("now()"),
     )
+
+
+class ServerIncident(Base):
+    """Confirmed server/contour outage history for native status views."""
+
+    __tablename__ = "server_incidents"
+
+    __table_args__ = (
+        CheckConstraint(
+            "scope IN ('core', 'ingress', 'cdn', 'bridge')",
+            name="ck_server_incidents_scope",
+        ),
+        CheckConstraint(
+            "severity IN ('down', 'partial')",
+            name="ck_server_incidents_severity",
+        ),
+        Index(
+            "uq_server_incidents_open_key",
+            "incident_key",
+            unique=True,
+            postgresql_where=text("resolved_at IS NULL"),
+        ),
+        Index("ix_server_incidents_started_at", text("started_at DESC")),
+        Index(
+            "ix_server_incidents_resolved_at",
+            "resolved_at",
+            postgresql_where=text("resolved_at IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    incident_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    server_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("servers.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    related_server_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    server_role: Mapped[str] = mapped_column(String(30), nullable=False)
+    country_code: Mapped[str] = mapped_column(
+        String(4), nullable=False, default="", server_default=text("''")
+    )
+    server_name_snapshot: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="", server_default=text("''")
+    )
+    scope: Mapped[str] = mapped_column(String(20), nullable=False)
+    severity: Mapped[str] = mapped_column(String(20), nullable=False)
+    cause: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="", server_default=text("''")
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=now_utc, server_default=text("now()")
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

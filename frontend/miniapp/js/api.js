@@ -80,6 +80,15 @@ export const api = {
             body: JSON.stringify({ profile, order }),
         }),
     listNodes: () => requestJson("/api/app/admin/nodes"),
+    getAdminServersIncidents: (limit = 60) =>
+        requestJson(`/api/app/admin/servers-incidents?limit=${encodeURIComponent(limit)}`),
+    getAdminServersStatusConfig: () =>
+        requestJson("/api/app/admin/servers-status-config"),
+    updateAdminServersStatusConfig: (payload) =>
+        requestJson("/api/app/admin/servers-status-config", {
+            method: "PUT",
+            body: JSON.stringify(payload),
+        }),
     refreshNodes: () =>
         requestJson("/api/app/admin/nodes/refresh", {
             method: "POST",
@@ -307,4 +316,5 @@ export const api = {
         requestJson("/api/app/user/ny-event/friend-pass", {
             method: "POST",
         }),
+    getServersStatus: () => requestJson("/api/app/user/servers-status"),
 };
