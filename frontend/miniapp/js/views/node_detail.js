@@ -1,15 +1,13 @@
 import { api } from "../api.js?v=2.8.0";
-import { formatNodeDisabledReason } from "../admin_labels.js?v=2.8.0";
+import { formatNodeDisabledReason, healthChipInfo, roleLabel } from "../admin_labels.js?v=2.8.0";
 import {
     copyText,
     escapeHtml,
     formatDate,
     formatRelativeTime,
-    healthChipInfo,
     openModal,
     renderCountryFlagField,
     renderFlagHtml,
-    roleLabel,
     showConfirmModal,
     showToast,
     wireCountryFlagFields,

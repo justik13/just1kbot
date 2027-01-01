@@ -1,13 +1,12 @@
 import { api } from "../api.js?v=2.8.0";
+import { healthChipInfo, roleLabel } from "../admin_labels.js?v=2.8.0";
 import {
     escapeHtml,
     formatRelativeTime,
-    healthChipInfo,
     openModal,
     parseDate,
     renderCountryFlagField,
     renderFlagHtml,
-    roleLabel,
     showToast,
     wireCountryFlagFields,
     withButtonLoading,

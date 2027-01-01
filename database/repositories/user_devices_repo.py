@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 import logging
 from typing import Any
 from uuid import uuid4
@@ -21,6 +22,16 @@ from database.models import (
 from utils.datetime_helpers import now_utc
 
 logger = logging.getLogger(__name__)
+
+
+def normalize_hwid(hwid: str) -> str:
+    raw = str(hwid or "").strip()
+    if len(raw) > 128:
+        return f"sha256:{hashlib.sha256(raw.encode('utf-8')).hexdigest()}"
+    return raw
+
+
+_normalize_hwid = normalize_hwid
 
 
 def calculate_daily_churn_limit(effective_limit: int) -> int:
@@ -261,7 +272,7 @@ async def register_user_device(
         tuple[allowed_hwid, is_new_device, active_count, effective_limit, block_reason]
         where block_reason is None, 'empty_hwid', 'user_not_found', 'slot_limit', or 'churn_limit'.
     """
-    clean_hwid = str(hwid or "").strip()[:128]
+    clean_hwid = _normalize_hwid(hwid)
     effective_limit = max(1, int(max_devices or 1))
     if not clean_hwid:
         active_count = await count_active_user_devices(session, user_id)
@@ -409,7 +420,7 @@ async def delete_user_device(
     hwid: str,
 ) -> UserDevice | None:
     """Delete a specific HWID device, returning the deleted device record."""
-    clean_hwid = str(hwid or "").strip()[:128]
+    clean_hwid = _normalize_hwid(hwid)
     if not clean_hwid:
         return None
     await session.scalar(select(User.id).where(User.id == user_id).with_for_update())
@@ -462,7 +473,7 @@ async def set_device_bi_priority(
     replace_hwid: str | None = None,
 ) -> bool:
     """Set manual BI priority for a specific HWID device (priority > 0 enables, <= 0 disables)."""
-    clean_hwid = str(hwid or "").strip()[:128]
+    clean_hwid = _normalize_hwid(hwid)
     if not clean_hwid:
         return False
     await session.scalar(select(User.id).where(User.id == user_id).with_for_update())
@@ -509,7 +520,7 @@ async def set_device_std_priority(
     replace_hwid: str | None = None,
 ) -> bool:
     """Set manual Standard priority for a specific HWID device (priority > 0 enables, <= 0 disables)."""
-    clean_hwid = str(hwid or "").strip()[:128]
+    clean_hwid = _normalize_hwid(hwid)
     if not clean_hwid:
         return False
     await session.scalar(select(User.id).where(User.id == user_id).with_for_update())

@@ -841,38 +841,6 @@ export function showConfirmModal({
     return close;
 }
 
-export function roleLabel(role) {
-    const map = {
-        ru_hub: "RU Hub",
-        eu_hub: "EU Hub",
-        exit_node: "Exit Node",
-        unconfigured: "Без роли",
-    };
-    return map[role] || role || "Неизвестно";
-}
-
-export function healthChipInfo(node) {
-    if (String(node.lifecycle_status || "").toUpperCase() === "DECOMMISSIONING") {
-        return { text: "Выводится", cls: "chip-warn" };
-    }
-    if (node.disabled_reason === "HOSTING_TRAFFIC_LIMIT") {
-        return { text: "Лимит трафика", cls: "chip-err" };
-    }
-    if (!node.is_active || node.health_state === "MANUAL_DISABLED") {
-        return { text: "Отключена", cls: "chip-muted" };
-    }
-    if (node.ingress_problem || node.cdn_problem) {
-        return { text: "Проблема CDN/Ingress", cls: "chip-warn" };
-    }
-    if (node.health_state === "ONLINE") {
-        return { text: "Онлайн", cls: "chip-ok" };
-    }
-    if (node.health_state === "WAITING_CONFIRMATION") {
-        return { text: "Проверка", cls: "chip-warn" };
-    }
-    return { text: "Проблема", cls: "chip-err" };
-}
-
 const COUNTRY_OPTIONS = [
     { code: "AT", name: "Австрия" },
     { code: "GB", name: "Великобритания" },

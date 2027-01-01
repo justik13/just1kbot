@@ -11,6 +11,7 @@ _BLOCKED_HOSTNAMES = {
     "metadata.google.internal",
     "100.100.100.200",
     "169.254.170.2",
+    "fd00:ec2::254",
 }
 
 _LOCAL_HOSTNAMES = {
@@ -42,7 +43,7 @@ def allow_local_networks() -> bool:
 
 
 def _host_is_localish(hostname: str) -> bool:
-    h = (hostname or "").lower().strip().strip("[]")
+    h = (hostname or "").lower().strip().rstrip(".").strip("[]")
     if not h:
         return False
     if h in _LOCAL_HOSTNAMES or h.endswith((".internal", ".local")) or "." not in h:
@@ -59,6 +60,8 @@ def _host_is_localish(hostname: str) -> bool:
 def is_ip_allowed(ip, *, allow_local: bool = False) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address) and str(ip).lower() == "fd00:ec2::254":
+        return False
     if ip.is_link_local or ip.is_reserved or ip.is_multicast:
         return False
     if ip.is_loopback or ip.is_private or ip.is_unspecified:
@@ -72,7 +75,7 @@ class SafeResolver(DefaultResolver):
         self.allow_local = allow_local
 
     async def resolve(self, host, port=0, family=socket.AF_INET):
-        host_lower = (host or "").lower()
+        host_lower = (host or "").lower().rstrip(".").strip("[]")
         if host_lower in _BLOCKED_HOSTNAMES:
             raise OSError(f"Blocked hostname: {host}")
 
@@ -126,7 +129,7 @@ async def is_safe_url(url: str) -> bool:
         if scheme not in {"http", "https"}:
             return False
 
-        hostname = hostname.lower()
+        hostname = hostname.lower().rstrip(".").strip("[]")
         if hostname in _BLOCKED_HOSTNAMES:
             return False
 

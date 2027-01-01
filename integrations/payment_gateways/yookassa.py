@@ -166,6 +166,13 @@ class SucceededWebhookVerification:
     detail: str = ""
 
 
+@dataclass(frozen=True)
+class CanceledWebhookVerification:
+    outcome: str  # "ok" | "retry_timeout" | "retry_temp" | "retry_pending" | "retry_network" | "retry_error" | "reject_status"
+    status_str: str = ""
+    detail: str = ""
+
+
 class YooKassaGateway(BasePaymentGateway):
     name: str = "yookassa"
     API = "https://api.yookassa.ru/v3"
@@ -758,4 +765,43 @@ class YooKassaGateway(BasePaymentGateway):
             refunded_amount_rub=status_res.refunded_amount_rub,
             status_str=status_res.status_str,
             api_amount_rub=status_res.amount_rub,
+        )
+
+    async def verify_canceled_webhook(
+        self,
+        payment_external_id: str,
+        *,
+        timeout: float = 4.5,
+    ) -> CanceledWebhookVerification:
+        """Verify payment.canceled payload against YooKassa API outside DB transactions."""
+        try:
+            status_res = await asyncio.wait_for(
+                self.check_payment_status(payment_external_id),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            return CanceledWebhookVerification(outcome="retry_timeout")
+        except (aiohttp.ClientError, OSError) as exc:
+            return CanceledWebhookVerification(outcome="retry_network", detail=str(exc))
+        except Exception as exc:
+            logger.exception(
+                "Unexpected error verifying payment.canceled webhook for payment %s",
+                payment_external_id,
+            )
+            return CanceledWebhookVerification(outcome="retry_error", detail=str(exc))
+
+        if status_res.is_temporary_error:
+            return CanceledWebhookVerification(
+                outcome="retry_temp", status_str=status_res.status_str
+            )
+        if status_res.status_str in ("pending", "waiting_for_capture"):
+            return CanceledWebhookVerification(
+                outcome="retry_pending", status_str=status_res.status_str
+            )
+        if not status_res.is_canceled:
+            return CanceledWebhookVerification(
+                outcome="reject_status", status_str=status_res.status_str
+            )
+        return CanceledWebhookVerification(
+            outcome="ok", status_str=status_res.status_str
         )

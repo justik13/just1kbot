@@ -193,6 +193,7 @@ async def setup_bot(
     dp.callback_query.middleware(CorrelationMiddleware())
 
     from aiogram import BaseMiddleware
+    from aiogram.types import CallbackQuery
 
     class _PrivateChatMiddleware(BaseMiddleware):
         async def __call__(self, handler, event, data):
@@ -210,6 +211,11 @@ async def setup_bot(
             if uid is not None:
                 allowed, _ = tg_user_limiter.check(str(uid))
                 if not allowed:
+                    if isinstance(event, CallbackQuery):
+                        try:
+                            await event.answer()
+                        except Exception:
+                            pass
                     return None
             return await handler(event, data)
 
@@ -233,12 +239,11 @@ class HealthcheckAccessLogger(AccessLogger):
         if response.status == 200 and (request.path == "/health" or request.path.endswith("/ping")):
             return
 
-        client_ip = (
-            request.headers.get("X-Real-IP")
-            or request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-            or request.remote
-        )
-        user_agent = request.headers.get("User-Agent", "-")
+        from utils.http_rate_limiter import get_trusted_client_ip
+
+        client_ip = get_trusted_client_ip(request, allow_dynamic_proxies=True)
+        raw_ua = request.headers.get("User-Agent", "-")
+        user_agent = "".join(ch if 32 <= ord(ch) < 127 else " " for ch in raw_ua)[:200]
 
         # 2. Synthetic ping failure logging (not a secret token)
         if request.path.endswith("/ping"):

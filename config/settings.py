@@ -74,6 +74,24 @@ class Settings(BaseSettings):
 
     LOG_LEVEL: str = "INFO"
 
+    @field_validator("TRUSTED_PROXIES")
+    @classmethod
+    def validate_trusted_proxies(cls, value: str) -> str:
+        import ipaddress
+
+        cleaned = (value or "").strip()
+        for raw in cleaned.split(","):
+            item = raw.strip()
+            if not item:
+                continue
+            if "/" in item:
+                net = ipaddress.ip_network(item, strict=False)
+                if net.prefixlen == 0:
+                    raise ValueError(f"Wildcard TRUSTED_PROXIES subnet is forbidden: {item!r}")
+            else:
+                ipaddress.ip_address(item)
+        return cleaned
+
     @field_validator("LOG_LEVEL")
     @classmethod
     def validate_log_level(cls, value: str) -> str:
