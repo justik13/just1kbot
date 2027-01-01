@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
 import html
 import json
 import logging
@@ -17,6 +19,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.enums import ServerHealthState, ServerLifecycleStatus
+from config.settings import get_settings
 from database.models import ServerIncident
 from database.repositories.server_incidents_repo import (
     get_open_incidents,
@@ -528,6 +531,17 @@ def _merge_intervals(intervals: list[tuple[datetime, datetime]]) -> list[tuple[d
     return merged
 
 
+def _opaque_exit_key(server_id: int) -> str:
+    """Derive a stable non-reversible key for user-facing exit rows (hides DB server IDs)."""
+    secret = (get_settings().BOT_TOKEN or "just1k-status").encode("utf-8")
+    digest = hmac.new(
+        secret,
+        f"status-exit:v1:{int(server_id)}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:12]
+    return f"loc:{digest}"
+
+
 def _build_window_series(
     incidents: list[ServerIncident],
     *,
@@ -893,6 +907,12 @@ def build_servers_status_from_rows(
         else:
             subtitle = "Все активные локации отвечают."
 
+    for item in items:
+        if item["kind"] == "exit" and item["key"].startswith("exit:"):
+            raw_id = item["key"].split(":", 1)[1]
+            if raw_id.isdigit():
+                item["key"] = _opaque_exit_key(int(raw_id))
+
     last_global = _incident_summary_obj(visible_incidents[0], ref_now) if visible_incidents else None
     return {
         "overall_state": overall_state,
@@ -901,7 +921,6 @@ def build_servers_status_from_rows(
         "banner": active_banner,
         "tg_show_all": bool(cfg["tg_show_all"]),
         "updated_at": ref_now.isoformat(),
-        "tracking_started_at": track_start.isoformat(),
         "last_incident": last_global,
         "items": items,
         "recent_incidents": recent_incidents,

@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
+import time
 
 from aiohttp import web
 
+from config.settings import get_settings
 from services.miniapp_auth_service import (
     InitDataExpiredError,
     MiniAppUserContext,
     authenticate_miniapp_request,
 )
+from utils.admin import is_admin
 from utils.http_rate_limiter import HttpRateLimiter, get_trusted_client_ip
 
 logger = logging.getLogger(__name__)
+
+ADMIN_ASSETS_COOKIE_NAME = "j1k_admin_assets"
+ADMIN_ASSETS_COOKIE_PATH = "/app/assets/"
+ADMIN_ASSETS_COOKIE_TTL_SEC = 3600
 
 # Users in RF often share exit_node / CGNAT IPs, so keep the pre-auth IP cap generous
 # and enforce tighter limits per authenticated Telegram user (with higher headroom for admins).
@@ -110,3 +119,79 @@ async def require_admin_user(
         )
 
     return ctx, None
+
+
+def _is_https_request(request: web.Request) -> bool:
+    if request.secure:
+        return True
+    xfp = (request.headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
+    return xfp == "https"
+
+
+def _sign_admin_assets_token(telegram_id: int, exp: int, bot_token: str) -> str:
+    payload = f"{int(telegram_id)}.{int(exp)}"
+    sig = hmac.new(
+        bot_token.encode("utf-8"),
+        f"j1k_admin_assets:v1:{payload}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:32]
+    return f"{payload}.{sig}"
+
+
+def set_admin_assets_cookie(
+    response: web.StreamResponse,
+    request: web.Request,
+    telegram_id: int,
+) -> None:
+    """Issue a short-lived HttpOnly HMAC cookie authorizing admin-only JS asset requests."""
+    bot_token = get_settings().BOT_TOKEN
+    if not bot_token:
+        return
+    exp = int(time.time()) + ADMIN_ASSETS_COOKIE_TTL_SEC
+    token = _sign_admin_assets_token(telegram_id, exp, bot_token)
+    is_https = _is_https_request(request)
+    response.set_cookie(
+        ADMIN_ASSETS_COOKIE_NAME,
+        token,
+        max_age=ADMIN_ASSETS_COOKIE_TTL_SEC,
+        path=ADMIN_ASSETS_COOKIE_PATH,
+        httponly=True,
+        secure=is_https,
+        samesite="None" if is_https else "Lax",
+    )
+
+
+def clear_admin_assets_cookie(response: web.StreamResponse, request: web.Request) -> None:
+    """Clear the admin JS asset cookie for non-admin sessions."""
+    if ADMIN_ASSETS_COOKIE_NAME not in request.cookies:
+        return
+    is_https = _is_https_request(request)
+    response.del_cookie(
+        ADMIN_ASSETS_COOKIE_NAME,
+        path=ADMIN_ASSETS_COOKIE_PATH,
+        httponly=True,
+        secure=is_https,
+        samesite="None" if is_https else "Lax",
+    )
+
+
+def has_valid_admin_assets_cookie(request: web.Request) -> bool:
+    """Verify signed admin JS asset cookie against current BOT_TOKEN and ADMIN_IDS."""
+    raw = request.cookies.get(ADMIN_ASSETS_COOKIE_NAME) or ""
+    parts = raw.split(".")
+    if len(parts) != 3:
+        return False
+    tid_raw, exp_raw, sig = parts
+    if not tid_raw.isdigit() or not exp_raw.isdigit() or not sig:
+        return False
+    tid = int(tid_raw)
+    exp = int(exp_raw)
+    if exp <= int(time.time()):
+        return False
+    bot_token = get_settings().BOT_TOKEN
+    if not bot_token:
+        return False
+    expected = _sign_admin_assets_token(tid, exp, bot_token).rsplit(".", 1)[1]
+    if not hmac.compare_digest(sig.encode("utf-8"), expected.encode("utf-8")):
+        return False
+    return bool(is_admin(tid))

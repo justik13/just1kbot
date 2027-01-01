@@ -52,7 +52,11 @@ from bot.miniapp.admin_users_handlers import (
     api_admin_user_token_rotate_handler,
     api_admin_users_handler,
 )
-from bot.miniapp.auth import check_miniapp_asset_rate_limit, check_miniapp_rate_limit
+from bot.miniapp.auth import (
+    check_miniapp_asset_rate_limit,
+    check_miniapp_rate_limit,
+    has_valid_admin_assets_cookie,
+)
 from services.guides_content import GUIDES_DATA_PATH
 from bot.miniapp.handlers_user import (
     api_me_handler,
@@ -108,6 +112,29 @@ _ASSET_CACHE_HEADERS = {
 
 _IMMUTABLE_ASSET_HEADERS = {
     "Cache-Control": "public, max-age=31536000, immutable",
+}
+
+_ADMIN_ONLY_JS_ASSETS = frozenset({
+    "js/admin_labels.js",
+    "js/views/admin_broadcasts.js",
+    "js/views/admin_finances.js",
+    "js/views/admin_overview.js",
+    "js/views/admin_subscription_bi_presets.js",
+    "js/views/admin_subscription_modals.js",
+    "js/views/admin_subscription_order.js",
+    "js/views/admin_users.js",
+    "js/views/node_detail.js",
+    "js/views/nodes.js",
+    "js/views/subscription_settings.js",
+    "js/views/user_detail.js",
+    "js/views/user_detail_actions.js",
+    "js/views/user_detail_history.js",
+})
+
+_PRIVATE_NO_STORE_HEADERS = {
+    "Cache-Control": "private, no-store, no-cache, must-revalidate",
+    "Pragma": "no-cache",
+    "Expires": "0",
 }
 
 
@@ -176,6 +203,7 @@ async def miniapp_asset_handler(request: web.Request) -> web.Response:
     if not rel_path or ".." in rel_path.split("/"):
         return web.Response(status=404, text="Not Found")
 
+    is_admin_asset = False
     if rel_path == "guides_data.json":
         target = GUIDES_DATA_PATH
         if not target.is_file():
@@ -191,13 +219,20 @@ async def miniapp_asset_handler(request: web.Request) -> web.Response:
         target = (FRONTEND_DIR / rel_path).resolve()
         if FRONTEND_DIR not in target.parents or not target.is_file():
             return web.Response(status=404, text="Not Found")
+        canonical_rel = target.relative_to(FRONTEND_DIR).as_posix()
+        if canonical_rel in _ADMIN_ONLY_JS_ASSETS:
+            if not has_valid_admin_assets_cookie(request):
+                return web.Response(status=404, text="Not Found", headers=_PRIVATE_NO_STORE_HEADERS)
+            is_admin_asset = True
 
     content_type = _MIME_TYPES.get(target.suffix.lower())
     if not content_type:
         return web.Response(status=404, text="Not Found")
 
     version_matched = (request.query.get("v") or "").strip() == _MINIAPP_ASSET_VERSION
-    if rel_path.startswith("guides/"):
+    if is_admin_asset:
+        headers = _PRIVATE_NO_STORE_HEADERS
+    elif rel_path.startswith("guides/"):
         headers = {"Cache-Control": "public, max-age=604800"}
     elif version_matched and rel_path != "index.html":
         headers = _IMMUTABLE_ASSET_HEADERS
@@ -208,7 +243,7 @@ async def miniapp_asset_handler(request: web.Request) -> web.Response:
         rewritten = _get_rewritten_text_asset(target)
         is_html = target.suffix.lower() == ".html"
         resp_headers = dict(_NO_CACHE_HEADERS if is_html else headers)
-        if not is_html and not version_matched:
+        if not is_html and not is_admin_asset and not version_matched:
             etag = f'"{_MINIAPP_ASSET_VERSION}"'
             resp_headers["ETag"] = etag
             if_none_match = (request.headers.get("If-None-Match") or "").strip()
