@@ -12,8 +12,8 @@ services:
       # still exercised by the Docker smoke test.
       CI_TEST_MODE: "true"
   caddy:
-    ports:
-      # Expose on 8081 for CI testing
+    ports: !override
+      # Expose only on 8081 for CI testing (avoid binding host 80/443 on runners)
       - "8081:80"
     volumes:
       - ./Caddyfile.ci:/etc/caddy/Caddyfile:ro
