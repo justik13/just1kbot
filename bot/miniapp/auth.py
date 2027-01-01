@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from http.cookies import SimpleCookie
 import logging
 import time
 
@@ -138,6 +139,36 @@ def _sign_admin_assets_token(telegram_id: int, exp: int, bot_token: str) -> str:
     return f"{payload}.{sig}"
 
 
+def _emit_admin_assets_cookie(
+    response: web.StreamResponse,
+    value: str,
+    *,
+    max_age: int,
+    is_https: bool,
+    clear: bool = False,
+) -> None:
+    """Emit admin assets Set-Cookie header with CHIPS Partitioned attribute on HTTPS."""
+    cookie: SimpleCookie = SimpleCookie()
+    cookie[ADMIN_ASSETS_COOKIE_NAME] = value
+    morsel = cookie[ADMIN_ASSETS_COOKIE_NAME]
+    morsel["path"] = ADMIN_ASSETS_COOKIE_PATH
+    morsel["httponly"] = True
+    morsel["max-age"] = "0" if clear else str(max_age)
+    if clear:
+        morsel["expires"] = "Thu, 01 Jan 1970 00:00:00 GMT"
+    if is_https:
+        morsel["secure"] = True
+        morsel["samesite"] = "None"
+    else:
+        morsel["samesite"] = "Lax"
+    header_val = morsel.OutputString()
+    if is_https:
+        # Python 3.12's http.cookies.Morsel rejects "partitioned" as a reserved key;
+        # append CHIPS Partitioned directly so cross-site Telegram WebViews keep the cookie.
+        header_val = f"{header_val}; Partitioned"
+    response.headers.add("Set-Cookie", header_val)
+
+
 def set_admin_assets_cookie(
     response: web.StreamResponse,
     request: web.Request,
@@ -159,15 +190,11 @@ def set_admin_assets_cookie(
     if max_age <= 0:
         return
     token = _sign_admin_assets_token(telegram_id, exp, bot_token)
-    is_https = _is_https_request(request)
-    response.set_cookie(
-        ADMIN_ASSETS_COOKIE_NAME,
+    _emit_admin_assets_cookie(
+        response,
         token,
         max_age=max_age,
-        path=ADMIN_ASSETS_COOKIE_PATH,
-        httponly=True,
-        secure=is_https,
-        samesite="None" if is_https else "Lax",
+        is_https=_is_https_request(request),
     )
 
 
@@ -178,13 +205,12 @@ def clear_admin_assets_cookie(response: web.StreamResponse, request: web.Request
     back to /api/app/me — always emit the clearing Set-Cookie header so demoted
     admins drop any previously stored cookie.
     """
-    is_https = _is_https_request(request)
-    response.del_cookie(
-        ADMIN_ASSETS_COOKIE_NAME,
-        path=ADMIN_ASSETS_COOKIE_PATH,
-        httponly=True,
-        secure=is_https,
-        samesite="None" if is_https else "Lax",
+    _emit_admin_assets_cookie(
+        response,
+        "",
+        max_age=0,
+        is_https=_is_https_request(request),
+        clear=True,
     )
 
 
