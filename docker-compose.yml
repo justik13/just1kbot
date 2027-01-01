@@ -3,8 +3,8 @@
 x-logging: &default-logging
   driver: "json-file"
   options:
-    max-size: "10m"
-    max-file: "3"
+    max-size: "20m"
+    max-file: "5"
 
 # Host uplink MTU is 1448 (tunnel), so bridges must stay below it:
 # with default 1500 large TLS records (e.g. YooKassa api) were silently
