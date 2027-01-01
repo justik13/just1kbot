@@ -59,7 +59,13 @@ from utils.admin import is_admin
 from utils.datetime_helpers import is_permanent_subscription, is_vpn_access_expired, now_utc
 from utils.formatters import format_tg_time
 from utils.links import build_sub_url, get_support_url
-from utils.telegram import EFFECT_LIKE, resolve_bot_username, safe, safe_send_message
+from utils.telegram import (
+    EFFECT_LIKE,
+    resolve_bot_username,
+    safe,
+    safe_send_message,
+    sanitize_reply_markup,
+)
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -74,8 +80,34 @@ async def cancel_start_background_tasks() -> None:
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
 _LAST_START_MESSAGES: TTLCache[int, int] = TTLCache(maxsize=10000, ttl=172800)
-_STATUS_CB_COOLDOWN: TTLCache[int, float] = TTLCache(maxsize=10000, ttl=60)
-_STATUS_CB_COOLDOWN_SEC = 2.0
+_STATUS_CB_COOLDOWN: TTLCache[tuple[int, str], float] = TTLCache(maxsize=10000, ttl=60)
+_STATUS_REFRESH_COOLDOWN_SEC = 2.0
+_STATUS_NAV_COOLDOWN_SEC = 1.0
+_FALLBACK_COOLDOWN: TTLCache[int, float] = TTLCache(maxsize=10000, ttl=60)
+_FALLBACK_COOLDOWN_SEC = 2.0
+_START_CMD_COOLDOWN: TTLCache[int, float] = TTLCache(maxsize=10000, ttl=60)
+_START_CMD_COOLDOWN_SEC = 2.0
+_FALLBACK_INFLIGHT_CHATS: set[int] = set()
+_NON_EDITABLE_TG_MARKERS = (
+    "message can't be edited",
+    "message to edit not found",
+    "message_id_invalid",
+    "there is no text in the message",
+)
+_MSG_EDIT_FAILED_ALERT = "Не удалось обновить, попробуйте позже."
+
+
+def _check_cb_cooldown(uid: int, bucket: str, window_sec: float) -> bool:
+    """Return True if action is allowed, False if throttled."""
+    if not uid:
+        return True
+    now_m = time.monotonic()
+    key = (uid, bucket)
+    last_ts = _STATUS_CB_COOLDOWN.get(key)
+    if last_ts is not None and (now_m - last_ts) < window_sec:
+        return False
+    _STATUS_CB_COOLDOWN[key] = now_m
+    return True
 
 
 async def _safe_delete_message(bot, chat_id: int, message_id: int) -> None:
@@ -279,11 +311,6 @@ async def cmd_start(message: Message) -> None:
     if not message.from_user or not message.chat:
         return
 
-    await _safe_delete_message(message.bot, message.chat.id, message.message_id)
-    prev_msg_id = _LAST_START_MESSAGES.pop(message.chat.id, None)
-    if prev_msg_id:
-        await _safe_delete_message(message.bot, message.chat.id, prev_msg_id)
-
     tg_user = message.from_user
     command_args = ""
     if message.text:
@@ -292,6 +319,18 @@ async def cmd_start(message: Message) -> None:
             command_args = parts[1]
     ref_id = parse_referral_id(command_args)
     gift_token = parse_ny_gift_token(command_args)
+
+    if not gift_token:
+        now_m = time.monotonic()
+        last_start_ts = _START_CMD_COOLDOWN.get(message.chat.id)
+        if last_start_ts is not None and (now_m - last_start_ts) < _START_CMD_COOLDOWN_SEC:
+            return
+        _START_CMD_COOLDOWN[message.chat.id] = now_m
+
+    await _safe_delete_message(message.bot, message.chat.id, message.message_id)
+    prev_msg_id = _LAST_START_MESSAGES.pop(message.chat.id, None)
+    if prev_msg_id:
+        await _safe_delete_message(message.bot, message.chat.id, prev_msg_id)
 
     has_discount = False
     mtproto_url = None
@@ -493,20 +532,31 @@ async def cmd_fallback(message: Message) -> None:
     if not message.from_user or not message.chat:
         return
 
-    prev_msg_id = _LAST_START_MESSAGES.get(message.chat.id)
-
-    kb = await _build_fallback_keyboard(message.from_user.id)
-    sent = await safe_send_message(
-        message.bot,
-        message.chat.id,
-        texts.START_FALLBACK_MESSAGE,
-        reply_markup=kb,
-    )
-    new_msg_id = sent if isinstance(sent, int) else getattr(sent, "message_id", None)
-    if new_msg_id:
-        _LAST_START_MESSAGES[message.chat.id] = new_msg_id
-        if prev_msg_id and prev_msg_id != new_msg_id:
-            await _safe_delete_message(message.bot, message.chat.id, prev_msg_id)
+    chat_id = message.chat.id
+    now_m = time.monotonic()
+    last_ts = _FALLBACK_COOLDOWN.get(chat_id)
+    if last_ts is not None and (now_m - last_ts) < _FALLBACK_COOLDOWN_SEC:
+        return
+    if chat_id in _FALLBACK_INFLIGHT_CHATS:
+        return
+    _FALLBACK_COOLDOWN[chat_id] = now_m
+    _FALLBACK_INFLIGHT_CHATS.add(chat_id)
+    try:
+        prev_msg_id = _LAST_START_MESSAGES.get(chat_id)
+        kb = await _build_fallback_keyboard(message.from_user.id)
+        sent = await safe_send_message(
+            message.bot,
+            chat_id,
+            texts.START_FALLBACK_MESSAGE,
+            reply_markup=kb,
+        )
+        new_msg_id = sent if isinstance(sent, int) else getattr(sent, "message_id", None)
+        if new_msg_id:
+            _LAST_START_MESSAGES[chat_id] = new_msg_id
+            if prev_msg_id and prev_msg_id != new_msg_id:
+                await _safe_delete_message(message.bot, chat_id, prev_msg_id)
+    finally:
+        _FALLBACK_INFLIGHT_CHATS.discard(chat_id)
 
 
 async def _build_start_message_and_kb(
@@ -569,22 +619,34 @@ async def _edit_or_send_message(
     text_html: str,
     reply_markup,
 ) -> str:
-    """Edit the existing message in place; fall back to sending a new one only if Telegram rejects editing.
+    """Edit the existing message in place; replace only when Telegram permanently forbids editing.
 
-    Returns: "edited", "not_modified", or "sent".
+    Returns: "edited", "not_modified", "sent", or "failed".
     """
+    clean_markup = sanitize_reply_markup(reply_markup)
     msg = callback.message
+    should_fallback_send = not isinstance(msg, Message)
+
     if isinstance(msg, Message):
         try:
-            await msg.edit_text(text_html, reply_markup=reply_markup, parse_mode="HTML")
+            await msg.edit_text(text_html, reply_markup=clean_markup, parse_mode="HTML")
             return "edited"
         except TelegramBadRequest as exc:
             err_low = str(exc).lower()
             if "message is not modified" in err_low:
                 return "not_modified"
-            logger.debug("Fallback to send after edit_text error: %s", exc)
+            if any(marker in err_low for marker in _NON_EDITABLE_TG_MARKERS):
+                should_fallback_send = True
+                logger.debug("Fallback to send after non-editable TelegramBadRequest: %s", exc)
+            else:
+                logger.warning("edit_text failed with TelegramBadRequest (no fallback send): %s", exc)
+                return "failed"
         except Exception as exc:
-            logger.debug("Fallback to send after unexpected edit_text error: %s", exc)
+            logger.warning("edit_text transient/unexpected error (no fallback send): %s", exc)
+            return "failed"
+
+    if not should_fallback_send:
+        return "failed"
 
     chat_id = getattr(getattr(msg, "chat", None), "id", None)
     if chat_id is None and callback.from_user is not None:
@@ -595,15 +657,15 @@ async def _edit_or_send_message(
             callback.bot,
             chat_id,
             text_html,
-            reply_markup=reply_markup,
+            reply_markup=clean_markup,
         )
         new_msg_id = sent if isinstance(sent, int) else getattr(sent, "message_id", None)
         if new_msg_id:
             _LAST_START_MESSAGES[chat_id] = new_msg_id
             if old_msg_id and old_msg_id != new_msg_id:
                 await _safe_delete_message(callback.bot, chat_id, old_msg_id)
-        return "sent"
-    return "not_modified"
+            return "sent"
+    return "failed"
 
 
 @router.callback_query(F.data == "servers_status_back")
@@ -612,6 +674,11 @@ async def cb_servers_status_back(callback: CallbackQuery) -> None:
     if not callback.from_user:
         with contextlib.suppress(Exception):
             await callback.answer()
+        return
+
+    if not _check_cb_cooldown(callback.from_user.id, "nav", _STATUS_NAV_COOLDOWN_SEC):
+        with contextlib.suppress(Exception):
+            await callback.answer("Слишком часто — попробуйте через секунду.", show_alert=False)
         return
 
     try:
@@ -639,9 +706,12 @@ async def cb_servers_status_back(callback: CallbackQuery) -> None:
             await callback.answer("Не удалось вернуться в меню. Нажмите /start.", show_alert=False)
         return
 
-    await _edit_or_send_message(callback, msg_text, kb)
+    outcome = await _edit_or_send_message(callback, msg_text, kb)
     with contextlib.suppress(Exception):
-        await callback.answer()
+        if outcome == "failed":
+            await callback.answer(_MSG_EDIT_FAILED_ALERT, show_alert=False)
+        else:
+            await callback.answer()
 
 
 @router.callback_query(F.data.in_({"servers_status", "servers_status_refresh"}))
@@ -649,14 +719,12 @@ async def cb_servers_status(callback: CallbackQuery) -> None:
     """Show or refresh sanitized server status by editing the current message in place."""
     is_refresh = (callback.data or "") == "servers_status_refresh"
     uid = callback.from_user.id if callback.from_user else 0
-    now_m = time.monotonic()
-    if is_refresh and uid:
-        last_ts = _STATUS_CB_COOLDOWN.get(uid)
-        if last_ts is not None and (now_m - last_ts) < _STATUS_CB_COOLDOWN_SEC:
-            with contextlib.suppress(Exception):
-                await callback.answer("Данные актуальны, обновляются раз в 15 с.", show_alert=False)
-            return
-        _STATUS_CB_COOLDOWN[uid] = now_m
+    bucket = "refresh" if is_refresh else "nav"
+    window = _STATUS_REFRESH_COOLDOWN_SEC if is_refresh else _STATUS_NAV_COOLDOWN_SEC
+    if not _check_cb_cooldown(uid, bucket, window):
+        with contextlib.suppress(Exception):
+            await callback.answer("Слишком часто — попробуйте через пару секунд.", show_alert=False)
+        return
 
     try:
         async with session_scope() as session:
@@ -665,13 +733,15 @@ async def cb_servers_status(callback: CallbackQuery) -> None:
     except Exception as exc:
         logger.warning("Failed to build servers status for bot user: %s", exc)
         with contextlib.suppress(Exception):
-            await callback.answer("Не удалось получить статус. Попробуйте позже.", show_alert=False)
+            await callback.answer(_MSG_EDIT_FAILED_ALERT, show_alert=False)
         return
 
     kb = build_servers_status_inline_keyboard(build_miniapp_url({"tab": "status"}))
     outcome = await _edit_or_send_message(callback, text_html, kb)
     with contextlib.suppress(Exception):
-        if is_refresh and outcome == "not_modified":
+        if outcome == "failed":
+            await callback.answer(_MSG_EDIT_FAILED_ALERT, show_alert=False)
+        elif is_refresh and outcome == "not_modified":
             await callback.answer("Данные актуальны (кэш 15 с).")
         elif is_refresh:
             await callback.answer("Статус обновлён")
@@ -689,9 +759,17 @@ async def cb_legacy_fallback(callback: CallbackQuery) -> None:
         except Exception as exc:
             logger.debug("Ignored legacy callback.answer error: %s", exc)
         return
+    uid = callback.from_user.id if callback.from_user else 0
+    if not _check_cb_cooldown(uid, "legacy", _FALLBACK_COOLDOWN_SEC):
+        with contextlib.suppress(Exception):
+            await callback.answer("Слишком часто — попробуйте через пару секунд.", show_alert=False)
+        return
     kb = await _build_fallback_keyboard(callback.from_user.id if callback.from_user else None)
+    outcome = await _edit_or_send_message(callback, texts.START_FALLBACK_MESSAGE, kb)
     try:
-        await callback.answer("Меню обновлено. Откройте кабинет.", show_alert=False)
+        if outcome == "failed":
+            await callback.answer(_MSG_EDIT_FAILED_ALERT, show_alert=False)
+        else:
+            await callback.answer("Меню обновлено. Откройте кабинет.", show_alert=False)
     except Exception as exc:
         logger.debug("Legacy fallback callback.answer error: %s", exc)
-    await _edit_or_send_message(callback, texts.START_FALLBACK_MESSAGE, kb)
