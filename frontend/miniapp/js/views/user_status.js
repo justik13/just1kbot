@@ -2,9 +2,9 @@ import { api } from "../api.js?v=2.8.0";
 import {
     escapeHtml,
     formatRelativeTime,
+    parseDate,
     renderFlagHtml,
     safeFormatDate,
-    showToast,
 } from "../ui.js?v=2.8.0";
 
 const _STATUS_ICONS = {
@@ -57,19 +57,78 @@ function _formatPct(val, winKey, observedUnits) {
     return pctText;
 }
 
+function _pluralRu(n, one, few, many) {
+    const abs = Math.abs(n) % 100;
+    const last = abs % 10;
+    if (abs > 10 && abs < 20) return many;
+    if (last > 1 && last < 5) return few;
+    if (last === 1) return one;
+    return many;
+}
+
+function _formatUpdatedLabel(iso, nowMs = Date.now()) {
+    if (!iso) return "";
+    const d = parseDate(iso);
+    if (!d) return "";
+    const diffSec = Math.floor((nowMs - d.getTime()) / 1000);
+    if (diffSec <= -120) return `Обновлено ${formatRelativeTime(iso, nowMs)}`;
+    if (diffSec < 1) return "Обновлено только что";
+    if (diffSec < 60) {
+        return `Обновлено ${diffSec} ${_pluralRu(diffSec, "секунду", "секунды", "секунд")} назад`;
+    }
+    return `Обновлено ${formatRelativeTime(iso, nowMs)}`;
+}
+
 export function renderUserStatusView(body, state, onBack) {
+    if (typeof body._statusCleanup === "function") {
+        body._statusCleanup();
+    }
     if (!state.statusRange) state.statusRange = "30d";
     if (!state.statusSelectedBar) state.statusSelectedBar = {};
 
+    const _AUTO_REFRESH_INTERVAL_MS = 120_000;
     let statusData = null;
     let loadError = "";
-    let loading = true;
-    let lastRefreshAt = 0;
-    const _REFRESH_COOLDOWN_MS = 2000;
+    let loading = false;
+    let lastFetchAt = 0;
     let pendingFocusBar = null;
+    let disposed = false;
+    let tickTimerId = null;
+
+    const cleanup = () => {
+        if (disposed) return;
+        disposed = true;
+        if (tickTimerId !== null) {
+            clearInterval(tickTimerId);
+            tickTimerId = null;
+        }
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        if (body._statusCleanup === cleanup) {
+            delete body._statusCleanup;
+        }
+    };
+    body._statusCleanup = cleanup;
+
+    const handleBack = () => {
+        cleanup();
+        onBack();
+    };
+
+    const updateFooterLabel = () => {
+        if (disposed || !body.isConnected || state.tab !== "status") return;
+        const labelEl = body.querySelector("#statusUpdatedLabel");
+        if (!labelEl) return;
+        const text = _formatUpdatedLabel(statusData && statusData.updated_at);
+        if (labelEl.textContent !== text) {
+            labelEl.textContent = text;
+        }
+    };
 
     const renderContent = () => {
-        if (!body.isConnected || state.tab !== "status") return;
+        if (disposed || !body.isConnected || state.tab !== "status") {
+            cleanup();
+            return;
+        }
 
         const winKey = state.statusRange === "24h" ? "24h" : "30d";
         const headerHtml = `
@@ -84,7 +143,7 @@ export function renderUserStatusView(body, state, onBack) {
 
         if (loading && !statusData) {
             body.innerHTML = `${headerHtml}<section class="card card-center"><div class="muted">Загрузка статуса...</div></section>`;
-            body.querySelector("#statusBackBtn")?.addEventListener("click", onBack);
+            body.querySelector("#statusBackBtn")?.addEventListener("click", handleBack);
             return;
         }
 
@@ -97,8 +156,8 @@ export function renderUserStatusView(body, state, onBack) {
                     <button id="statusRefreshBtn" type="button" class="btn btn-primary btn-sm">Повторить</button>
                 </section>
             `;
-            body.querySelector("#statusBackBtn")?.addEventListener("click", onBack);
-            body.querySelector("#statusRefreshBtn")?.addEventListener("click", () => void fetchStatus(true));
+            body.querySelector("#statusBackBtn")?.addEventListener("click", handleBack);
+            body.querySelector("#statusRefreshBtn")?.addEventListener("click", () => void fetchStatus({ silent: false }));
             return;
         }
 
@@ -111,7 +170,7 @@ export function renderUserStatusView(body, state, onBack) {
             return Array.isArray(bars) && bars.some((b) => b.st === "empty");
         });
         const leftLbl = winKey === "24h" ? "24 ч назад" : "30 дн. назад";
-        const updatedText = data.updated_at ? `Обновлено ${formatRelativeTime(data.updated_at)}` : "";
+        const updatedText = _formatUpdatedLabel(data.updated_at);
 
         const rowsHtml = items.length
             ? items.map((it) => {
@@ -223,12 +282,11 @@ export function renderUserStatusView(body, state, onBack) {
             </section>
 
             <div class="status-footer-row">
-                <span class="muted" style="font-size:12px;">${escapeHtml(updatedText ? `${updatedText} · кэш 15 с` : "Кэш 15 с")}</span>
-                <button id="statusRefreshBtn" type="button" class="btn btn-sm" ${loading ? "disabled" : ""}>${loading ? "Обновляю..." : "Обновить"}</button>
+                <span id="statusUpdatedLabel" class="muted" style="font-size:12px;">${escapeHtml(updatedText)}</span>
             </div>
         `;
 
-        body.querySelector("#statusBackBtn")?.addEventListener("click", onBack);
+        body.querySelector("#statusBackBtn")?.addEventListener("click", handleBack);
         body.querySelectorAll("[data-status-range]").forEach((btn) => {
             btn.addEventListener("click", () => {
                 const nextRange = btn.dataset.statusRange === "24h" ? "24h" : "30d";
@@ -252,8 +310,6 @@ export function renderUserStatusView(body, state, onBack) {
                 renderContent();
             });
         });
-        body.querySelector("#statusRefreshBtn")?.addEventListener("click", () => void fetchStatus(true));
-
         if (pendingFocusBar) {
             const { rowKey, idx } = pendingFocusBar;
             pendingFocusBar = null;
@@ -264,30 +320,68 @@ export function renderUserStatusView(body, state, onBack) {
         }
     };
 
-    const fetchStatus = async (isManual = false) => {
-        if (loading) return;
-        const nowMs = Date.now();
-        if (isManual && (nowMs - lastRefreshAt) < _REFRESH_COOLDOWN_MS) {
-            showToast("Данные актуальны, попробуйте через пару секунд", "warn");
-            return;
-        }
-        lastRefreshAt = nowMs;
+    const fetchStatus = async ({ silent = false } = {}) => {
+        if (disposed || loading) return;
         loading = true;
         loadError = "";
-        renderContent();
+        lastFetchAt = Date.now();
+        if (!silent) {
+            renderContent();
+        }
+        let hasNewData = false;
         try {
-            statusData = await api.getServersStatus();
+            const nextData = await api.getServersStatus();
+            if (disposed || !body.isConnected || state.tab !== "status") {
+                cleanup();
+                return;
+            }
+            statusData = nextData;
+            hasNewData = true;
+            lastFetchAt = Date.now();
         } catch (err) {
-            loadError = (err && err.message) || "Не удалось обновить статус";
-            if (statusData) {
-                showToast(loadError, "error");
+            if (disposed || !body.isConnected || state.tab !== "status") {
+                cleanup();
+                return;
+            }
+            lastFetchAt = Date.now();
+            if (!statusData) {
+                loadError = (err && err.message) || "Не удалось обновить статус";
             }
         } finally {
             loading = false;
-            renderContent();
+            if (!disposed && body.isConnected && state.tab === "status") {
+                if (!silent || hasNewData || loadError) {
+                    renderContent();
+                }
+            } else {
+                cleanup();
+            }
         }
     };
 
-    loading = false;
-    void fetchStatus(false);
+    const onVisibilityChange = () => {
+        if (disposed || !body.isConnected || state.tab !== "status") {
+            cleanup();
+            return;
+        }
+        if (document.hidden) return;
+        updateFooterLabel();
+        if (!loading && (Date.now() - lastFetchAt) >= _AUTO_REFRESH_INTERVAL_MS) {
+            void fetchStatus({ silent: true });
+        }
+    };
+
+    tickTimerId = window.setInterval(() => {
+        if (disposed || !body.isConnected || state.tab !== "status") {
+            cleanup();
+            return;
+        }
+        updateFooterLabel();
+        if (!document.hidden && !loading && (Date.now() - lastFetchAt) >= _AUTO_REFRESH_INTERVAL_MS) {
+            void fetchStatus({ silent: true });
+        }
+    }, 1000);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    void fetchStatus({ silent: false });
 }
