@@ -678,20 +678,29 @@ async def _log_ny_gift_click(
     from services.audit_service import AuditService
 
     token_prefix = token[:6]
-    existing_click = await session.scalar(
-        select(AuditLog.id)
-        .where(
-            AuditLog.action == AdminAuditAction.NY_GIFT_CLICK,
-            AuditLog.target_type == "ny_event_gift",
-            AuditLog.target_id == recipient_user_id,
-            AuditLog.details["event_key"].astext == NY_EVENT_KEY,
-            AuditLog.details["token_prefix"].astext == token_prefix,
-            AuditLog.details["status"].astext == status,
+    existing_details = (
+        await session.scalars(
+            select(AuditLog.details).where(
+                AuditLog.action == AdminAuditAction.NY_GIFT_CLICK,
+                AuditLog.target_type == "ny_event_gift",
+                AuditLog.target_id == recipient_user_id,
+            )
         )
-        .limit(1)
-    )
-    if existing_click is not None:
-        return
+    ).all()
+    for raw_details in existing_details:
+        if not raw_details:
+            continue
+        try:
+            meta = json.loads(raw_details)
+        except (TypeError, ValueError):
+            continue
+        if (
+            isinstance(meta, dict)
+            and meta.get("event_key") == NY_EVENT_KEY
+            and meta.get("token_prefix") == token_prefix
+            and meta.get("status") == status
+        ):
+            return
 
     await AuditService.log_action(
         session,
