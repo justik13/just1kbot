@@ -26,7 +26,8 @@
 - `bot/` — слой интерфейсов:
   - `bot/main.py` — сборка `Bot`/`Dispatcher`, `aiohttp.web.Application`, middleware, `HealthcheckAccessLogger`, graceful shutdown и отмена фоновых задач;
   - `bot/handlers/` — Telegram-вход (`start.py`, `notifications.py`), вебхуки и `/health` (`webhook.py`), фиды подписок и лендинг (`vless_web.py`, `white_internet_web.py`);
-  - `bot/keyboards/` — inline-клавиатуры (`start.py`, `notifications.py`);
+  - `bot/assets/banners/` — обложки для `RichMessage` в Telegram (`start.jpg`, `referral.jpg`, `status.jpg`, `cabinet.jpg`);
+  - `bot/keyboards/` — клавиатуры и билдеры `RichMessage` (`start.py`, `rich_ui.py`, `notifications.py`);
   - `bot/middlewares/correlation.py` — `request_id` и безопасное мета-логирование Telegram-апдейтов без тела сообщений;
   - `bot/miniapp/` — роутер и статика (`routes.py`), авторизация/лимиты (`auth.py`), Pydantic-схемы (`schemas.py`), хендлеры пользователя и идентификации `/api/app/me` (`handlers_user.py`) и админки (`admin_common.py`, `admin_nodes_handlers.py`, `admin_ops_handlers.py`, `admin_users_handlers.py`, `admin_user_adjust_handlers.py`);
   - `bot/templates/vless_landing/` и `bot/templates/vless_landing_status.html` — SSR-лендинг подписок и медиа-ассеты (`assets/`);
@@ -41,7 +42,7 @@
 ## 3. Точки входа, основные потоки и контракт `just1kbot` ↔ `just1knode`
 
 ### Telegram-бот
-- `bot/handlers/start.py`: `/start` (включая `ref_<id>` и гостевой пропуск `nygift_<token>`) проводит онбординг (`SubscriptionService.process_onboarding`), при наличии `nygift_<token>` активирует 7-дневный Standard-пропуск для нового участника (`ny_event_service.claim_friend_gift_pass`), формирует краткую сводку баланса/подписок/реферального уровня и отдаёт inline-кнопки: Mini App (`/app`), админку (`/app?mode=admin` для `ADMIN_IDS`), реферальный шеринг и опциональный MTProto-прокси из `system_settings` (`mtproto_proxy_url`). В `bot/main.py` выставляется `MenuButtonWebApp` на `/app`.
+- `bot/handlers/start.py`: `/start` (включая `ref_<id>` и гостевой пропуск `nygift_<token>`) проводит онбординг (`SubscriptionService.process_onboarding`), при наличии `nygift_<token>` активирует 7-дневный Standard-пропуск для нового участника (`ny_event_service.claim_friend_gift_pass`), формирует `RichMessage`-карточку (`bot/keyboards/rich_ui.py`, с обложками из `bot/assets/banners/`, кэшем `file_id` в памяти и автоматическим откатом на HTML + `InlineKeyboardMarkup`) со сводкой баланса/подписок/реферального уровня и кнопками: Mini App (`/app`), админку (`/app?mode=admin` для `ADMIN_IDS`), реферальный шеринг и опциональный MTProto-прокси из `system_settings` (`mtproto_proxy_url`). В `bot/main.py` выставляется `MenuButtonWebApp` на `/app`.
 - Все необработанные сообщения и legacy-callback'и падают в fallback-хендлеры `start.py`, направляющие в Mini App.
 
 ### Mini App и JSON API

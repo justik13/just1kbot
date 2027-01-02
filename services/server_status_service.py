@@ -39,7 +39,7 @@ from database.repositories.system_settings_repo import (
     get_system_setting,
     set_system_setting,
 )
-from utils.datetime_helpers import MSK_TZ, now_utc
+from utils.datetime_helpers import MSK_TZ, now_utc, parse_iso_datetime as _parse_iso_dt
 
 logger = logging.getLogger(__name__)
 
@@ -454,17 +454,6 @@ def _build_infra_item(ru_states: list[str], eu_states: list[str]) -> dict[str, A
         "label": label,
         "emoji": emoji,
     }
-
-
-def _parse_iso_dt(raw: object, *, naive_tz: timezone = timezone.utc) -> datetime | None:
-    text = str(raw or "").strip()
-    if not text:
-        return None
-    try:
-        dt = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
-        return dt if dt.tzinfo is not None else dt.replace(tzinfo=naive_tz)
-    except ValueError:
-        return None
 
 
 def _format_updated_msk(iso_raw: object) -> str:
