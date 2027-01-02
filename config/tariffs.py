@@ -12,8 +12,6 @@ from config.constants import (
     STANDARD_MAX_DEVICES,
     STANDARD_MIN_DEVICES,
     STANDARD_PLANS,
-    STANDARD_PLANS_EFFECTIVE_AT,
-    STANDARD_PLANS_NEXT,
     WHITE_INTERNET_BASE_DURATION_DAYS,
     WHITE_INTERNET_BASE_PRICE_RUB,
     WHITE_INTERNET_BASE_TRAFFIC_BYTES,
@@ -28,12 +26,7 @@ from utils.datetime_helpers import is_permanent_subscription, now_utc
 def get_active_standard_plans(
     now: datetime | None = None,
 ) -> dict[int, tuple[int, int]]:
-    """Return active Standard pricing table for the given timestamp (default: now UTC)."""
-    ref = now or now_utc()
-    if ref.tzinfo is None:
-        ref = ref.replace(tzinfo=timezone.utc)
-    if ref >= STANDARD_PLANS_EFFECTIVE_AT:
-        return STANDARD_PLANS_NEXT
+    """Return active Standard pricing table."""
     return STANDARD_PLANS
 
 

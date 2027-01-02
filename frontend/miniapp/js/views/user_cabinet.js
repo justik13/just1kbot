@@ -1132,13 +1132,6 @@ function _renderTariffsTab(body, d, reload, root) {
 
     const stdMin7 = _calcStdPrice(d, 2, 7);
     const stdMin30 = _calcStdPrice(d, 2, 30);
-    const stdNextPricing = pricing.standard_next_pricing || null;
-    const stdNextMin30 = stdNextPricing && stdNextPricing.min_30d_rub != null
-        ? Number(stdNextPricing.min_30d_rub)
-        : null;
-    const stdNextLabel = stdNextPricing && stdNextPricing.effective_label
-        ? String(stdNextPricing.effective_label).trim()
-        : "с 8 января";
     const { isStdGrace, graceHoursLeft } = _getStdGraceInfo(d, std);
     const stdExpStr = safeFormatDate(std.expires_at);
     const wiExpStr = safeFormatDate(wi.expires_at);
@@ -1239,11 +1232,6 @@ function _renderTariffsTab(body, d, reload, root) {
                 <li>Без ограничений по трафику, от 2 до 10 устройств</li>
                 <li>Скидка при оплате на 90 дней</li>
             </ul>
-            ${stdNextMin30 && !(std.active && stdIsPermanent) ? `
-                <div class="notice-box notice-info notice-compact">
-                    <span>${escapeHtml(stdNextLabel.charAt(0).toUpperCase() + stdNextLabel.slice(1))} «Стандарт» обновится: от <strong>${stdNextMin30} ₽ / 30 дн.</strong>${promoActive && promoEndsLabel ? (std.active ? ` ${escapeHtml(promoEndsLabel.charAt(0).toUpperCase() + promoEndsLabel.slice(1))} можно продлить по старым ценам со скидкой −${promoPct}%.` : ` ${escapeHtml(promoEndsLabel.charAt(0).toUpperCase() + promoEndsLabel.slice(1))} действует скидка −${promoPct}% от текущих цен.`) : ""}</span>
-                </div>
-            ` : ""}
             ${std.active ? `
                 ${!promoActive && welcomeDiscountEligible ? `
                     <div class="notice-box notice-info notice-compact">

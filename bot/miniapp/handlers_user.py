@@ -38,8 +38,6 @@ from config.constants import (
     REFERRAL_ACTIVE_MIN_TOPUP_RUB,
     REFERRAL_TIERS,
     REFERRAL_WELCOME_DISCOUNT_PERCENT,
-    STANDARD_PLANS_EFFECTIVE_AT,
-    STANDARD_PLANS_NEXT,
     VPN_ACCESS_GRACE_HOURS,
     WHITE_INTERNET_BASE_PRICE_RUB,
     WHITE_INTERNET_BASE_TRAFFIC_BYTES,
@@ -584,20 +582,6 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                     str(days): {"base_rub": int(base), "step_rub": int(step)}
                     for days, (base, step) in sorted(get_active_standard_plans(now).items())
                 },
-                "standard_next_pricing": (
-                    {
-                        "effective_at": STANDARD_PLANS_EFFECTIVE_AT.isoformat(),
-                        "effective_label": "с 8 января",
-                        "min_7d_rub": int(STANDARD_PLANS_NEXT[7][0]),
-                        "min_30d_rub": int(STANDARD_PLANS_NEXT[30][0]),
-                        "plans": {
-                            str(days): {"base_rub": int(base), "step_rub": int(step)}
-                            for days, (base, step) in sorted(STANDARD_PLANS_NEXT.items())
-                        },
-                    }
-                    if now < STANDARD_PLANS_EFFECTIVE_AT
-                    else None
-                ),
                 "wi_base_price_rub": int(WHITE_INTERNET_BASE_PRICE_RUB),
                 "wi_base_traffic_gb": max(1, int(WHITE_INTERNET_BASE_TRAFFIC_BYTES // (1024**3))),
                 "wi_extra_device_price_rub": int(WHITE_INTERNET_EXTRA_DEVICE_PRICE_RUB),
