@@ -46,6 +46,36 @@ function _chipClass(state) {
     return "chip-muted";
 }
 
+let _regionNamesRu = null;
+try {
+    if (typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function") {
+        _regionNamesRu = new Intl.DisplayNames(["ru"], { type: "region" });
+    }
+} catch {
+    _regionNamesRu = null;
+}
+
+function _formatStatusName(rawName, countryCode) {
+    const name = String(rawName || "").trim();
+    const cc = String(countryCode || "").trim().toUpperCase();
+    if (_regionNamesRu && /^[A-Z]{2}$/.test(cc) && name) {
+        const suffixMatch = name === cc
+            ? ""
+            : (name.match(new RegExp(`^${cc}(\\s+#\\d+)$`))?.[1] ?? null);
+        if (suffixMatch !== null) {
+            try {
+                const localized = _regionNamesRu.of(cc);
+                if (localized && localized.toUpperCase() !== cc) {
+                    return `${localized}${suffixMatch}`;
+                }
+            } catch {
+                // Keep raw name fallback
+            }
+        }
+    }
+    return name || "Локация";
+}
+
 function _formatPct(val, winKey, observedUnits) {
     const num = Number(val);
     const pctText = Number.isFinite(num)
@@ -179,6 +209,7 @@ export function renderUserStatusView(body, state, onBack) {
                     ? `${it.last_incident.active ? "Текущий сбой" : "Последний сбой"}: ${it.last_incident.text}`
                     : (hasEmptyBars ? "Наблюдение начато недавно" : `Сбоев за ${winKey === "24h" ? "24 ч" : "30 дн."} не было`);
                 const detailLine = hasSel ? bars[selIdx].label : lastIncText;
+                const displayName = _formatStatusName(it.name, it.country_code);
                 const flagSource = it.country_code || (it.kind === "infra" ? "\u{1F310}" : it.flag || "");
                 const icon = _STATUS_ICONS[it.state] || _STATUS_ICONS.maintenance;
 
@@ -187,18 +218,18 @@ export function renderUserStatusView(body, state, onBack) {
                         <div class="status-service-head">
                             <span class="status-service-title">
                                 ${renderFlagHtml(flagSource, 20)}
-                                <span class="status-service-name">${escapeHtml(it.name || "Локация")}</span>
+                                <span class="status-service-name">${escapeHtml(displayName)}</span>
                             </span>
                             <span class="chip ${_chipClass(it.state)}">${icon}<span>${escapeHtml(it.label || "")}</span></span>
                         </div>
-                        <div class="uptime-bars" role="group" aria-label="${escapeHtml(`История доступности: ${it.name || "Локация"}`)}">
+                        <div class="uptime-bars" role="group" aria-label="${escapeHtml(`История доступности: ${displayName}`)}">
                             ${bars.map((b, idx) => `
                                 <button
                                     type="button"
                                     class="uptime-bar is-${escapeHtml(b.st || "empty")}"
                                     data-bar-row="${escapeHtml(key)}"
                                     data-bar-idx="${idx}"
-                                    aria-label="${escapeHtml(`${it.name || "Локация"}: ${b.label || ""}`)}"
+                                    aria-label="${escapeHtml(`${displayName}: ${b.label || ""}`)}"
                                     aria-pressed="${selIdx === idx ? "true" : "false"}"
                                 ></button>
                             `).join("")}
@@ -216,6 +247,7 @@ export function renderUserStatusView(body, state, onBack) {
 
         const recentHtml = recent.length
             ? recent.map((inc) => {
+                const displayName = _formatStatusName(inc.name, inc.country_code);
                 const flagSource = inc.country_code || "\u{1F310}";
                 const icon = _STATUS_ICONS[inc.state] || _STATUS_ICONS.ok;
                 const exactTime = inc.started_at ? safeFormatDate(inc.started_at) : "";
@@ -224,7 +256,7 @@ export function renderUserStatusView(body, state, onBack) {
                         <div class="status-event-head">
                             <span class="status-service-title">
                                 ${renderFlagHtml(flagSource, 18)}
-                                <span class="status-service-name">${escapeHtml(inc.name || "Локация")}</span>
+                                <span class="status-service-name">${escapeHtml(displayName)}</span>
                             </span>
                             <span class="chip ${_chipClass(inc.state)}">${icon}<span>${escapeHtml(inc.note || "")}</span></span>
                         </div>

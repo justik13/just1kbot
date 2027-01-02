@@ -42,6 +42,7 @@ from database.repositories.servers_repo import (
 )
 from database.connection import queue_post_commit_task, session_scope
 from services.audit_service import AuditService
+from utils.formatters import country_code_to_flag as country_code_to_flag
 from services.workers.node_monitor import (
     _build_v2_extra_patch,
     _has_effective_eu_bridge_cfg_change,
@@ -101,18 +102,6 @@ def _derive_default_name(api_url: str, status_data: dict | None, role: str | Non
     host = urlparse(api_url).hostname or "node"
     prefix = role.upper() if role else "NODE"
     return f"{prefix}-{host}"[:120]
-
-
-def country_code_to_flag(code: str | None) -> str:
-    """Convert 2-letter ISO country code into emoji flag."""
-    if not code:
-        return ""
-    clean = str(code).strip().upper()
-    if clean == "UK":
-        clean = "GB"
-    if len(clean) == 2 and clean.isalpha():
-        return "".join(chr(127397 + ord(c)) for c in clean)
-    return ""
 
 
 async def _fetch_ip_geo_info(ip: str) -> dict[str, str]:
@@ -370,13 +359,21 @@ def _get_refresh_lock() -> asyncio.Lock:
 async def _execute_refresh_nodes() -> dict[str, Any]:
     async with session_scope() as session:
         servers = await get_all_servers(session)
-        targets: list[tuple[int, str, str | None, str]] = []
+        targets: list[tuple[int, str, str | None, str, bool, str]] = []
         for s in servers:
             if not s.is_active:
                 continue
             probe_url = get_server_xray_api_url(s)
             if probe_url and s.api_key:
-                targets.append((int(s.id), str(probe_url), s.api_url, str(s.api_key)))
+                extra_snap = s.extra_data if isinstance(s.extra_data, dict) else {}
+                needs_country_ru = (
+                    get_server_role(s) == "exit_node"
+                    and not str(extra_snap.get("country_name_ru") or "").strip()
+                )
+                existing_ip = str(extra_snap.get("ip") or "").strip()
+                targets.append(
+                    (int(s.id), str(probe_url), s.api_url, str(s.api_key), needs_country_ru, existing_ip)
+                )
 
     if not targets:
         async with session_scope() as session:
@@ -392,42 +389,63 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
 
     target_snapshots = {
         sid: (probe_url, raw_api_url, key)
-        for sid, probe_url, raw_api_url, key in targets
+        for sid, probe_url, raw_api_url, key, _need_geo, _ip in targets
     }
     sem = asyncio.Semaphore(6)
 
     async def _probe_one(
-        client: XrayNodeClient, server_id: int, probe_url: str, api_key: str
-    ) -> tuple[int, bool, dict[str, Any] | None, dict[str, Any] | None]:
+        client: XrayNodeClient,
+        server_id: int,
+        probe_url: str,
+        api_key: str,
+        needs_country_ru: bool,
+        existing_ip: str,
+    ) -> tuple[int, bool, dict[str, Any] | None, dict[str, Any] | None, str]:
         async with sem:
             try:
                 if not await is_safe_url(probe_url):
-                    return server_id, False, None, None
+                    return server_id, False, None, None, ""
                 health_ok, _epoch, health_data = await client.check_health(probe_url, api_key)
                 if isinstance(health_data, dict):
-                    return server_id, bool(health_ok), health_data, None
+                    detected_country_ru = ""
+                    if needs_country_ru:
+                        detected_country_ru, _ = await auto_detect_node_geo(
+                            probe_url, health_data, "exit_node", resolved_ip=existing_ip
+                        )
+                    return server_id, bool(health_ok), health_data, None, detected_country_ru
                 _status_ok, status_data, _err = await client.get_node_status(probe_url, api_key)
+                status_dict = status_data if isinstance(status_data, dict) else None
+                detected_country_ru = ""
+                if needs_country_ru and status_dict is not None:
+                    detected_country_ru, _ = await auto_detect_node_geo(
+                        probe_url, status_dict, "exit_node", resolved_ip=existing_ip
+                    )
                 # /v1/health failed (e.g., Xray down): persist status telemetry without updating last_successful_check.
-                return server_id, False, None, status_data if isinstance(status_data, dict) else None
+                return server_id, False, None, status_dict, detected_country_ru
             except Exception as exc:
                 logger.debug("Live node refresh probe failed for server %d: %s", server_id, exc)
-                return server_id, False, None, None
+                return server_id, False, None, None, ""
 
     async with XrayNodeClient(timeout=5.0, max_retries=0) as client:
         results = await asyncio.gather(
-            *(_probe_one(client, sid, probe_url, key) for sid, probe_url, _raw_url, key in targets),
+            *(
+                _probe_one(client, sid, probe_url, key, need_geo, existing_ip)
+                for sid, probe_url, _raw_url, key, need_geo, existing_ip in targets
+            ),
             return_exceptions=False,
         )
 
     probed_count = len(results)
-    succeeded_count = sum(1 for _, ok, _, _ in results if ok)
-    failed_node_ids = sorted(sid for sid, ok, _, _ in results if not ok)
+    succeeded_count = sum(1 for _, ok, _, _, _ in results if ok)
+    failed_node_ids = sorted(sid for sid, ok, _, _, _ in results if not ok)
 
     changed_eu_ids: list[int] = []
     role_changed_ids: list[int] = []
     exit_loc_changed_ids: list[int] = []
     async with session_scope() as session:
-        for server_id, probe_ok, health_data, status_data in sorted(results, key=lambda r: r[0]):
+        for server_id, probe_ok, health_data, status_data, detected_country_ru in sorted(
+            results, key=lambda r: r[0]
+        ):
             payload = health_data if isinstance(health_data, dict) else status_data
             if not isinstance(payload, dict):
                 continue
@@ -566,6 +584,15 @@ async def _execute_refresh_nodes() -> dict[str, Any]:
             )
             if effective_role == "exit_node" and next_loc_code != prev_loc_code:
                 exit_loc_changed_ids.append(server_id)
+            if effective_role == "exit_node" and detected_country_ru:
+                geo_extra = dict(
+                    update_kwargs.get("extra_data")
+                    if isinstance(update_kwargs.get("extra_data"), dict)
+                    else (prev_extra if isinstance(prev_extra, dict) else {})
+                )
+                if not str(geo_extra.get("country_name_ru") or "").strip():
+                    geo_extra["country_name_ru"] = detected_country_ru[:60]
+                    update_kwargs["extra_data"] = geo_extra
             if probe_ok:
                 update_kwargs["last_successful_check"] = now_utc()
 
@@ -867,6 +894,8 @@ async def discover_and_add_node(
     detected_name, detected_flag = await auto_detect_node_geo(
         clean_url, status_data, role, resolved_ip=resolved_ip
     )
+    if detected_name:
+        extra["country_name_ru"] = detected_name[:60]
 
     clean_name = (name or "").strip()[:255]
     resolved_name = clean_name or detected_name or _derive_default_name(clean_url, status_data, role)

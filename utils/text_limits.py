@@ -111,3 +111,52 @@ def split_text_by_lines(
         parts.append(current)
 
     return parts
+
+
+# Shared YooKassa compliance patterns for user-facing labels/banners (mirrors GEMINI.md §2;
+# avoids importing scripts/audit_stop_words.py at runtime).
+YOOKASSA_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("VPN", re.compile(r"(?<![A-Za-zА-Яа-яЁё])vpn(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("ВПН", re.compile(r"(?<![A-Za-zА-Яа-яЁё])впн(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
+    ("defaultvpn", re.compile(r"defaultvpn", re.IGNORECASE)),
+    ("обход блокировок", re.compile(r"обход\w*\s+блокиров\w*", re.IGNORECASE)),
+    ("обход", re.compile(r"(?<![A-Za-zА-Яа-яЁё])обход\w*", re.IGNORECASE)),
+    ("белые списки", re.compile(r"\bбел\w*\s+спис\w*", re.IGNORECASE)),
+    ("БС", re.compile(r"(?<![A-Za-zА-Яа-яЁё0-9])бс(?![A-Za-zА-Яа-яЁё0-9])", re.IGNORECASE)),
+    ("глушилки", re.compile(r"глушил\w*", re.IGNORECASE)),
+    ("LTE", re.compile(r"(?<![A-Za-z0-9])lte(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("xray", re.compile(r"(?<![A-Za-z0-9])xray(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("vless", re.compile(r"(?<![A-Za-z0-9])vless(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("wireguard", re.compile(r"(?<![A-Za-z0-9])wireguard(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("amneziawg", re.compile(r"amneziawg", re.IGNORECASE)),
+    ("amnezia", re.compile(r"amnezia", re.IGNORECASE)),
+    ("awg", re.compile(r"(?<![A-Za-z0-9])awg(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("прокси", re.compile(r"прокси", re.IGNORECASE)),
+    ("no-logs", re.compile(r"no[\s-]?logs?", re.IGNORECASE)),
+    ("без логов", re.compile(r"без\s+логов", re.IGNORECASE)),
+    ("антиблок", re.compile(r"антиблок\w*", re.IGNORECASE)),
+)
+
+PROMO_EXTRA_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("пополнение", re.compile(r"пополнен\w*", re.IGNORECASE)),
+)
+
+
+def validate_user_facing_text(
+    text: str,
+    field_label: str,
+    *,
+    forbid_topup: bool = False,
+) -> None:
+    """Validate user-facing text against YooKassa stop-word patterns."""
+    patterns = (
+        YOOKASSA_FORBIDDEN_PATTERNS + PROMO_EXTRA_FORBIDDEN_PATTERNS
+        if forbid_topup
+        else YOOKASSA_FORBIDDEN_PATTERNS
+    )
+    for term, pattern in patterns:
+        if pattern.search(text):
+            raise ValueError(
+                f"{field_label} содержит недопустимую формулировку ({term}). "
+                "Укажите нейтральный текст."
+            )

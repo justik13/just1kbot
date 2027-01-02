@@ -37,23 +37,22 @@ from database.repositories.system_settings_repo import (
     set_system_setting,
 )
 from services.server_status_config import (
+    STATE_META,
     STATUS_UI_CONFIG_SETTING_KEY,
-    _COUNTRY_NAMES_RU,
-    _STATE_META,
-    _country_code_to_flag,
-    _default_status_ui_config,
-    _format_duration_ru,
-    _format_relative_short_ru,
-    _format_updated_msk,
-    _resolve_country_code,
+    default_status_ui_config,
+    format_duration_ru,
+    format_relative_short_ru,
+    format_updated_msk,
     get_active_status_banner as get_active_status_banner,
     load_status_ui_config,
     normalize_status_ui_config,
     prune_stale_status_ui_keys,
     remove_exit_key_from_status_ui_config,
     resolve_active_banner,
+    resolve_country_code,
 )
 from utils.datetime_helpers import MSK_TZ, now_utc, parse_iso_datetime as _parse_iso_dt
+from utils.formatters import country_code_to_flag
 
 logger = logging.getLogger(__name__)
 
@@ -241,7 +240,7 @@ def _build_infra_item(ru_states: list[str], eu_states: list[str]) -> dict[str, A
     else:
         state_key = "maintenance"
 
-    label, emoji = _STATE_META[state_key]
+    label, emoji = STATE_META[state_key]
     return {
         "key": "infra",
         "kind": "infra",
@@ -351,10 +350,10 @@ def _build_window_series(
         )
         if down_sec > 0:
             st = "down"
-            label = f"{msk_label}: сбой ({_format_duration_ru(int(down_sec))})"
+            label = f"{msk_label}: сбой ({format_duration_ru(int(down_sec))})"
         elif partial_sec > 0:
             st = "partial"
-            label = f"{msk_label}: перебои ({_format_duration_ru(int(partial_sec))})"
+            label = f"{msk_label}: перебои ({format_duration_ru(int(partial_sec))})"
         else:
             st = "ok"
             label = f"{msk_label}: норма (100%)"
@@ -388,9 +387,9 @@ def _incident_summary_obj(inc: ServerIncident | None, now_dt: datetime) -> dict[
     dur_sec = max(0, int((end_dt - inc.started_at).total_seconds()))
     active = inc.resolved_at is None
     rel_text = (
-        f"идёт {_format_duration_ru(dur_sec)}"
+        f"идёт {format_duration_ru(dur_sec)}"
         if active
-        else f"{_format_relative_short_ru(inc.resolved_at or inc.started_at, now_dt)}, {_format_duration_ru(dur_sec)}"
+        else f"{format_relative_short_ru(inc.resolved_at or inc.started_at, now_dt)}, {format_duration_ru(dur_sec)}"
     )
     return {
         "started_at": inc.started_at.isoformat(),
@@ -446,15 +445,20 @@ def _collect_status_rows(
         elif role == "exit_node" and _is_exit_visible(srv):
             srv_id = int(srv.id)
             item_key = f"exit:{srv_id}"
-            cc = _resolve_country_code(srv)
-            base_name = _COUNTRY_NAMES_RU.get(cc, "Локация")
+            cc = resolve_country_code(srv)
+            srv_extra = getattr(srv, "extra_data", None) or {}
+            base_name = (
+                str(srv_extra.get("country_name_ru") or "").strip()[:60]
+                or cc
+                or "Локация"
+            )
             exit_entries.append({
                 "srv": srv,
                 "srv_id": srv_id,
                 "item_key": item_key,
                 "cc": cc,
                 "base_name": base_name,
-                "flag": _country_code_to_flag(cc) or "🌍",
+                "flag": country_code_to_flag(cc) or "🌍",
                 "state": state_key,
                 "hidden": item_key in hidden_keys,
             })
@@ -496,7 +500,7 @@ def build_servers_status_from_rows(
     track_start = tracking_started_at or ref_now
     all_incidents = incidents or []
     mon_map = monitor_states or {}
-    cfg = normalize_status_ui_config(ui_config, strict=False) if ui_config is not None else _default_status_ui_config()
+    cfg = normalize_status_ui_config(ui_config, strict=False) if ui_config is not None else default_status_ui_config()
     hidden_keys = set(cfg["hidden_keys"])
     maintenance_keys = set(cfg["maintenance_keys"])
     custom_names: dict[str, str] = cfg["custom_names"]
@@ -516,7 +520,7 @@ def build_servers_status_from_rows(
             infra_item["name"] = custom_names["infra"]
         if "infra" in maintenance_keys:
             infra_item["state"] = "maintenance"
-            infra_item["label"], infra_item["emoji"] = _STATE_META["maintenance"]
+            infra_item["label"], infra_item["emoji"] = STATE_META["maintenance"]
         items.append(infra_item)
 
     for entry in exit_entries:
@@ -529,7 +533,7 @@ def build_servers_status_from_rows(
         display_name = custom_names.get(item_key) or entry["auto_name"]
         eff_state = "maintenance" if item_key in maintenance_keys else entry["state"]
         server_id_to_meta[srv_id] = (cc, flag, display_name)
-        label, emoji = _STATE_META[eff_state]
+        label, emoji = STATE_META[eff_state]
         items.append({
             "key": item_key,
             "kind": "exit",
@@ -626,9 +630,9 @@ def build_servers_status_from_rows(
         ev_note = ("Сбой" if inc.severity == "down" else "Перебои") if ev_active else "Восстановлено"
         dur_sec = max(0, int((end_dt - inc.started_at).total_seconds()))
         time_text = (
-            f"Идёт {_format_duration_ru(dur_sec)}"
+            f"Идёт {format_duration_ru(dur_sec)}"
             if ev_active
-            else f"{_format_relative_short_ru(inc.resolved_at or inc.started_at, ref_now)}, {_format_duration_ru(dur_sec)}"
+            else f"{format_relative_short_ru(inc.resolved_at or inc.started_at, ref_now)}, {format_duration_ru(dur_sec)}"
         )
         recent_incidents.append({
             "country_code": ev_cc,
@@ -727,7 +731,7 @@ async def reconcile_server_incidents(
         role = get_server_role(srv)
         db_state = str(getattr(srv, "health_state", "") or "").upper()
         mon_state = str(getattr(mon, "health_state", "") or "").upper() if mon is not None else ""
-        cc = _resolve_country_code(srv)
+        cc = resolve_country_code(srv)
         name_snap = str(getattr(srv, "name", "") or f"Server #{srv.id}")
         extra = getattr(srv, "extra_data", None) or {}
 
@@ -960,7 +964,7 @@ def format_servers_status_tg_html(payload: dict[str, Any]) -> str:
         inc_label = "Текущий сбой" if last_inc.get("active") else "Последний сбой"
         lines.append(f"{inc_label}: {html.escape(str(last_inc['text']))}")
 
-    updated_msk = _format_updated_msk(payload.get("updated_at"))
+    updated_msk = format_updated_msk(payload.get("updated_at"))
     lines.append("")
     if updated_msk:
         lines.append(f"<i>Обновлено: {html.escape(updated_msk)} · история в кабинете</i>")

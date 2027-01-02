@@ -15,6 +15,7 @@ from database.repositories.system_settings_repo import (
     set_system_setting,
 )
 from utils.datetime_helpers import now_utc
+from utils.text_limits import validate_user_facing_text
 
 PROMO_DISCOUNT_SETTING_KEY = "promo_discount_config"
 PROMO_DISCOUNT_MAX_PERCENT = 50
@@ -22,30 +23,6 @@ PROMO_DISCOUNT_DEFAULT_LABEL = "Праздничная скидка"
 PROMO_MSK_TZ = timezone(timedelta(hours=3))
 
 _DATE_ONLY_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
-# Self-contained YooKassa compliance patterns for promo labels (mirrors GEMINI.md §2;
-# avoids importing scripts/audit_stop_words.py at runtime).
-_PROMO_LABEL_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("VPN", re.compile(r"(?<![A-Za-zА-Яа-яЁё])vpn(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
-    ("ВПН", re.compile(r"(?<![A-Za-zА-Яа-яЁё])впн(?![A-Za-zА-Яа-яЁё])", re.IGNORECASE)),
-    ("defaultvpn", re.compile(r"defaultvpn", re.IGNORECASE)),
-    ("обход блокировок", re.compile(r"обход\w*\s+блокиров\w*", re.IGNORECASE)),
-    ("обход", re.compile(r"(?<![A-Za-zА-Яа-яЁё])обход\w*", re.IGNORECASE)),
-    ("белые списки", re.compile(r"\bбел\w*\s+спис\w*", re.IGNORECASE)),
-    ("БС", re.compile(r"(?<![A-Za-zА-Яа-яЁё0-9])бс(?![A-Za-zА-Яа-яЁё0-9])", re.IGNORECASE)),
-    ("глушилки", re.compile(r"глушил\w*", re.IGNORECASE)),
-    ("LTE", re.compile(r"(?<![A-Za-z0-9])lte(?![A-Za-z0-9])", re.IGNORECASE)),
-    ("xray", re.compile(r"(?<![A-Za-z0-9])xray(?![A-Za-z0-9])", re.IGNORECASE)),
-    ("vless", re.compile(r"(?<![A-Za-z0-9])vless(?![A-Za-z0-9])", re.IGNORECASE)),
-    ("wireguard", re.compile(r"(?<![A-Za-z0-9])wireguard(?![A-Za-z0-9])", re.IGNORECASE)),
-    ("amneziawg", re.compile(r"amneziawg", re.IGNORECASE)),
-    ("amnezia", re.compile(r"amnezia", re.IGNORECASE)),
-    ("awg", re.compile(r"(?<![A-Za-z0-9])awg(?![A-Za-z0-9])", re.IGNORECASE)),
-    ("прокси", re.compile(r"прокси", re.IGNORECASE)),
-    ("no-logs", re.compile(r"no[\s-]?logs?", re.IGNORECASE)),
-    ("без логов", re.compile(r"без\s+логов", re.IGNORECASE)),
-    ("антиблок", re.compile(r"антиблок\w*", re.IGNORECASE)),
-    ("пополнение", re.compile(r"пополнен\w*", re.IGNORECASE)),
-)
 _MONTHS_GENITIVE: tuple[str, ...] = (
     "",
     "января",
@@ -80,12 +57,7 @@ def normalize_promo_snapshot(raw: object) -> dict[str, Any]:
 
 
 def _validate_label_compliance(label: str) -> None:
-    for term, pattern in _PROMO_LABEL_FORBIDDEN_PATTERNS:
-        if pattern.search(label):
-            raise ValueError(
-                f"Название акции содержит недопустимую формулировку ({term}). "
-                "Укажите нейтральное название."
-            )
+    validate_user_facing_text(label, "Название акции", forbid_topup=True)
 
 
 def _sanitize_label(raw: object) -> str:

@@ -163,21 +163,22 @@ async def _adjust_forgive_debt(
             select(AccountLedgerEntry).where(AccountLedgerEntry.idempotency_key == idem_key)
         )
         if existing_entry is not None:
-            requested_cap = (
-                Decimal(payload.amount_rub).quantize(Decimal("1.00"))
-                if payload.amount_rub is not None
-                else None
-            )
             existing_meta = (
                 existing_entry.metadata_
                 if isinstance(existing_entry.metadata_, dict)
                 else {}
             )
-            requested_mismatch = (
-                existing_meta["requested_amount_rub"] != payload.amount_rub
-                if "requested_amount_rub" in existing_meta
-                else (requested_cap is not None and requested_cap < existing_entry.amount)
-            )
+            if "requested_amount_rub" in existing_meta:
+                requested_mismatch = existing_meta["requested_amount_rub"] != payload.amount_rub
+            else:
+                requested_cap = (
+                    Decimal(payload.amount_rub).quantize(Decimal("1.00"))
+                    if payload.amount_rub is not None
+                    else None
+                )
+                requested_mismatch = (
+                    requested_cap is not None and requested_cap < existing_entry.amount
+                )
             if (
                 existing_entry.user_id != user.id
                 or existing_entry.entry_type != AccountLedgerEntryType.PAYMENT_CREDIT

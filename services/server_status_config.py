@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 import json
 from typing import Any
@@ -10,73 +11,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.repositories.system_settings_repo import get_system_setting
 from utils.datetime_helpers import MSK_TZ, now_utc, parse_iso_datetime as _parse_iso_dt
+from utils.formatters import flag_emoji_to_country_code
+from utils.text_limits import validate_user_facing_text
 
 STATUS_UI_CONFIG_SETTING_KEY = "server_status_ui_config"
 _VALID_BANNER_LEVELS = frozenset({"info", "warn", "down"})
 _MAX_CUSTOM_NAME_LEN = 60
 _MAX_BANNER_TEXT_LEN = 240
 
-_COUNTRY_NAMES_RU: dict[str, str] = {
-    "AE": "ОАЭ",
-    "AT": "Австрия",
-    "BE": "Бельгия",
-    "BG": "Болгария",
-    "CA": "Канада",
-    "CH": "Швейцария",
-    "CY": "Кипр",
-    "CZ": "Чехия",
-    "DE": "Германия",
-    "DK": "Дания",
-    "EE": "Эстония",
-    "ES": "Испания",
-    "FI": "Финляндия",
-    "FR": "Франция",
-    "GB": "Великобритания",
-    "HK": "Гонконг",
-    "HU": "Венгрия",
-    "IE": "Ирландия",
-    "IT": "Италия",
-    "JP": "Япония",
-    "KZ": "Казахстан",
-    "LT": "Литва",
-    "LV": "Латвия",
-    "MD": "Молдова",
-    "NL": "Нидерланды",
-    "NO": "Норвегия",
-    "PL": "Польша",
-    "PT": "Португалия",
-    "RO": "Румыния",
-    "RS": "Сербия",
-    "RU": "Россия",
-    "SE": "Швеция",
-    "SG": "Сингапур",
-    "SK": "Словакия",
-    "TR": "Турция",
-    "UA": "Украина",
-    "US": "США",
-}
-
-_STATE_META: dict[str, tuple[str, str]] = {
+STATE_META: dict[str, tuple[str, str]] = {
     "ok": ("Работает", "🟢"),
     "checking": ("Проверяется", "🟡"),
     "partial": ("Частичные перебои", "🟡"),
     "down": ("Временный сбой", "🔴"),
     "maintenance": ("Техработы", "⚪"),
 }
-
-
-def _validate_status_text_compliance(text: str, field_label: str) -> None:
-    """Validate user-facing status names and banner text against YooKassa stop-words."""
-    from services.promo_discount import _PROMO_LABEL_FORBIDDEN_PATTERNS
-
-    for term, pattern in _PROMO_LABEL_FORBIDDEN_PATTERNS:
-        if term == "пополнение":
-            continue
-        if pattern.search(text):
-            raise ValueError(
-                f"{field_label} содержит недопустимую формулировку ({term}). "
-                "Укажите нейтральный текст."
-            )
 
 
 def _clean_status_key(raw: object) -> str:
@@ -88,7 +37,7 @@ def _clean_status_key(raw: object) -> str:
     return ""
 
 
-def _default_status_ui_config() -> dict[str, Any]:
+def default_status_ui_config() -> dict[str, Any]:
     return {
         "hidden_keys": [],
         "maintenance_keys": [],
@@ -124,7 +73,7 @@ def _parse_banner_ends_at(raw: object, *, strict: bool = False) -> datetime | No
 
 def normalize_status_ui_config(raw: object, *, strict: bool = False) -> dict[str, Any]:
     """Normalize persisted or incoming server_status_ui_config JSON."""
-    base = _default_status_ui_config()
+    base = default_status_ui_config()
     if isinstance(raw, str):
         try:
             raw = json.loads(raw) if raw.strip() else {}
@@ -160,7 +109,7 @@ def normalize_status_ui_config(raw: object, *, strict: bool = False) -> dict[str
             if not val:
                 continue
             if strict:
-                _validate_status_text_compliance(val, "Название локации")
+                validate_user_facing_text(val, "Название локации")
             custom_names[k] = val
 
     raw_banner = raw.get("banner") if isinstance(raw.get("banner"), dict) else {}
@@ -171,7 +120,7 @@ def normalize_status_ui_config(raw: object, *, strict: bool = False) -> dict[str
     b_enabled = bool(raw_banner.get("enabled", False))
     ends_dt = _parse_banner_ends_at(raw_banner.get("ends_at"), strict=strict)
     if strict and b_text:
-        _validate_status_text_compliance(b_text, "Текст баннера")
+        validate_user_facing_text(b_text, "Текст баннера")
     if strict and b_enabled and not b_text:
         raise ValueError("Введите текст баннера перед включением")
     if strict and b_enabled and ends_dt is not None and ends_dt <= now_utc():
@@ -191,22 +140,17 @@ def normalize_status_ui_config(raw: object, *, strict: bool = False) -> dict[str
     }
 
 
-def prune_stale_status_ui_keys(
+def _filter_status_ui_keys(
     config: dict[str, Any],
-    valid_exit_ids: set[int],
+    keep_fn: Callable[[str], bool],
 ) -> tuple[dict[str, Any], bool]:
-    """Drop deleted exit:<id> keys from hidden_keys, maintenance_keys, and custom_names."""
-    valid_keys = {f"exit:{int(eid)}" for eid in valid_exit_ids}
-
-    def _keep(k: str) -> bool:
-        return k == "infra" or k in valid_keys
-
+    """Filter hidden_keys, maintenance_keys, and custom_names by predicate."""
     old_hidden = list(config.get("hidden_keys") or [])
-    new_hidden = [k for k in old_hidden if _keep(k)]
+    new_hidden = [k for k in old_hidden if keep_fn(k)]
     old_maint = list(config.get("maintenance_keys") or [])
-    new_maint = [k for k in old_maint if _keep(k)]
+    new_maint = [k for k in old_maint if keep_fn(k)]
     old_names = dict(config.get("custom_names") or {})
-    new_names = {k: v for k, v in old_names.items() if _keep(k)}
+    new_names = {k: v for k, v in old_names.items() if keep_fn(k)}
 
     changed = (
         len(new_hidden) != len(old_hidden)
@@ -226,39 +170,26 @@ def prune_stale_status_ui_keys(
     )
 
 
+def prune_stale_status_ui_keys(
+    config: dict[str, Any],
+    valid_exit_ids: set[int],
+) -> tuple[dict[str, Any], bool]:
+    """Drop deleted exit:<id> keys from hidden_keys, maintenance_keys, and custom_names."""
+    valid_keys = {f"exit:{int(eid)}" for eid in valid_exit_ids}
+    return _filter_status_ui_keys(config, lambda k: k == "infra" or k in valid_keys)
+
+
 def remove_exit_key_from_status_ui_config(
     config: dict[str, Any],
     server_id: int,
 ) -> tuple[dict[str, Any], bool]:
     """Remove a single exit:<server_id> key from status UI config lists and custom names."""
     target = f"exit:{int(server_id)}"
-    old_hidden = list(config.get("hidden_keys") or [])
-    new_hidden = [k for k in old_hidden if k != target]
-    old_maint = list(config.get("maintenance_keys") or [])
-    new_maint = [k for k in old_maint if k != target]
-    old_names = dict(config.get("custom_names") or {})
-    removed_name = old_names.pop(target, None)
-
-    changed = (
-        len(new_hidden) != len(old_hidden)
-        or len(new_maint) != len(old_maint)
-        or removed_name is not None
-    )
-    if not changed:
-        return config, False
-    return (
-        {
-            **config,
-            "hidden_keys": new_hidden,
-            "maintenance_keys": new_maint,
-            "custom_names": old_names,
-        },
-        True,
-    )
+    return _filter_status_ui_keys(config, lambda k: k != target)
 
 
 def resolve_active_banner(config: dict[str, Any] | None, now_dt: datetime) -> dict[str, Any] | None:
-    cfg = config if isinstance(config, dict) else _default_status_ui_config()
+    cfg = config if isinstance(config, dict) else default_status_ui_config()
     banner = cfg.get("banner") if isinstance(cfg.get("banner"), dict) else {}
     text = str(banner.get("text") or "").strip()
     if not banner.get("enabled") or not text:
@@ -292,43 +223,24 @@ async def get_active_status_banner(
     return resolve_active_banner(cfg, now_dt or now_utc())
 
 
-def _country_code_to_flag(code: str) -> str:
-    cc = (code or "").strip().upper()
-    if cc == "UK":
-        cc = "GB"
-    if len(cc) != 2 or not cc.isalpha():
-        return ""
-    return chr(0x1F1E6 + ord(cc[0]) - ord("A")) + chr(0x1F1E6 + ord(cc[1]) - ord("A"))
-
-
-def _flag_emoji_to_country_code(raw: str) -> str:
-    chars = [ch for ch in (raw or "").strip() if 0x1F1E6 <= ord(ch) <= 0x1F1FF]
-    if len(chars) >= 2:
-        code = chr(ord("A") + ord(chars[0]) - 0x1F1E6) + chr(
-            ord("A") + ord(chars[1]) - 0x1F1E6
-        )
-        return "GB" if code == "UK" else code
-    return ""
-
-
-def _resolve_country_code(server: Any) -> str:
+def resolve_country_code(server: Any) -> str:
     extra = getattr(server, "extra_data", None) or {}
     cc = str(extra.get("country_code") or "").strip().upper()
     if cc == "UK":
         cc = "GB"
-    if len(cc) == 2 and cc.isalpha():
+    if len(cc) == 2 and cc.isascii() and cc.isalpha():
         return cc
-    return _flag_emoji_to_country_code(str(getattr(server, "country_flag", "") or ""))
+    return flag_emoji_to_country_code(str(getattr(server, "country_flag", "") or ""))
 
 
-def _format_updated_msk(iso_raw: object) -> str:
+def format_updated_msk(iso_raw: object) -> str:
     dt = _parse_iso_dt(iso_raw)
     if dt is None:
         return ""
     return dt.astimezone(MSK_TZ).strftime("%d.%m %H:%M МСК")
 
 
-def _format_duration_ru(seconds: int) -> str:
+def format_duration_ru(seconds: int) -> str:
     sec = max(0, int(seconds))
     if sec < 60:
         return "меньше 1 мин"
@@ -344,7 +256,7 @@ def _format_duration_ru(seconds: int) -> str:
     return f"{days} дн. {rem_hours} ч" if rem_hours else f"{days} дн."
 
 
-def _format_relative_short_ru(dt: datetime, now_dt: datetime) -> str:
+def format_relative_short_ru(dt: datetime, now_dt: datetime) -> str:
     diff_sec = max(0, int((now_dt - dt).total_seconds()))
     if diff_sec < 60:
         return "только что"

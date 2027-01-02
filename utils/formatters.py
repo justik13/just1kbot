@@ -74,3 +74,28 @@ def pluralize(count: int, forms: tuple[str, str, str]) -> str:
 def format_plural(count: int, forms: tuple[str, str, str]) -> str:
     """Format count with pluralized noun, e.g. '1 день', '2 дня', '5 дней'."""
     return f"{count} {pluralize(count, forms)}"
+
+
+def country_code_to_flag(code: str | None) -> str:
+    """Convert a 2-letter ASCII ISO country code into an emoji flag."""
+    if not code:
+        return ""
+    clean = str(code).strip().upper()
+    if clean == "UK":
+        clean = "GB"
+    if len(clean) == 2 and clean.isascii() and clean.isalpha():
+        return chr(0x1F1E6 + ord(clean[0]) - ord("A")) + chr(
+            0x1F1E6 + ord(clean[1]) - ord("A")
+        )
+    return ""
+
+
+def flag_emoji_to_country_code(raw: str | None) -> str:
+    """Extract a 2-letter ISO country code from a regional-indicator flag emoji."""
+    chars = [ch for ch in str(raw or "").strip() if 0x1F1E6 <= ord(ch) <= 0x1F1FF]
+    if len(chars) >= 2:
+        code = chr(ord("A") + ord(chars[0]) - 0x1F1E6) + chr(
+            ord("A") + ord(chars[1]) - 0x1F1E6
+        )
+        return "GB" if code == "UK" else code
+    return ""

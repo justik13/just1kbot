@@ -27,10 +27,6 @@ from utils.http_rate_limiter import get_trusted_client_ip
 logger = logging.getLogger(__name__)
 
 
-def _is_ci_test_mode() -> bool:
-    return is_ci_test_mode()
-
-
 def _is_yookassa_ip(ip: str) -> bool:
     try:
         client_ip = ipaddress.ip_address(ip)
@@ -140,7 +136,7 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
     if (
         event == "payment.succeeded"
         and payment_external_id
-        and not _is_ci_test_mode()
+        and not is_ci_test_mode()
     ):
         from integrations.payment_gateways.factory import get_payment_gateway
 
