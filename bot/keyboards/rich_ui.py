@@ -678,6 +678,9 @@ async def edit_rich_or_html(
             return "not_modified"
         if status == "non_editable":
             should_fallback_send = True
+        elif status == "bad_request" and rich_rejected:
+            logger.warning("HTML edit_text fallback failed; replacing message: %s", res)
+            should_fallback_send = True
         else:
             if status == "bad_request":
                 logger.warning("HTML edit_text fallback failed: %s", res)
