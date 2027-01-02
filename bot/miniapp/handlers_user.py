@@ -398,10 +398,21 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
         )
         std_promo_pct = int(std_promo_cfg["percent"]) if std_promo_cfg.get("active") else 0
         std_promo_label = str(std_promo_cfg.get("label") or "")
+        wi_autorenew_eligible = bool(
+            wi_sub is not None
+            and getattr(wi_sub, "auto_renew_enabled", False)
+            and wi_sub.status
+            in (
+                WhiteInternetStatus.ACTIVE,
+                WhiteInternetStatus.EXHAUSTED,
+                WhiteInternetStatus.EXPIRED,
+            )
+            and wi_sub.expires_at is not None
+            and (now - timedelta(hours=24)) < wi_sub.expires_at <= (now + timedelta(days=4))
+        )
         wi_autorenew_consumes_welcome = bool(
             wi_disc_src == "welcome"
-            and wi_sub is not None
-            and getattr(wi_sub, "auto_renew_enabled", False)
+            and wi_autorenew_eligible
             and getattr(vless_sub, "auto_renew_enabled", False)
         )
         std_welcome_pct = (
