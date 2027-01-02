@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-import html
 import json
 import logging
 import time
@@ -42,7 +41,6 @@ from services.server_status_config import (
     default_status_ui_config,
     format_duration_ru,
     format_relative_short_ru,
-    format_updated_msk,
     get_active_status_banner as get_active_status_banner,
     is_status_key_visible,
     load_status_ui_config,
@@ -931,49 +929,3 @@ async def get_admin_servers_incidents(
         "open_count": sum(1 for r in rows_30d if r.resolved_at is None),
         "incidents": [serialize_incident_admin(r, now_dt=ref_now) for r in rows],
     }
-
-
-def format_servers_status_tg_html(payload: dict[str, Any]) -> str:
-    """Render concise HTML status summary safe for Telegram Bot API."""
-    summary = html.escape(str(payload.get("summary") or "Статус серверов"))
-    items = payload.get("items") or []
-    show_all = bool(payload.get("tg_show_all", False))
-    problem_items = [it for it in items if it.get("state") != "ok"]
-    display_items = items if show_all else problem_items
-    lines = ["<b>Статус серверов</b>", summary]
-
-    banner = payload.get("banner")
-    if isinstance(banner, dict) and banner.get("text"):
-        b_level = str(banner.get("level") or "warn")
-        b_icon = "⚠️" if b_level == "down" else ("🛠" if b_level == "warn" else "ℹ️")
-        b_ends = f" (до {html.escape(str(banner['ends_label']))})" if banner.get("ends_label") else ""
-        lines.append("")
-        lines.append(f"{b_icon} {html.escape(str(banner['text']))}{b_ends}")
-
-    lines.append("")
-    if not items:
-        lines.append("Список локаций пока пуст.")
-    elif not display_items:
-        lines.append("🟢 Все локации работают штатно.")
-    else:
-        for item in display_items:
-            emoji = str(item.get("emoji") or "•")
-            flag = html.escape(str(item.get("flag") or ""))
-            name = html.escape(str(item.get("name") or "Локация"))
-            label = html.escape(str(item.get("label") or ""))
-            flag_part = f"{flag} " if flag else ""
-            lines.append(f"{emoji} {flag_part}{name} — <b>{label}</b>")
-
-    last_inc = payload.get("last_incident")
-    if isinstance(last_inc, dict) and last_inc.get("text"):
-        lines.append("")
-        inc_label = "Текущий сбой" if last_inc.get("active") else "Последний сбой"
-        lines.append(f"{inc_label}: {html.escape(str(last_inc['text']))}")
-
-    updated_msk = format_updated_msk(payload.get("updated_at"))
-    lines.append("")
-    if updated_msk:
-        lines.append(f"<i>Обновлено: {html.escape(updated_msk)} · история в кабинете</i>")
-    else:
-        lines.append("<i>Подробная история доступна в кабинете</i>")
-    return "\n".join(lines)

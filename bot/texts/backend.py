@@ -6,18 +6,12 @@ BTN_RENEW_ACCESS = "Продлить доступ"
 BTN_RESUME_ACCESS = "Возобновить доступ"
 BTN_TOPUP_BALANCE = "Пополнить баланс"
 BTN_OPEN_CABINET = "Открыть кабинет"
+BTN_OPEN_TARIFFS = "Открыть тарифы"
 BTN_OPEN_PROFILE = "Открыть профиль"
+BTN_OPEN_REFERRALS = "Открыть рефералов"
 BTN_COPY_SUB_URL = "Скопировать ссылку"
 BTN_SUPPORT = "Поддержка"
 BTN_WRITE_SUPPORT = "Написать в поддержку"
-
-NOTIFY_AUTORENEW_INSUFFICIENT_FUNDS = """⚠️ <b>Автопродление не удалось: недостаточно средств</b>
-
-Для продления подписки «{service}» требуется <b>{due_rub} ₽</b>.
-Доступный баланс: <b>{available_rub} ₽</b>{debt_part}.
-Не хватает: <b>{shortfall_rub} ₽</b>.
-
-Пополните баланс, чтобы доступ не отключился."""
 
 # Errors & statuses
 ALERT_COPY_TEXT_TOO_LONG = (
@@ -28,17 +22,8 @@ ERROR_ACCESS_DENIED = "⛔️ Нет доступа"
 ERROR_TECHNICAL_ALERT = "⚠️ Ведутся технические работы. Попробуйте через минуту."
 
 # Billing, orders & tariffs
-BALANCE_BALANCE = "Баланс: <b>{int_snapshot_real_available} ₽</b>"
-TOPUP_CREDITED_NOTICE = "✅ Баланс пополнен."
 TOPUP_ERROR_BLOCKED = "Новые пополнения временно заблокированы. Обратитесь в поддержку."
 CHECKOUT_DESCRIPTION_DEFAULT = "Предоставление доступа к информационному сервису Just1k"
-PAYMENT_PURCHASE_SUCCESS_CARD = """<b>{operation_title}</b>
-
-Тариф: <b>{tariff_name}</b>
-Срок: {duration_text}
-Списано: <b>{charged} ₽</b>
-Баланс: <b>{real_balance} ₽</b>
-Бонусный баланс: <b>{bonus_balance} ₽</b>"""
 PURCHASE_COMPLETED = "Тариф куплен"
 PAYMENT_OP_TITLE_CHANGE = "Смена тарифа"
 PAYMENT_OP_TITLE_RENEWAL = "Тариф продлён"
@@ -88,7 +73,7 @@ LANDING_INACTIVE_BADGE_EXHAUSTED = "Лимит исчерпан"
 LANDING_INACTIVE_TITLE_EXHAUSTED = "Трафик исчерпан"
 LANDING_INACTIVE_DESC_EXHAUSTED = "Включённый пакет трафика закончился. Для продолжения работы перейдите в бота."
 
-LANDING_VLESS_PAGE_TITLE = "Стандартная подписка"
+LANDING_VLESS_PAGE_TITLE = "Стандарт"
 LANDING_WHITE_INTERNET_PAGE_TITLE = "Белый интернет"
 LANDING_SPECIAL_ACCESS_BADGE = "Специальный доступ"
 LANDING_GRACE_BADGE = "Льготный период"
@@ -121,17 +106,6 @@ WL_CAP_EXCEEDED = "Докупка {gb} ГБ превысит максимум ({
 WL_INVALID_TOPUP_PACK = "Недопустимый пакет трафика: {gb} ГБ."
 WL_NO_SERVERS_AVAILABLE = "Сейчас нет свободных шлюзов для подключения. Напишите в поддержку или попробуйте позже."
 
-WL_TRAFFIC_EXHAUSTED_ALERT = (
-    "<b>Белый интернет: трафик закончился</b>\n\n"
-    "Трафик по подписке закончился. Докупите пакет "
-    "(+10, +25 или +50 ГБ) в разделе «Тарифы»."
-)
-WL_TRAFFIC_90P_ALERT = (
-    "<b>Белый интернет: осталось 10% трафика</b>\n\n"
-    "Вы израсходовали 90% трафика. "
-    "Чтобы доступ не прервался, докупите пакет в разделе «Тарифы»."
-)
-
 WL_FEED_EXHAUSTED_TITLE = "⚠️ Трафик исчерпан"
 WL_FEED_EXHAUSTED_NOTICE = "⚠️ Трафик исчерпан. Докупите пакет в @{bot_username}"
 WL_FEED_DISABLED_TITLE = "🚫 Доступ отключён"
@@ -151,26 +125,4 @@ WL_VLESS_TAG = "Белый интернет"
 TOS_AGREEMENT_URL = "https://telegra.ph/Polzovatelskoe-soglashenie-07-23-48"
 PRIVACY_POLICY_URL = "https://telegra.ph/Politika-konfidencialnosti-07-23-84"
 BTN_MINIAPP_CONNECT = "Подключить"
-START_REFERRAL_DISCOUNT_LINE = (
-    "\nУ вас скидка <b>{discount_pct}%</b> на первый заказ по приглашению.\n"
-)
-START_HUB_MESSAGE = (
-    "{greeting_line}\n"
-    "{discount_line}\n"
-    "{profile_block}\n\n"
-    "{referral_block}\n\n"
-    "{action_hint}\n\n"
-    "<i>Используя сервис, вы соглашаетесь с "
-    f'<a href="{TOS_AGREEMENT_URL}">Условиями использования</a> и '
-    f'<a href="{PRIVACY_POLICY_URL}">Политикой конфиденциальности</a>.</i>'
-)
 START_TECHNICAL_ERROR = "⚠️ Произошла техническая ошибка. Попробуйте позже."
-START_FALLBACK_MESSAGE = (
-    "<b>Бот теперь работает через мини-приложение</b>\n\n"
-    "Управление подпиской, тарифами, устройствами и инструкциями перенесено "
-    "в личный кабинет внутри Telegram.\n\n"
-    "<b>Как зайти в мини-приложение:</b>\n"
-    "1. Нажмите <b>«Открыть кабинет»</b> ниже или кнопку <b>«Подключить»</b> слева от поля ввода.\n"
-    "2. Если Telegram запросит подтверждение — нажмите «Открыть».\n"
-    "3. Не открывается? Обновите Telegram, проверьте <b>«Статус серверов»</b> или напишите в поддержку."
-)

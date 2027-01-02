@@ -48,41 +48,6 @@ def get_action_notification_keyboard(
     return builder.as_markup()
 
 
-def get_pre_expiry_keyboard() -> InlineKeyboardMarkup:
-    return get_action_notification_keyboard(texts.BTN_RENEW_ACCESS, tab="tariffs")
-
-
-def get_pre_expiry_autorenew_ok_keyboard() -> InlineKeyboardMarkup:
-    return get_action_notification_keyboard(texts.BTN_OPEN_CABINET, tab="tariffs")
-
-
-def get_post_expiry_keyboard() -> InlineKeyboardMarkup:
-    return get_action_notification_keyboard(texts.BTN_RESUME_ACCESS, tab="tariffs")
-
-
-def get_autorenew_failed_keyboard(topup_amount: int | None = None) -> InlineKeyboardMarkup:
-    amount = int(topup_amount or 0)
-    if amount > 0:
-        return get_action_notification_keyboard(
-            f"Пополнить {amount} ₽",
-            tab="tariffs",
-            extra_params={"topup": amount},
-        )
-    return get_action_notification_keyboard(texts.BTN_TOPUP_BALANCE, tab="tariffs")
-
-
-def get_bonus_credited_keyboard() -> InlineKeyboardMarkup:
-    return get_action_notification_keyboard(texts.BTN_OPEN_PROFILE, tab="profile")
-
-
-def get_referral_bonus_keyboard() -> InlineKeyboardMarkup:
-    return get_action_notification_keyboard(texts.BTN_OPEN_PROFILE, tab="profile")
-
-
-def get_referral_onboarding_keyboard() -> InlineKeyboardMarkup:
-    return get_action_notification_keyboard(texts.BTN_OPEN_CABINET, tab="more")
-
-
 def get_broadcast_action_keyboard(
     text: str = texts.BTN_OPEN_CABINET,
     tab: str = "connect",

@@ -19,18 +19,15 @@ from bot import texts
 from bot.keyboards.notifications import (
     build_miniapp_url,
     get_action_notification_keyboard,
-    get_referral_onboarding_keyboard,
 )
+from bot.keyboards.rich_notifications import build_referral_onboarding_rich_blocks
 from bot.keyboards.rich_ui import (
     build_fallback_rich_blocks,
     build_servers_status_rich_blocks,
     build_start_rich_blocks,
-    edit_rich_or_html,
-    send_rich_or_html,
-)
-from bot.keyboards.start import (
-    build_servers_status_inline_keyboard,
-    build_start_inline_keyboard,
+    edit_rich_message,
+    format_balance_summary,
+    send_rich_message,
 )
 from config.constants import (
     DEFAULT_FALLBACK_BOT_USERNAME,
@@ -56,10 +53,7 @@ from services.ny_event_service import (
     parse_ny_gift_token,
 )
 from services.referral_bonus import get_referral_tier
-from services.server_status_service import (
-    format_servers_status_tg_html,
-    get_user_servers_status,
-)
+from services.server_status_service import get_user_servers_status
 from services.subscription import SubscriptionService
 from utils.admin import is_admin
 from utils.datetime_helpers import (
@@ -75,7 +69,6 @@ from utils.telegram import (
     resolve_bot_username,
     safe,
     safe_send_message,
-    strip_html_tags,
 )
 
 router = Router()
@@ -153,26 +146,18 @@ async def _build_start_profile_context(session, db_user) -> dict:
         and not is_vpn_access_expired(vless_sub.expires_at, grace_hours=VPN_ACCESS_GRACE_HOURS)
     )
     if is_hold and std_has_period:
-        std_line = "Стандарт: <b>приостановлен</b>"
         std_row: object = "Приостановлен"
     elif std_active and vless_sub and vless_sub.expires_at:
         if is_permanent_subscription(vless_sub.expires_at):
-            std_line = f"Стандарт: <b>без срока</b> ({vless_sub.device_limit or 2} устр.)"
             std_row = f"Без срока · {vless_sub.device_limit or 2}\u00a0устр."
         elif vless_sub.expires_at <= now:
             std_in_grace = True
             std_exp = format_datetime_msk(vless_sub.expires_at, "%d.%m.%Y %H:%M МСК")
-            std_line = (
-                f"Стандарт: <b>льготный период</b> "
-                f"(истёк {std_exp} — продлите)"
-            )
             std_row = f"Льготный (истёк {std_exp})"
         else:
             std_exp = format_datetime_msk(vless_sub.expires_at, "%d.%m.%Y")
-            std_line = f"Стандарт: до <b>{std_exp}</b> ({vless_sub.device_limit or 2} устр.)"
             std_row = f"до {std_exp} · {vless_sub.device_limit or 2}\u00a0устр."
     else:
-        std_line = "Стандарт: <b>не подключён</b>"
         std_row = "Не подключён"
 
     wi_raw_period = bool(
@@ -193,11 +178,9 @@ async def _build_start_profile_context(session, db_user) -> dict:
         and wi_sub.status == WhiteInternetStatus.EXHAUSTED
     )
     if is_hold and wi_raw_period:
-        wi_line = "Белый интернет: <b>приостановлен</b>"
         wi_row: object = "Приостановлен"
     elif wi_exhausted and wi_sub and wi_sub.expires_at:
         wi_exp = format_datetime_msk(wi_sub.expires_at, "%d.%m.%Y")
-        wi_line = f"Белый интернет: <b>трафик исчерпан</b> (до {wi_exp})"
         wi_row = f"0 ГБ (исчерпан) · до {wi_exp}"
     elif wi_has_period and wi_sub and wi_sub.expires_at:
         total_bytes = int(wi_sub.base_traffic_bytes or 0) + int(wi_sub.extra_traffic_bytes or 0)
@@ -207,33 +190,15 @@ async def _build_start_profile_context(session, db_user) -> dict:
         )
         rem_gb = max(0.0, (total_bytes - used_bytes) / (1024 ** 3))
         wi_exp = format_datetime_msk(wi_sub.expires_at, "%d.%m.%Y")
-        wi_line = f"Белый интернет: до <b>{wi_exp}</b> (ост. <b>{rem_gb:.1f} ГБ</b>)"
         wi_row = f"{rem_gb:.1f}\u00a0ГБ · до {wi_exp}"
     else:
-        wi_line = "Белый интернет: <b>не подключён</b>"
         wi_row = "Не подключён"
 
     total_rub = int(bal.available)
     real_rub = int(bal.real_available)
     bonus_rub = int(bal.bonus_available)
     debt_rub = int(bal.debt)
-    if debt_rub > 0:
-        balance_line = f"• Баланс: <b>{total_rub} ₽</b> (долг: <b>{debt_rub} ₽</b>)"
-        balance_row = f"{total_rub}\u00a0₽ (долг {debt_rub}\u00a0₽)"
-    else:
-        balance_line = f"• Баланс: <b>{total_rub} ₽</b> (осн. {real_rub} ₽ · бонусы {bonus_rub} ₽)"
-        if real_rub > 0 and bonus_rub > 0:
-            balance_row = f"{total_rub}\u00a0₽ ({real_rub}\u00a0₽ осн. · {bonus_rub}\u00a0₽ бон.)"
-        elif bonus_rub > 0:
-            balance_row = f"{total_rub}\u00a0₽ (бонусы)"
-        else:
-            balance_row = f"{total_rub}\u00a0₽"
-    profile_block = (
-        "<b>Ваш профиль:</b>\n"
-        f"{balance_line}\n"
-        f"• {std_line}\n"
-        f"• {wi_line}"
-    )
+    balance_row = format_balance_summary(real_rub, bonus_rub, debt_rub)
 
     active_count = await get_user_active_referrals_count(session, db_user.telegram_id)
     tier = get_referral_tier(active_count)
@@ -242,61 +207,58 @@ async def _build_start_profile_context(session, db_user) -> dict:
     has_active_sub = bool(std_active or wi_active)
 
     if has_active_sub or wi_exhausted or active_count > 0 or total_rub > 0:
-        ref_next_line = ""
         ref_rich_next = ""
         if tier.needed_for_next and tier.next_rate is not None:
             next_pct = int(tier.next_rate * 100)
             n = int(tier.needed_for_next)
             friends_lbl = format_plural(n, ("активный друг", "активных друга", "активных друзей"))
-            ref_next_line = f" До ставки <b>{next_pct}%</b> — ещё <b>{friends_lbl}</b>."
             ref_rich_next = f" (до {next_pct}%: ещё {friends_lbl})"
-        referral_block = (
-            f"<b>Партнёрская программа:</b> ваша ставка <b>{ref_rate_pct}%</b> ({safe(tier.name)}). "
-            f"Друг получает скидку <b>{welcome_pct}%</b> на первый заказ, "
-            f"а вы получаете бонусы с каждой его оплаты.{ref_next_line}"
-        )
         ref_row = f"{tier.name} · {ref_rate_pct}%{ref_rich_next}"
     else:
-        referral_block = (
-            f"<b>Пригласите друзей:</b> друг получит скидку <b>{welcome_pct}%</b> на первый заказ, "
-            f"а вы — <b>{ref_rate_pct}%</b> бонусами на баланс."
-        )
         ref_row = f"Другу −{welcome_pct}%, вам {ref_rate_pct}% бонусами"
 
     is_std_grace_only = bool(std_in_grace and not wi_active)
     if is_hold:
-        action_hint = (
+        action_hint_plain = (
             "Доступ временно приостановлен из-за ограничения по оплате. "
-            "Нажмите <b>«Открыть кабинет»</b> или напишите в поддержку."
+            "Нажмите «Открыть кабинет» или напишите в поддержку."
         )
     elif is_std_grace_only:
-        action_hint = "Срок «Стандарта» истёк — идёт льготный период. Нажмите <b>«Открыть кабинет»</b>, чтобы продлить подписку."
+        action_hint_plain = (
+            "Срок «Стандарта» истёк — идёт льготный период. "
+            "Нажмите «Открыть кабинет», чтобы продлить подписку."
+        )
     elif debt_rub > 0 and std_active and wi_exhausted:
-        action_hint = (
+        action_hint_plain = (
             "«Стандарт» активен, но трафик «Белого интернета» исчерпан и на счёте есть задолженность. "
-            "Нажмите <b>«Открыть кабинет»</b>, чтобы погасить долг и докупить пакет ГБ."
+            "Нажмите «Открыть кабинет», чтобы погасить долг и докупить пакет ГБ."
         )
     elif debt_rub > 0 and has_active_sub:
-        action_hint = (
-            "На счёте есть задолженность. Нажмите <b>«Открыть кабинет»</b>, "
+        action_hint_plain = (
+            "На счёте есть задолженность. Нажмите «Открыть кабинет», "
             "чтобы открыть профиль, погасить долг и управлять подключением."
         )
     elif debt_rub > 0 and wi_exhausted and not std_active:
-        action_hint = (
+        action_hint_plain = (
             "Трафик «Белого интернета» исчерпан и на счёте есть задолженность. "
-            "Нажмите <b>«Открыть кабинет»</b>, чтобы погасить долг и докупить пакет ГБ."
+            "Нажмите «Открыть кабинет», чтобы погасить долг и докупить пакет ГБ."
         )
     elif std_active and wi_exhausted:
-        action_hint = (
+        action_hint_plain = (
             "«Стандарт» активен, но трафик «Белого интернета» исчерпан. "
-            "Докупите пакет ГБ в разделе «Тарифы» или нажмите <b>«Подключить»</b> для «Стандарта»."
+            "Докупите пакет ГБ в разделе «Тарифы» или нажмите «Подключить» для «Стандарта»."
         )
     elif has_active_sub:
-        action_hint = "Нажмите <b>«Подключить»</b>, чтобы открыть ссылку подключения, устройства и инструкции."
+        action_hint_plain = ""
     elif wi_exhausted:
-        action_hint = "Трафик «Белого интернета» исчерпан. Нажмите <b>«Открыть кабинет»</b>, чтобы докупить пакет ГБ или выбрать тариф."
+        action_hint_plain = (
+            "Трафик «Белого интернета» исчерпан. "
+            "Нажмите «Открыть кабинет», чтобы докупить пакет ГБ или выбрать тариф."
+        )
     else:
-        action_hint = "Нажмите <b>«Открыть кабинет»</b>, чтобы выбрать тариф, пополнить баланс и подключиться."
+        action_hint_plain = (
+            "Нажмите «Открыть кабинет», чтобы выбрать тариф, пополнить баланс и подключиться."
+        )
 
     effective_sub_url: str | None = None
     if has_active_sub and not is_hold:
@@ -313,9 +275,6 @@ async def _build_start_profile_context(session, db_user) -> dict:
         start_app_tab = None
 
     return {
-        "profile_block": profile_block,
-        "referral_block": referral_block,
-        "action_hint": action_hint,
         "has_active_sub": has_active_sub,
         "is_std_grace_only": is_std_grace_only,
         "effective_sub_url": effective_sub_url,
@@ -326,11 +285,7 @@ async def _build_start_profile_context(session, db_user) -> dict:
             "std_row": std_row,
             "wi_row": wi_row,
             "ref_row": ref_row,
-            "action_hint_plain": (
-                ""
-                if (has_active_sub and not is_hold and not is_std_grace_only and debt_rub <= 0 and not wi_exhausted)
-                else strip_html_tags(action_hint)
-            ),
+            "action_hint_plain": action_hint_plain,
         },
     }
 
@@ -450,23 +405,23 @@ async def cmd_start(message: Message) -> None:
     ):
         bot_inst = message.bot
         ref_tg_id = db_user.referred_by
-        referred_label = (
-            f"@{safe(db_user.username)}"
+        effective_rate_pct = referrer_rate_pct if referrer_rate_pct is not None else 15
+        plain_referred = (
+            f"@{db_user.username}"
             if db_user.username
-            else safe(db_user.first_name or f"ID {db_user.telegram_id}")
-        )
-        notify_text = texts.REFERRAL_ONBOARDING_NOTIFICATION.format(
-            referred_user=referred_label,
-            rate_pct=referrer_rate_pct if referrer_rate_pct is not None else 15,
+            else (db_user.first_name or f"ID {db_user.telegram_id}")
         )
 
         async def _send_onboarding_push() -> None:
             try:
-                await safe_send_message(
+                await send_rich_message(
                     bot_inst,
                     ref_tg_id,
-                    notify_text,
-                    reply_markup=get_referral_onboarding_keyboard(),
+                    banner_name=None,
+                    blocks=build_referral_onboarding_rich_blocks(
+                        referred_user=plain_referred,
+                        rate_pct=effective_rate_pct,
+                    ),
                     message_effect_id=EFFECT_LIKE,
                 )
             except Exception as exc:
@@ -501,7 +456,7 @@ async def cmd_start(message: Message) -> None:
         elif gift_result.status == "not_found":
             gift_notice = ("", "Подарочная ссылка не найдена или устарела.")
 
-    msg_text, kb, rich_blocks = await _build_start_bundle(
+    rich_blocks = await _build_start_rich_blocks(
         message.bot,
         tg_user,
         db_user,
@@ -510,20 +465,12 @@ async def cmd_start(message: Message) -> None:
         mtproto_url=mtproto_url,
         gift_notice=gift_notice,
     )
-    if gift_notice is not None:
-        g_title, g_body = gift_notice
-        if g_title:
-            msg_text = f"<b>{g_title}</b>\n{g_body}\n\n" + msg_text
-        else:
-            msg_text = f"<i>{g_body}</i>\n\n" + msg_text
 
-    new_msg_id = await send_rich_or_html(
+    new_msg_id = await send_rich_message(
         message.bot,
         message.chat.id,
         banner_name="referral" if has_discount else "start",
         blocks=rich_blocks,
-        fallback_html=msg_text,
-        fallback_markup=kb,
     )
     if new_msg_id:
         _LAST_START_MESSAGES[message.chat.id] = new_msg_id
@@ -542,34 +489,24 @@ async def _get_mtproto_proxy_url() -> str | None:
     return None
 
 
-async def _build_fallback_bundle(
+async def _build_fallback_blocks(
     user_id: int | None,
     *,
     show_back_btn: bool = True,
     mtproto_url: str | None = None,
     load_mtproto: bool = True,
-):
+) -> list:
     app_url = build_miniapp_url()
     admin_url = build_miniapp_url({"mode": "admin"}) if (user_id and is_admin(user_id)) else None
     resolved_mtproto = await _get_mtproto_proxy_url() if load_mtproto else mtproto_url
     support_url = get_support_url()
-    kb = build_start_inline_keyboard(
-        app_url,
-        admin_url=admin_url,
-        mtproto_url=resolved_mtproto,
-        connect_btn_text=texts.BTN_OPEN_CABINET,
-        support_url=support_url,
-        is_fallback=True,
-        show_back_btn=show_back_btn,
-    )
-    rich_blocks = build_fallback_rich_blocks(
+    return build_fallback_rich_blocks(
         miniapp_url=app_url,
         admin_url=admin_url,
         mtproto_url=resolved_mtproto,
         support_url=support_url,
         show_back_btn=show_back_btn,
     )
-    return kb, rich_blocks
 
 
 @router.message()
@@ -589,14 +526,12 @@ async def cmd_fallback(message: Message) -> None:
     _FALLBACK_INFLIGHT_CHATS.add(chat_id)
     try:
         prev_msg_id = _LAST_START_MESSAGES.get(chat_id)
-        kb, rich_blocks = await _build_fallback_bundle(message.from_user.id)
-        new_msg_id = await send_rich_or_html(
+        rich_blocks = await _build_fallback_blocks(message.from_user.id)
+        new_msg_id = await send_rich_message(
             message.bot,
             chat_id,
             banner_name="cabinet",
             blocks=rich_blocks,
-            fallback_html=texts.START_FALLBACK_MESSAGE,
-            fallback_markup=kb,
         )
         if new_msg_id:
             _LAST_START_MESSAGES[chat_id] = new_msg_id
@@ -606,7 +541,7 @@ async def cmd_fallback(message: Message) -> None:
         _FALLBACK_INFLIGHT_CHATS.discard(chat_id)
 
 
-async def _build_start_bundle(
+async def _build_start_rich_blocks(
     bot,
     tg_user,
     db_user,
@@ -615,7 +550,7 @@ async def _build_start_bundle(
     has_discount: bool,
     mtproto_url: str | None,
     gift_notice: tuple[str, str] | None = None,
-):
+) -> list:
     start_app_tab = profile_ctx.get("start_app_tab")
     app_url = build_miniapp_url({"tab": start_app_tab} if start_app_tab else None)
     admin_url = build_miniapp_url({"mode": "admin"}) if is_admin(tg_user.id) else None
@@ -629,14 +564,6 @@ async def _build_start_bundle(
     )
 
     raw_name = db_user.first_name or tg_user.first_name
-    greeting_line = f"Привет, <b>{safe(raw_name)}</b>." if raw_name else "Привет."
-    discount_line = (
-        texts.START_REFERRAL_DISCOUNT_LINE.format(
-            discount_pct=profile_ctx["welcome_discount_pct"]
-        )
-        if has_discount
-        else ""
-    )
     connect_btn_text = (
         texts.BTN_MINIAPP_CONNECT
         if (
@@ -646,22 +573,8 @@ async def _build_start_bundle(
         )
         else texts.BTN_OPEN_CABINET
     )
-    kb = build_start_inline_keyboard(
-        app_url,
-        mtproto_url=mtproto_url,
-        referral_share_url=referral_share_url,
-        connect_btn_text=connect_btn_text,
-        admin_url=admin_url,
-        sub_url=profile_ctx.get("effective_sub_url"),
-        support_url=support_url,
-    )
-    msg_text = texts.START_HUB_MESSAGE.format(
-        greeting_line=greeting_line,
-        discount_line=discount_line,
-        **profile_ctx,
-    )
     rich_data = profile_ctx["rich"]
-    rich_blocks = build_start_rich_blocks(
+    return build_start_rich_blocks(
         greeting_name=raw_name,
         discount_pct=profile_ctx["welcome_discount_pct"] if has_discount else None,
         balance_row=rich_data["balance_row"],
@@ -678,7 +591,6 @@ async def _build_start_bundle(
         mtproto_url=mtproto_url,
         gift_notice=gift_notice,
     )
-    return msg_text, kb, rich_blocks
 
 
 @router.callback_query(F.data == "servers_status_back")
@@ -700,19 +612,18 @@ async def cb_servers_status_back(callback: CallbackQuery) -> None:
             raw_proxy = await get_system_setting(session, "mtproto_proxy_url", "")
             mtproto_url = str(raw_proxy).strip() if raw_proxy and str(raw_proxy).strip() else None
             if db_user is None:
-                kb, rich_blocks = await _build_fallback_bundle(
+                rich_blocks = await _build_fallback_blocks(
                     callback.from_user.id,
                     show_back_btn=False,
                     mtproto_url=mtproto_url,
                     load_mtproto=False,
                 )
-                msg_text = texts.START_FALLBACK_MESSAGE
                 banner_name = "cabinet"
                 is_unregistered = True
             else:
                 has_discount = await is_eligible_for_referral_first_discount(session, db_user.id)
                 profile_ctx = await _build_start_profile_context(session, db_user)
-                msg_text, kb, rich_blocks = await _build_start_bundle(
+                rich_blocks = await _build_start_rich_blocks(
                     callback.bot,
                     callback.from_user,
                     db_user,
@@ -728,12 +639,10 @@ async def cb_servers_status_back(callback: CallbackQuery) -> None:
             await callback.answer("Не удалось вернуться в меню. Нажмите /start.", show_alert=False)
         return
 
-    outcome = await edit_rich_or_html(
+    outcome = await edit_rich_message(
         callback,
         banner_name=banner_name,
         blocks=rich_blocks,
-        fallback_html=msg_text,
-        fallback_markup=kb,
         last_menu_cache=_LAST_START_MESSAGES,
     )
     with contextlib.suppress(Exception):
@@ -760,7 +669,6 @@ async def cb_servers_status(callback: CallbackQuery) -> None:
     try:
         async with session_scope() as session:
             payload = await get_user_servers_status(session)
-        text_html = format_servers_status_tg_html(payload)
     except Exception as exc:
         logger.warning("Failed to build servers status for bot user: %s", exc)
         with contextlib.suppress(Exception):
@@ -768,14 +676,11 @@ async def cb_servers_status(callback: CallbackQuery) -> None:
         return
 
     status_url = build_miniapp_url({"tab": "status"})
-    kb = build_servers_status_inline_keyboard(status_url)
     rich_blocks = build_servers_status_rich_blocks(payload, status_url)
-    outcome = await edit_rich_or_html(
+    outcome = await edit_rich_message(
         callback,
         banner_name="status",
         blocks=rich_blocks,
-        fallback_html=text_html,
-        fallback_markup=kb,
         last_menu_cache=_LAST_START_MESSAGES,
     )
     with contextlib.suppress(Exception):
@@ -804,7 +709,7 @@ async def cb_legacy_fallback(callback: CallbackQuery) -> None:
         with contextlib.suppress(Exception):
             await callback.answer("Слишком часто — попробуйте через пару секунд.", show_alert=False)
         return
-    kb, rich_blocks = await _build_fallback_bundle(callback.from_user.id if callback.from_user else None)
+    rich_blocks = await _build_fallback_blocks(callback.from_user.id if callback.from_user else None)
     msg = callback.message
     chat_id = getattr(getattr(msg, "chat", None), "id", None)
     if chat_id is None and callback.from_user is not None:
@@ -815,24 +720,20 @@ async def cb_legacy_fallback(callback: CallbackQuery) -> None:
         and _LAST_START_MESSAGES.get(chat_id) == msg.message_id
     )
     if is_current_menu:
-        outcome = await edit_rich_or_html(
+        outcome = await edit_rich_message(
             callback,
             banner_name="cabinet",
             blocks=rich_blocks,
-            fallback_html=texts.START_FALLBACK_MESSAGE,
-            fallback_markup=kb,
             last_menu_cache=_LAST_START_MESSAGES,
         )
     elif chat_id is not None and callback.bot is not None:
         # Preserve older receipts/notifications intact; send a fresh menu beside them.
         prev_menu_id = _LAST_START_MESSAGES.get(chat_id)
-        new_msg_id = await send_rich_or_html(
+        new_msg_id = await send_rich_message(
             callback.bot,
             chat_id,
             banner_name="cabinet",
             blocks=rich_blocks,
-            fallback_html=texts.START_FALLBACK_MESSAGE,
-            fallback_markup=kb,
         )
         if new_msg_id:
             _LAST_START_MESSAGES[chat_id] = new_msg_id
