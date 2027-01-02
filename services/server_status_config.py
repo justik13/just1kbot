@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+from functools import lru_cache
 import json
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,11 +30,37 @@ STATE_META: dict[str, tuple[str, str]] = {
 }
 
 
+_COUNTRIES_RU_PATH = Path(__file__).resolve().parent.parent / "config" / "countries_ru.json"
+
+
+@lru_cache(maxsize=1)
+def _load_countries_ru() -> dict[str, str]:
+    with _COUNTRIES_RU_PATH.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(k).strip().upper(): str(v).strip()
+        for k, v in data.items()
+        if str(k).strip() and str(v).strip()
+    }
+
+
+def resolve_country_name_ru(country_code: str | None) -> str:
+    """Resolve an ISO 3166-1 alpha-2 code (with UK->GB alias) to its Russian name."""
+    cc = str(country_code or "").strip().upper()
+    if cc == "UK":
+        cc = "GB"
+    if len(cc) != 2 or not cc.isascii() or not cc.isalpha():
+        return ""
+    return _load_countries_ru().get(cc, "")
+
+
 def _clean_status_key(raw: object) -> str:
     key = str(raw or "").strip()
     if key == "infra":
         return key
-    if key.startswith("exit:") and key[5:].isdigit() and int(key[5:]) > 0:
+    if key.startswith("exit:") and key[5:].isascii() and key[5:].isdigit() and int(key[5:]) > 0:
         return f"exit:{int(key[5:])}"
     return ""
 

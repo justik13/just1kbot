@@ -50,6 +50,7 @@ from services.server_status_config import (
     remove_exit_key_from_status_ui_config,
     resolve_active_banner,
     resolve_country_code,
+    resolve_country_name_ru,
 )
 from utils.datetime_helpers import MSK_TZ, now_utc, parse_iso_datetime as _parse_iso_dt
 from utils.formatters import country_code_to_flag
@@ -446,12 +447,7 @@ def _collect_status_rows(
             srv_id = int(srv.id)
             item_key = f"exit:{srv_id}"
             cc = resolve_country_code(srv)
-            srv_extra = getattr(srv, "extra_data", None) or {}
-            base_name = (
-                str(srv_extra.get("country_name_ru") or "").strip()[:60]
-                or cc
-                or "Локация"
-            )
+            base_name = resolve_country_name_ru(cc) or cc or "Локация"
             exit_entries.append({
                 "srv": srv,
                 "srv_id": srv_id,

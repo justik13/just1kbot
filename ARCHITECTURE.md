@@ -22,7 +22,7 @@
 
 ## 2. Ключевые директории и зоны ответственности
 
-- `config/` — базовый уровень без внутренних зависимостей: `enums.py` (доменные `StrEnum`), `constants.py` (тарифные лимиты, интервалы, профили XHTTP, `YOOKASSA_IP_RANGES`), `tariffs.py` (формула Standard), `settings.py` (Pydantic `Settings` + строгие валидаторы env), `guides_data.json` (SSOT гайдов и ссылок клиентов).
+- `config/` — базовый уровень без внутренних зависимостей: `enums.py` (доменные `StrEnum`), `constants.py` (тарифные лимиты, интервалы, профили XHTTP, `YOOKASSA_IP_RANGES`), `tariffs.py` (формула Standard), `settings.py` (Pydantic `Settings` + строгие валидаторы env), `guides_data.json` (SSOT гайдов и ссылок клиентов), `countries_ru.json` (справочник ISO 3166-1 alpha-2 названий стран на русском).
 - `bot/` — слой интерфейсов:
   - `bot/main.py` — сборка `Bot`/`Dispatcher`, `aiohttp.web.Application`, middleware, `HealthcheckAccessLogger`, graceful shutdown и отмена фоновых задач;
   - `bot/handlers/` — Telegram-вход (`start.py`, `notifications.py`), вебхуки и `/health` (`webhook.py`), фиды подписок и лендинг (`vless_web.py`, `white_internet_web.py`);
