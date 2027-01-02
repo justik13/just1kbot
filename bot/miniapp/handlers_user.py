@@ -1079,8 +1079,10 @@ async def api_user_device_delete_handler(request: web.Request) -> web.Response:
         if deleted_uuid:
             sub_id = vless_sub.id if vless_sub else None
             if vless_sub is not None:
-                await vless_subscription_repo.add_pending_revocation_uuids(session, vless_sub.id, [deleted_uuid])
-                await vless_subscription_repo.clear_active_pending_revocations(session, vless_sub)
+                vless_sub = (
+                    await vless_subscription_repo.bump_subscription_version(session, vless_sub.id)
+                    or vless_sub
+                )
             sub_ver = getattr(vless_sub, "version", None) if vless_sub else None
 
             VlessSubscriptionService.deprovision_background(
@@ -1100,13 +1102,7 @@ async def api_user_device_delete_handler(request: web.Request) -> web.Response:
                     context="user_device_delete",
                     reason="device_delete",
                     sync_remaining=True,
-                    clear_active_revocations=True,
                 )
-        else:
-            if vless_sub is not None:
-                await vless_subscription_repo.clear_active_pending_revocations(session, vless_sub)
-            if wi_sub is not None:
-                await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
 
         return web.json_response({"ok": True})
 
@@ -1144,9 +1140,19 @@ async def api_user_devices_reset_handler(request: web.Request) -> web.Response:
         if deleted_uuids:
             vless_sub = await vless_subscription_repo.get_subscription_by_user_id(session, user.id)
             if vless_sub is not None:
-                await vless_subscription_repo.add_pending_revocation_uuids(
-                    session, vless_sub.id, deleted_uuids
+                vless_sub = (
+                    await vless_subscription_repo.bump_subscription_version(session, vless_sub.id)
+                    or vless_sub
                 )
+                sub_ver = getattr(vless_sub, "version", None)
+                for d_uuid in deleted_uuids:
+                    VlessSubscriptionService.deprovision_background(
+                        d_uuid,
+                        version=sub_ver,
+                        sub_id=vless_sub.id,
+                        session=session,
+                        services=("vless",),
+                    )
                 VlessSubscriptionService.ensure_synced_background(user.id, session=session)
 
             wi_sub = await white_internet_repo.get_subscription_by_user_id(session, user.id)
@@ -1202,26 +1208,6 @@ async def api_user_device_priority_handler(request: web.Request) -> web.Response
         wi_sub = await white_internet_repo.get_subscription_by_user_id(session, user.id)
         if wi_sub is not None and wi_sub.status == WhiteInternetStatus.ACTIVE:
             wi_sub = await white_internet_repo.get_subscription_with_lock(session, wi_sub.id) or wi_sub
-            wi_limit = max(1, int(getattr(wi_sub, "device_limit", 1) or 1))
-            devs = await user_devices_repo.list_user_devices(
-                session, user.id, wi_device_limit=wi_limit
-            )
-            assigned_uuids = [
-                str(d["device_uuid"])
-                for d in devs
-                if d.get("is_bi_assigned") and d.get("device_uuid")
-            ]
-            displaced_uuids = [
-                str(d["device_uuid"])
-                for d in devs
-                if not d.get("is_bi_assigned") and d.get("device_uuid") and d["device_uuid"] != wi_sub.uuid
-            ]
-            for u_on in assigned_uuids:
-                await white_internet_repo.pop_pending_revoked_uuid(session, wi_sub.id, u_on)
-            if displaced_uuids:
-                await white_internet_repo.add_pending_revocation_uuids(
-                    session, wi_sub.id, displaced_uuids
-                )
             wi_sub.desired_version = (wi_sub.desired_version or 1) + 1
             await session.flush()
             await WhiteInternetService.queue_inline_sync(
@@ -1276,28 +1262,6 @@ async def api_user_device_std_priority_handler(request: web.Request) -> web.Resp
                 session, vless_sub.id
             )
             if locked_sub is not None:
-                std_limit = max(1, await SubscriptionService.get_effective_device_limit(session, user) or 2)
-                devs = await user_devices_repo.list_user_devices(
-                    session, user.id, std_device_limit=std_limit
-                )
-                assigned_set = {
-                    str(d["device_uuid"])
-                    for d in devs
-                    if d.get("is_std_assigned") and d.get("device_uuid")
-                }
-                displaced_uuids = [
-                    str(d["device_uuid"])
-                    for d in devs
-                    if not d.get("is_std_assigned") and d.get("device_uuid")
-                ]
-                pending = [
-                    u for u in (getattr(locked_sub, "pending_revoked_uuids", None) or [])
-                    if u and u not in assigned_set
-                ]
-                for u_off in displaced_uuids:
-                    if u_off not in pending:
-                        pending.append(u_off)
-                locked_sub.pending_revoked_uuids = pending
                 locked_sub.version = (locked_sub.version or 1) + 1
                 await session.flush()
                 VlessSubscriptionService.ensure_synced_background(user.id, session=session)

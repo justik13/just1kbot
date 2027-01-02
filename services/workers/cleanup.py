@@ -196,57 +196,15 @@ async def _cleanup_expired_vless_network_grace() -> None:
 
 
 async def _sweep_vless_pending_revocations() -> None:
-    """Retry deprovisioning for any pending revoked VLESS UUIDs and converge out-of-sync subscriptions."""
+    """Converge out-of-sync VLESS subscriptions and resync VLESS servers after epoch drift.
+
+    Revocation of orphaned UUIDs on offline nodes converges via _reconcile_vless_inventory_drift().
+    """
     from database.repositories import vless_subscription_repo
     from services.vless_subscription_service import VlessSubscriptionService
 
     try:
-        # 1. Retry deprovisioning of old revoked UUIDs
-        async with session_scope() as session:
-            subs = await vless_subscription_repo.get_subscriptions_with_pending_revocations(session, limit=20)
-            servers = await VlessSubscriptionService.get_revocation_target_servers(session)
-            targets = VlessSubscriptionService._extract_node_targets(servers)
-            exit_nodes = await VlessSubscriptionService.get_all_exit_nodes_for_revocation(session)
-            sub_items = [
-                (s.id, list(getattr(s, "pending_revoked_uuids", None) or []), getattr(s, "version", 1) or 1)
-                for s in subs
-            ] if subs else []
-
-        if targets:
-            for sub_id, rev_uuids, ver in sub_items:
-                all_cleared = True
-                for rev_uuid in rev_uuids:
-                    cleared_this = False
-                    try:
-                        expanded = VlessSubscriptionService._expand_revocation_uuids(rev_uuid, exit_nodes)
-                        results: dict[int, bool] = {}
-                        for u in expanded:
-                            res = await VlessSubscriptionService._execute_deprovision_on_nodes(targets, u, version=ver)
-                            for s_id, ok in res.items():
-                                results[s_id] = results.get(s_id, True) and ok
-                        if (
-                            servers
-                            and len(targets) == len(servers)
-                            and all(results.values())
-                            and len(results) == len(targets)
-                        ):
-                            async with session_scope() as session:
-                                await vless_subscription_repo.pop_pending_revoked_uuid(session, sub_id, rev_uuid)
-                                logger.info("Durable deprovision cleared revoked UUID for sub_id=%s", sub_id)
-                            cleared_this = True
-                    except Exception as exc:
-                        masked = f"{rev_uuid[:8]}***" if rev_uuid else "unknown"
-                        logger.warning("Retry deprovision failed for sub_id=%s UUID %s: %s", sub_id, masked, exc)
-                    if not cleared_this:
-                        all_cleared = False
-                if not all_cleared:
-                    async with session_scope() as session:
-                        sub_to_touch = await vless_subscription_repo.lock_subscription_with_user(session, sub_id)
-                        if sub_to_touch:
-                            sub_to_touch.updated_at = now_utc()
-                            await session.flush()
-
-        # 2. Converge out-of-sync subscriptions (e.g. node was offline during ban or grace deactivation)
+        # 1. Converge out-of-sync subscriptions (e.g. node was offline during ban or grace deactivation)
         async with session_scope() as session:
             out_of_sync_stmt = (
                 select(VlessSubscription.id, VlessSubscription.user_id)
@@ -280,7 +238,7 @@ async def _sweep_vless_pending_revocations() -> None:
                 except Exception as inner_exc:
                     logger.debug("Failed to touch sub.updated_at for user_id=%s: %s", uid, inner_exc)
 
-        # 3. Converge VLESS servers whose epoch drift occurred while monitor wasn't active
+        # 2. Converge VLESS servers whose epoch drift occurred while monitor wasn't active
         async with session_scope() as session:
             vless_servers = await VlessSubscriptionService.get_configured_vless_servers(session)
             unsynced_server_ids = [
@@ -695,235 +653,17 @@ async def _cleanup_expired_and_held_wi_subscriptions() -> None:
 
 
 async def _sweep_wi_pending_revocations_and_convergence() -> None:
-    """Retry pending WI UUID revocations, converge out-of-sync subs, and resync WI servers after epoch drift."""
+    """Converge out-of-sync WI subscriptions and resync WI servers after epoch drift.
+
+    Revocation of orphaned UUIDs on offline hubs converges via _reconcile_wi_inventory_drift().
+    """
     from config.enums import WhiteInternetStatus
     from database.models import WhiteInternetSubscription
-    from database.repositories import servers_repo, user_devices_repo, white_internet_repo
-    from services.white_internet_service import (
-        WhiteInternetService,
-        _effective_device_limit,
-        is_wi_subscription_effectively_active,
-    )
-    from services.xray_node_client import SyncResult, XrayNodeClient
+    from database.repositories import white_internet_repo
+    from services.white_internet_service import WhiteInternetService
 
     try:
-        # 1. Retry pending_revoked_uuids
-        async with session_scope() as session:
-            from sqlalchemy import func
-
-            subs = (
-                await session.scalars(
-                    select(WhiteInternetSubscription)
-                    .where(
-                        WhiteInternetSubscription.pending_revoked_uuids.is_not(None),
-                        func.jsonb_array_length(WhiteInternetSubscription.pending_revoked_uuids) > 0,
-                    )
-                    .order_by(WhiteInternetSubscription.updated_at.asc())
-                    .limit(20)
-                )
-            ).all()
-            rev_hubs = await servers_repo.get_wi_revocation_ru_hubs(session)
-            targets = [
-                (h.id, h.api_url, h.api_key, h.xray_instance_epoch)
-                for h in rev_hubs
-                if h.api_url and h.api_key
-            ]
-            wi_limit_by_user: dict[int, int] = {}
-            users_by_id: dict[int, User] = {}
-            user_ids = list({int(s.user_id) for s in subs if getattr(s, "user_id", None)})
-            if user_ids:
-                for u in (await session.scalars(select(User).where(User.id.in_(user_ids)))).all():
-                    users_by_id[int(u.id)] = u
-            now = now_utc()
-            eff_by_sub_id: dict[int, bool] = {}
-            for s in subs:
-                uid_val = getattr(s, "user_id", None)
-                eff = bool(
-                    uid_val is not None
-                    and is_wi_subscription_effectively_active(s, users_by_id.get(int(uid_val)), now=now)
-                )
-                eff_by_sub_id[int(s.id)] = eff
-                if eff and uid_val is not None:
-                    lim = _effective_device_limit(s)
-                    wi_limit_by_user[int(uid_val)] = max(wi_limit_by_user.get(int(uid_val), 0), lim)
-            assigned_by_user, _ = await user_devices_repo.partition_bi_device_uuids_by_users(
-                session, wi_limit_by_user
-            )
-            sub_items = [
-                (
-                    s.id,
-                    eff_by_sub_id.get(int(s.id), False),
-                    str(getattr(s, "uuid", "") or "").strip().lower(),
-                    set(assigned_by_user.get(int(s.user_id), [])) if s.user_id else set(),
-                    int(getattr(s, "desired_version", 1) or 1),
-                    [u for u in (s.pending_revoked_uuids or []) if isinstance(u, str) and u.strip()],
-                )
-                for s in subs
-            ]
-
-        if targets and len(targets) == len(rev_hubs) and sub_items:
-            from services.white_internet_service import (
-                is_wi_subscription_effectively_active,
-            )
-            from services.xray_node_client import refresh_hub_epoch_if_fenced
-
-            def _is_revoke_applied_ok(resp_obj: Any, expected_ep: str | None) -> bool:
-                v_ep = getattr(resp_obj, "verified_epoch", None)
-                if expected_ep and v_ep and v_ep != expected_ep:
-                    return False
-                if hasattr(resp_obj, "all_inbounds_verified") and not bool(resp_obj.all_inbounds_verified):
-                    return False
-                return True
-
-            async with XrayNodeClient(timeout=10.0, max_retries=1) as client:
-                for sub_id, eff_active, active_sub_uuid, active_dev_uuids, sub_ver, uuids in sub_items:
-                    all_cleared = True
-                    effective_ver = sub_ver
-                    for rev_uuid in uuids:
-                        clean_u = rev_uuid.strip().lower()
-                        is_live_uuid = eff_active and (
-                            clean_u == active_sub_uuid or clean_u in active_dev_uuids
-                        )
-                        if is_live_uuid:
-                            async with session_scope() as pop_sess:
-                                await white_internet_repo.pop_pending_revoked_uuid(pop_sess, sub_id, rev_uuid)
-                            continue
-                        hub_ok_all = True
-                        revived_live = False
-                        sub_deleted = False
-                        for sid, api_url, api_key, target_epoch in targets:
-                            try:
-                                resp = await client.sync_client(
-                                    api_url,
-                                    api_key,
-                                    client_uuid=rev_uuid,
-                                    is_active=False,
-                                    version=effective_ver,
-                                    expected_node_epoch=target_epoch,
-                                    service="white_internet",
-                                )
-                                sync_res = resp.result if hasattr(resp, "result") else resp[0]
-                                if sync_res == SyncResult.ALREADY_NEWER:
-                                    inv_ok, inv_data, _ = await client.get_inventory(
-                                        api_url, api_key, client_ids=[rev_uuid], service="white_internet"
-                                    )
-                                    inv_map = (inv_data or {}).get("inventory") if inv_ok else None
-                                    entry = (
-                                        inv_map.get(rev_uuid) or inv_map.get(clean_u)
-                                        if isinstance(inv_map, dict)
-                                        else None
-                                    )
-                                    is_disabled = inv_ok and (
-                                        entry is None
-                                        or (isinstance(entry, dict) and entry.get("observed_state") == "disabled")
-                                    )
-                                    if not is_disabled:
-                                        raw_v = (
-                                            (entry.get("version") if isinstance(entry, dict) else None)
-                                            or (getattr(resp, "raw_data", None) or {}).get("version")
-                                        )
-                                        raw_v_int = (
-                                            int(raw_v)
-                                            if isinstance(raw_v, int) and not isinstance(raw_v, bool)
-                                            else 0
-                                        )
-                                        if not (inv_ok or raw_v_int > 0):
-                                            hub_ok_all = False
-                                            continue
-                                        retry_ver: int | None = None
-                                        async with session_scope() as chk_sess:
-                                            locked_sub = await white_internet_repo.get_subscription_with_lock(
-                                                chk_sess, sub_id
-                                            )
-                                            if locked_sub is None:
-                                                sub_deleted = True
-                                                break
-                                            user_obj = (
-                                                await chk_sess.get(User, locked_sub.user_id)
-                                                if getattr(locked_sub, "user_id", None)
-                                                else None
-                                            )
-                                            live_now = is_wi_subscription_effectively_active(
-                                                locked_sub, user_obj, now=now_utc()
-                                            )
-                                            live_sub_u = str(getattr(locked_sub, "uuid", "") or "").strip().lower()
-                                            live_dev_uuids: set[str] = set()
-                                            if live_now and getattr(locked_sub, "user_id", None):
-                                                lim_now = _effective_device_limit(locked_sub)
-                                                assigned_now, _ = (
-                                                    await user_devices_repo.partition_bi_device_uuids_by_users(
-                                                        chk_sess, {int(locked_sub.user_id): lim_now}
-                                                    )
-                                                )
-                                                live_dev_uuids = set(
-                                                    assigned_now.get(int(locked_sub.user_id), [])
-                                                )
-                                            if live_now and (
-                                                clean_u == live_sub_u or clean_u in live_dev_uuids
-                                            ):
-                                                revived_live = True
-                                                break
-                                            cur_desired = int(locked_sub.desired_version or 1)
-                                            retry_ver = max(cur_desired, effective_ver, raw_v_int) + 1
-                                            locked_sub.desired_version = retry_ver
-                                            await chk_sess.flush()
-
-                                        effective_ver = max(effective_ver, retry_ver)
-                                        retry_resp = await client.sync_client(
-                                            api_url,
-                                            api_key,
-                                            client_uuid=rev_uuid,
-                                            is_active=False,
-                                            version=retry_ver,
-                                            expected_node_epoch=target_epoch,
-                                            service="white_internet",
-                                        )
-                                        retry_res = (
-                                            retry_resp.result
-                                            if hasattr(retry_resp, "result")
-                                            else retry_resp[0]
-                                        )
-                                        if retry_res == SyncResult.FENCED:
-                                            hub_ok_all = False
-                                            await refresh_hub_epoch_if_fenced(
-                                                client, sid, api_url, api_key, target_epoch
-                                            )
-                                        elif retry_res != SyncResult.APPLIED or not _is_revoke_applied_ok(
-                                            retry_resp, target_epoch
-                                        ):
-                                            hub_ok_all = False
-                                elif sync_res == SyncResult.FENCED:
-                                    hub_ok_all = False
-                                    await refresh_hub_epoch_if_fenced(
-                                        client, sid, api_url, api_key, target_epoch
-                                    )
-                                elif sync_res != SyncResult.APPLIED or not _is_revoke_applied_ok(
-                                    resp, target_epoch
-                                ):
-                                    hub_ok_all = False
-                            except Exception as exc:
-                                logger.warning(
-                                    "WI pending revoke failed for sub %s on hub %s: %s",
-                                    sub_id,
-                                    sid,
-                                    exc,
-                                )
-                                hub_ok_all = False
-                        if sub_deleted:
-                            break
-                        if revived_live or hub_ok_all:
-                            async with session_scope() as pop_sess:
-                                await white_internet_repo.pop_pending_revoked_uuid(pop_sess, sub_id, rev_uuid)
-                        else:
-                            all_cleared = False
-                    if not all_cleared and not sub_deleted:
-                        async with session_scope() as touch_sess:
-                            locked = await white_internet_repo.get_subscription_with_lock(touch_sess, sub_id)
-                            if locked:
-                                locked.updated_at = now_utc()
-                                await touch_sess.flush()
-
-        # 2. Converge out-of-sync WI subscriptions (active first so inactive rows cannot starve active convergence)
+        # 1. Converge out-of-sync WI subscriptions (active first so inactive rows cannot starve active convergence)
         async with session_scope() as session:
             out_of_sync_cond = or_(
                 WhiteInternetSubscription.last_synced_version.is_(None),
@@ -973,7 +713,7 @@ async def _sweep_wi_pending_revocations_and_convergence() -> None:
                 except Exception:
                     pass
 
-        # 3. Converge WI servers whose epoch drift occurred while monitor wasn't active
+        # 2. Converge WI servers whose epoch drift occurred while monitor wasn't active
         async with session_scope() as session:
             wi_servers = await WhiteInternetService.get_hub_nodes(session)
             unsynced_wi_ids = [

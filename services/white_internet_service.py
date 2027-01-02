@@ -241,17 +241,13 @@ class WhiteInternetService:
         context: str,
         reason: str,
         sync_remaining: bool = True,
-        clear_active_revocations: bool = False,
         bump_version: bool = True,
     ) -> None:
-        """Persist pending WI UUID revocations and queue ru_hub revocation + optional inline sync."""
+        """Queue immediate ru_hub revocation + optional inline sync (offline hubs converge via inventory drift)."""
         clean_uuids = list(dict.fromkeys(str(u) for u in uuids if u))
         if not clean_uuids:
             return
         wi_sub = await white_internet_repo.get_subscription_with_lock(session, wi_sub.id) or wi_sub
-        await white_internet_repo.add_pending_revocation_uuids(session, wi_sub.id, clean_uuids)
-        if clear_active_revocations:
-            await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
 
         now = now_utc()
         if bump_version:
@@ -613,7 +609,6 @@ class WhiteInternetService:
             sub.traffic_downlink_bytes = 0
             sub.traffic_overage_bytes = 0
             sub.desired_version = (existing.desired_version or 1) + 1
-            await white_internet_repo.clear_active_pending_revocations(session, sub)
         else:
             sub = await white_internet_repo.create_white_internet_subscription(
                 session,
@@ -1619,9 +1614,6 @@ class WhiteInternetService:
         hubs = await servers_repo.get_wi_revocation_ru_hubs(session)
         for sub in deactivated:
             target_uuids = sorted({sub.uuid, *[str(u) for u in dev_uuids if u]})
-            await white_internet_repo.add_pending_revocation_uuids(
-                session, sub.id, target_uuids
-            )
             for hub_server in hubs:
                 for target_uuid in target_uuids:
                     _dispatch_deprovision(
@@ -1723,7 +1715,6 @@ class WhiteInternetService:
             locked_wi.status = WhiteInternetStatus.ACTIVE
             locked_wi.status_reason = None
             locked_wi.desired_version = (locked_wi.desired_version or 1) + 1
-            await white_internet_repo.clear_active_pending_revocations(session, locked_wi)
             await session.flush()
             return locked_wi, True
 
@@ -1773,10 +1764,6 @@ class WhiteInternetService:
             displaced_uuids = await white_internet_repo.collect_displaced_wi_device_uuids(
                 session, user_id, new_device_limit
             )
-            if displaced_uuids:
-                await white_internet_repo.add_pending_revocation_uuids(
-                    session, wi_sub.id, displaced_uuids
-                )
 
         total_quota = (wi_sub.base_traffic_bytes or 0) + (wi_sub.extra_traffic_bytes or 0)
         transitioned_to_exhausted = False
@@ -1795,10 +1782,6 @@ class WhiteInternetService:
         ):
             wi_sub.status = WhiteInternetStatus.ACTIVE
             wi_sub.status_reason = None
-            await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
-        elif wi_sub.status == WhiteInternetStatus.ACTIVE:
-            if new_device_limit > before_limit:
-                await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
 
         await session.flush()
         return {

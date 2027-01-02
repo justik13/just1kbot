@@ -592,13 +592,6 @@ async def api_admin_user_devices_reset_handler(request: web.Request) -> web.Resp
 
         existing_devs = (await session.scalars(select(UserDevice).where(UserDevice.user_id == user.id))).all()
         dev_uuids = [d.device_uuid for d in existing_devs if getattr(d, "device_uuid", None)]
-        if vless_sub is not None and dev_uuids:
-            vless_sub = (
-                await vless_subscription_repo.add_pending_revocation_uuids(
-                    session, vless_sub.id, dev_uuids
-                )
-                or vless_sub
-            )
 
         dev_del_res = await session.execute(
             delete(UserDevice).where(UserDevice.user_id == user.id)
@@ -684,8 +677,9 @@ async def api_admin_user_device_delete_handler(request: web.Request) -> web.Resp
             vless_sub = await vless_subscription_repo.get_subscription_by_user_id(session, user.id)
             sub_id = vless_sub.id if vless_sub else None
             if vless_sub is not None:
-                await vless_subscription_repo.add_pending_revocation_uuids(
-                    session, vless_sub.id, [deleted_uuid]
+                vless_sub = (
+                    await vless_subscription_repo.bump_subscription_version(session, vless_sub.id)
+                    or vless_sub
                 )
             sub_ver = getattr(vless_sub, "version", None) if vless_sub else None
 
@@ -771,13 +765,6 @@ async def api_admin_user_token_rotate_handler(request: web.Request) -> web.Respo
         dev_uuids = [d.device_uuid for d in existing_devs if getattr(d, "device_uuid", None)]
 
         if vless_sub is not None:
-            if dev_uuids:
-                vless_sub = (
-                    await vless_subscription_repo.add_pending_revocation_uuids(
-                        session, vless_sub.id, dev_uuids
-                    )
-                    or vless_sub
-                )
             vless_rev_uuids = list(
                 dict.fromkeys([u for u in [old_vless_uuid, *dev_uuids] if u])
             )
@@ -796,9 +783,6 @@ async def api_admin_user_token_rotate_handler(request: web.Request) -> web.Respo
                 dict.fromkeys([u for u in [old_wi_uuid, *dev_uuids] if u])
             )
             if wi_rev_uuids:
-                await white_internet_repo.add_pending_revocation_uuids(
-                    session, wi_sub.id, wi_rev_uuids
-                )
                 await session.flush()
                 await queue_wi_revoke_uuids(
                     session, wi_sub, wi_rev_uuids, context="admin_token_rotate"

@@ -37,7 +37,6 @@ async def get_or_create_subscription(
         uuid=client_uuid,
         is_active=False,
         version=1,
-        pending_revoked_uuids=[],
         node_traffic_snapshots={"_fresh": True},
     )
     try:
@@ -118,10 +117,6 @@ async def reset_hwids(
         sub.uuid = new_uuid
         sub.version = (getattr(sub, "version", 1) or 1) + 1
         sub.node_traffic_snapshots = {"_fresh": True}
-        pending = list(getattr(sub, "pending_revoked_uuids", None) or [])
-        if old_uuid and old_uuid not in pending:
-            pending.append(old_uuid)
-        sub.pending_revoked_uuids = pending
         await session.flush()
         return old_uuid, new_uuid
     return None, None
@@ -133,7 +128,7 @@ async def rotate_token(
     *,
     reset_hwids: bool = True,
 ) -> tuple[str, str | None, str | None]:
-    """Atomically regenerates the VLESS subscription token, increments version, rotates UUID, and records old UUID for durable revocation.
+    """Atomically regenerates the VLESS subscription token, increments version, and rotates UUID.
 
     Returns:
         tuple[new_token, old_uuid, new_uuid]
@@ -152,65 +147,8 @@ async def rotate_token(
         sub.uuid = new_uuid
         sub.version = (getattr(sub, "version", 1) or 1) + 1
         sub.node_traffic_snapshots = {"_fresh": True}
-        pending = list(getattr(sub, "pending_revoked_uuids", None) or [])
-        if old_uuid and old_uuid not in pending:
-            pending.append(old_uuid)
-        sub.pending_revoked_uuids = pending
     await session.flush()
     return token, old_uuid, new_uuid
-
-
-async def add_pending_revocation_uuids(
-    session: AsyncSession,
-    subscription_id: int,
-    uuids: list[str],
-) -> VlessSubscription | None:
-    """Adds a list of revoked UUIDs to pending_revoked_uuids under row lock."""
-    if not uuids:
-        return None
-    sub = await lock_subscription_with_user(session, subscription_id)
-    if isinstance(sub, VlessSubscription):
-        pending = list(getattr(sub, "pending_revoked_uuids", None) or [])
-        added = False
-        for u in uuids:
-            if u and u not in pending:
-                pending.append(u)
-                added = True
-        if added:
-            sub.pending_revoked_uuids = pending
-            sub.version = (getattr(sub, "version", 1) or 1) + 1
-            await session.flush()
-    return sub
-
-
-async def pop_pending_revoked_uuid(
-    session: AsyncSession,
-    subscription_id: int,
-    uuid_to_remove: str,
-) -> None:
-    """Removes a successfully deprovisioned UUID from pending_revoked_uuids under row lock."""
-    sub = await lock_subscription_with_user(session, subscription_id)
-    if isinstance(sub, VlessSubscription) and sub.pending_revoked_uuids:
-        sub.pending_revoked_uuids = [u for u in sub.pending_revoked_uuids if u != uuid_to_remove]
-        await session.flush()
-
-
-async def get_subscriptions_with_pending_revocations(
-    session: AsyncSession,
-    limit: int = 50,
-) -> list[VlessSubscription]:
-    """Find subscriptions having pending revoked UUIDs requiring retry."""
-    stmt = (
-        select(VlessSubscription)
-        .where(
-            VlessSubscription.pending_revoked_uuids.is_not(None),
-            func.jsonb_array_length(VlessSubscription.pending_revoked_uuids) > 0,
-        )
-        .order_by(VlessSubscription.updated_at.asc(), VlessSubscription.id.asc())
-        .limit(limit)
-    )
-    res = await session.scalars(stmt)
-    return list(res.all())
 
 
 async def bump_subscription_version(
@@ -350,34 +288,6 @@ async def record_vless_traffic_atomic(
     return total_delta, delta_down, delta_up
 
 
-async def clear_active_pending_revocations(
-    session: AsyncSession,
-    sub: VlessSubscription,
-) -> None:
-    """Remove sub.uuid and assigned Standard device UUIDs from pending_revoked_uuids."""
-    pending = list(getattr(sub, "pending_revoked_uuids", None) or [])
-    if not pending:
-        return
-    live_uuids: set[str] = set()
-    if getattr(sub, "uuid", None):
-        live_uuids.add(str(sub.uuid).strip().lower())
-    if getattr(sub, "user_id", None) is not None:
-        from database.repositories import user_devices_repo
-
-        dev_limit = max(0, int(getattr(sub, "device_limit", 0) or 0))
-        assigned_by_user, _ = await user_devices_repo.partition_std_device_uuids_by_users(
-            session, {int(sub.user_id): dev_limit}
-        )
-        live_uuids.update(assigned_by_user.get(int(sub.user_id), []))
-    if not live_uuids:
-        return
-    new_pending = [u for u in pending if str(u).strip().lower() not in live_uuids]
-    if len(new_pending) != len(pending):
-        sub.pending_revoked_uuids = new_pending
-        flag_modified(sub, "pending_revoked_uuids")
-        await session.flush()
-
-
 async def collect_displaced_std_device_uuids(
     session: AsyncSession,
     user_id: int,
@@ -454,19 +364,6 @@ async def apply_due_standard_downgrades(
                 sub.pending_device_limit = None
                 sub.pending_from = None
                 if prev_limit > target:
-                    displaced_uuids = await collect_displaced_std_device_uuids(
-                        session, sub.user_id, target
-                    )
-                    if displaced_uuids:
-                        pending = list(getattr(sub, "pending_revoked_uuids", None) or [])
-                        changed = False
-                        for u in displaced_uuids:
-                            if u and u not in pending:
-                                pending.append(u)
-                                changed = True
-                        if changed:
-                            sub.pending_revoked_uuids = pending
-                            flag_modified(sub, "pending_revoked_uuids")
                     sub.version = (sub.version or 1) + 1
                     if on_user_downgraded is not None:
                         on_user_downgraded(sub.user_id, session=session)

@@ -81,21 +81,6 @@ class FulfillmentService:
                 if vless_sub.pending_device_limit is not None and vless_sub.expires_at is not None:
                     vless_sub.pending_from = vless_sub.expires_at
 
-                if (
-                    vless_sub.device_limit
-                    and prev_limit > 0
-                    and vless_sub.device_limit < prev_limit
-                ):
-                    displaced = await vless_subscription_repo.collect_displaced_std_device_uuids(
-                        session, user.id, int(vless_sub.device_limit)
-                    )
-                    if displaced:
-                        await vless_subscription_repo.add_pending_revocation_uuids(
-                            session, vless_sub.id, displaced
-                        )
-
-            await vless_subscription_repo.clear_active_pending_revocations(session, vless_sub)
-
             vless_sub.notified_3d = False
             vless_sub.notified_1d = False
             vless_sub.notified_2h = False
