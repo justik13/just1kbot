@@ -134,33 +134,6 @@ async def prune_server_from_status_ui_config(
     return True
 
 
-async def hide_new_exit_in_legacy_status_config(
-    session: AsyncSession,
-    server_id: int,
-    *,
-    updated_by: int | None = None,
-) -> bool:
-    """Keep newly added exit nodes hidden when status config still uses legacy hidden_keys."""
-    raw = await get_system_setting(session, STATUS_UI_CONFIG_SETTING_KEY, "")
-    cfg = normalize_status_ui_config(raw, strict=False) if raw else default_status_ui_config()
-    if cfg.get("visible_keys") is not None:
-        return False
-    target = f"exit:{int(server_id)}"
-    hidden = list(cfg.get("hidden_keys") or [])
-    if target in hidden:
-        return False
-    hidden.append(target)
-    updated = {**cfg, "hidden_keys": sorted(hidden)}
-    await set_system_setting(
-        session,
-        STATUS_UI_CONFIG_SETTING_KEY,
-        json.dumps(updated, ensure_ascii=False),
-        updated_by=updated_by,
-    )
-    invalidate_status_cache()
-    return True
-
-
 def _is_exit_visible(server: Any) -> bool:
     extra = getattr(server, "extra_data", None)
     if not isinstance(extra, dict):

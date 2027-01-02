@@ -39,8 +39,7 @@ def _clean_status_key(raw: object) -> str:
 
 def default_status_ui_config() -> dict[str, Any]:
     return {
-        "visible_keys": None,
-        "hidden_keys": [],
+        "visible_keys": [],
         "row_order": [],
         "maintenance_keys": [],
         "custom_names": {},
@@ -55,11 +54,8 @@ def default_status_ui_config() -> dict[str, Any]:
 
 
 def is_status_key_visible(config: dict[str, Any], key: str) -> bool:
-    """Return True if key should be shown on user status page (opt-in when visible_keys is set)."""
-    vis = config.get("visible_keys")
-    if vis is not None:
-        return key in vis
-    return key not in (config.get("hidden_keys") or [])
+    """Return True if key is explicitly enabled on user status page (opt-in)."""
+    return key in (config.get("visible_keys") or [])
 
 
 def _parse_banner_ends_at(raw: object, *, strict: bool = False) -> datetime | None:
@@ -93,23 +89,14 @@ def normalize_status_ui_config(raw: object, *, strict: bool = False) -> dict[str
         return base
 
     raw_visible = raw.get("visible_keys")
-    visible_keys: list[str] | None = None
+    visible_keys: list[str] = []
     if isinstance(raw_visible, list):
-        visible_keys = []
         seen_visible: set[str] = set()
         for item in raw_visible:
             k = _clean_status_key(item)
             if k and k not in seen_visible:
                 seen_visible.add(k)
                 visible_keys.append(k)
-
-    hidden_keys: list[str] = []
-    seen_hidden: set[str] = set()
-    for item in raw.get("hidden_keys") or []:
-        k = _clean_status_key(item)
-        if k and k not in seen_hidden:
-            seen_hidden.add(k)
-            hidden_keys.append(k)
 
     row_order: list[str] = []
     seen_order: set[str] = set()
@@ -155,14 +142,13 @@ def normalize_status_ui_config(raw: object, *, strict: bool = False) -> dict[str
     if strict and b_enabled and ends_dt is not None and ends_dt <= now_utc():
         raise ValueError("Дата окончания баннера уже прошла. Укажите будущую дату или очистите поле.")
 
-    if strict and visible_keys is not None:
+    if strict:
         for vk in visible_keys:
             if vk.startswith("exit:") and not custom_names.get(vk):
                 raise ValueError("Укажите название для каждой включённой локации")
 
     return {
         "visible_keys": visible_keys,
-        "hidden_keys": sorted(hidden_keys),
         "row_order": row_order,
         "maintenance_keys": sorted(maintenance_keys),
         "custom_names": custom_names,
@@ -180,11 +166,9 @@ def _filter_status_ui_keys(
     config: dict[str, Any],
     keep_fn: Callable[[str], bool],
 ) -> tuple[dict[str, Any], bool]:
-    """Filter visible_keys, hidden_keys, row_order, maintenance_keys, and custom_names by predicate."""
-    old_visible = config.get("visible_keys")
-    new_visible = [k for k in old_visible if keep_fn(k)] if isinstance(old_visible, list) else None
-    old_hidden = list(config.get("hidden_keys") or [])
-    new_hidden = [k for k in old_hidden if keep_fn(k)]
+    """Filter visible_keys, row_order, maintenance_keys, and custom_names by predicate."""
+    old_visible = list(config.get("visible_keys") or [])
+    new_visible = [k for k in old_visible if keep_fn(k)]
     old_order = list(config.get("row_order") or [])
     new_order = [k for k in old_order if keep_fn(k)]
     old_maint = list(config.get("maintenance_keys") or [])
@@ -192,10 +176,8 @@ def _filter_status_ui_keys(
     old_names = dict(config.get("custom_names") or {})
     new_names = {k: v for k, v in old_names.items() if keep_fn(k)}
 
-    visible_changed = isinstance(old_visible, list) and len(new_visible or []) != len(old_visible)
     changed = (
-        visible_changed
-        or len(new_hidden) != len(old_hidden)
+        len(new_visible) != len(old_visible)
         or len(new_order) != len(old_order)
         or len(new_maint) != len(old_maint)
         or len(new_names) != len(old_names)
@@ -206,7 +188,6 @@ def _filter_status_ui_keys(
         {
             **config,
             "visible_keys": new_visible,
-            "hidden_keys": new_hidden,
             "row_order": new_order,
             "maintenance_keys": new_maint,
             "custom_names": new_names,
@@ -219,7 +200,7 @@ def prune_stale_status_ui_keys(
     config: dict[str, Any],
     valid_exit_ids: set[int],
 ) -> tuple[dict[str, Any], bool]:
-    """Drop deleted exit:<id> keys from hidden_keys, maintenance_keys, and custom_names."""
+    """Drop deleted exit:<id> keys from visible_keys, row_order, maintenance_keys, and custom_names."""
     valid_keys = {f"exit:{int(eid)}" for eid in valid_exit_ids}
     return _filter_status_ui_keys(config, lambda k: k == "infra" or k in valid_keys)
 

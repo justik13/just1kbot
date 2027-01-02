@@ -21,7 +21,6 @@ from sqlalchemy import func, select
 from sqlalchemy.orm.attributes import flag_modified
 
 from bot.keyboards.notifications import get_admin_node_keyboard
-from bot.texts.backend import TIME_HOURS_LEFT
 from bot.texts.runtime.alerts import (
     ALERT_BRIDGE_PARTIAL_EXIT_PROBLEM,
     ALERT_BRIDGE_TSPU_PROBLEM,
@@ -44,10 +43,7 @@ from bot.texts.runtime.alerts import (
     ALERT_SERVER_RESTORED,
     ALERT_SERVER_SSL_CERT_EXPIRING,
 )
-from bot.texts.runtime.notifications import (
-    TIME_HOURS_MINUTES_FORMAT,
-    TIME_MINUTES_FORMAT,
-)
+from services.server_status_config import format_duration_ru
 from config.constants import (
     ServerHealthState,
     WHITE_INTERNET_CAPABILITY,
@@ -171,14 +167,7 @@ def apply_v2_extra_patch(
 
 
 def _format_outage_duration(seconds: float) -> str:
-    total_mins = max(1, int(seconds // 60))
-    hours = total_mins // 60
-    minutes = total_mins % 60
-    if hours > 0 and minutes > 0:
-        return TIME_HOURS_MINUTES_FORMAT.format(hours=hours, minutes=minutes)
-    if hours > 0:
-        return TIME_HOURS_LEFT.format(hours=hours)
-    return TIME_MINUTES_FORMAT.format(minutes=minutes)
+    return format_duration_ru(max(60, int(seconds)))
 
 
 _EU_BRIDGE_CONFIG_KEYS = frozenset({

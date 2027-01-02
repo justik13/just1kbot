@@ -26,7 +26,6 @@ ALERT_COPY_TEXT_TOO_LONG = (
 )
 ERROR_ACCESS_DENIED = "⛔️ Нет доступа"
 ERROR_TECHNICAL_ALERT = "⚠️ Ведутся технические работы. Попробуйте через минуту."
-TIME_HOURS_LEFT = "{hours} ч."
 
 # Billing, orders & tariffs
 BALANCE_BALANCE = "Баланс: <b>{int_snapshot_real_available} ₽</b>"

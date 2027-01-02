@@ -48,7 +48,7 @@ from services.xray_node_client import (
     is_node_wide_batch_failure,
 )
 from utils.admin import is_admin
-from utils.datetime_helpers import now_utc
+from utils.datetime_helpers import format_datetime_msk, now_utc
 
 logger = logging.getLogger(__name__)
 
@@ -841,7 +841,7 @@ class WhiteInternetService:
                 target_device_limit=target_device_limit,
             )
             await session.flush()
-            date_str = updated.pending_from.strftime("%d.%m.%Y") if updated.pending_from else ""
+            date_str = format_datetime_msk(updated.pending_from, "%d.%m.%Y") if updated.pending_from else ""
             return (
                 True,
                 f"Лимит устройств будет снижен до {updated.pending_device_limit} с {date_str}.",

@@ -68,9 +68,8 @@ function _buildDraftFromResponse(data) {
             server_id: r.server_id ?? null,
             admin_name: String(r.admin_name || r.key || ""),
             country_code: String(r.country_code || ""),
-            auto_name: String(r.auto_name || ""),
             custom_name: String(r.custom_name || ""),
-            visible: r.visible !== undefined ? Boolean(r.visible) : !r.hidden,
+            visible: Boolean(r.visible),
             is_new: Boolean(r.is_new),
             mode: r.mode === "maintenance" ? "maintenance" : "auto",
             live_state: String(r.live_state || "maintenance"),
@@ -463,7 +462,6 @@ export async function renderAdminStatusView(body, state) {
             }
 
             const visibleKeys = visibleRows.map((r) => r.key);
-            const hiddenKeys = draft.rows.filter((r) => !r.visible).map((r) => r.key);
             const maintenanceKeys = draft.rows.filter((r) => r.mode === "maintenance").map((r) => r.key);
             const customNames = {};
             for (const row of draft.rows) {
@@ -475,7 +473,6 @@ export async function renderAdminStatusView(body, state) {
                 try {
                     const res = await api.updateAdminServersStatusConfig({
                         visible_keys: visibleKeys,
-                        hidden_keys: hiddenKeys,
                         row_order: visibleKeys,
                         maintenance_keys: maintenanceKeys,
                         custom_names: customNames,

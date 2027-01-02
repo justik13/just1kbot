@@ -138,7 +138,6 @@ def accumulate_host_traffic_cycle(
 
     mode = get_server_hosting_traffic_mode(extra)
     host_cycle = extra.get("host_traffic_cycle")
-    last_raw = extra.get("host_last_raw_bytes")
     last_tx = extra.get("host_last_tx_bytes")
     last_rx = extra.get("host_last_rx_bytes")
 
@@ -152,12 +151,6 @@ def accumulate_host_traffic_cycle(
             mode_delta = delta_rx
         else:
             mode_delta = delta_tx + delta_rx
-    elif last_raw is not None:
-        # Seamless one-time bridge from legacy combined host_last_raw_bytes baseline
-        raw_delta = _calc_direction_delta(raw_total, last_raw)
-        delta_tx = 0
-        delta_rx = 0
-        mode_delta = raw_delta if mode == "rx_tx" else 0
     else:
         delta_tx = 0
         delta_rx = 0
@@ -165,13 +158,10 @@ def accumulate_host_traffic_cycle(
 
     if host_cycle != current_cycle:
         extra["host_traffic_cycle"] = current_cycle
-        extra["host_monthly_traffic_bytes"] = (
-            mode_delta if (has_split_baselines or last_raw is not None) else 0
-        )
+        extra["host_monthly_traffic_bytes"] = mode_delta if has_split_baselines else 0
         extra["host_monthly_tx_bytes"] = delta_tx
         extra["host_monthly_rx_bytes"] = delta_rx
         extra["host_traffic_offset_bytes"] = 0
-        extra["host_last_raw_bytes"] = raw_total
         extra["host_last_tx_bytes"] = tx_val
         extra["host_last_rx_bytes"] = rx_val
         return True
@@ -188,7 +178,6 @@ def accumulate_host_traffic_cycle(
             extra["host_monthly_rx_bytes"] = (
                 int(extra.get("host_monthly_rx_bytes", 0) or 0) + delta_rx
             )
-        extra["host_last_raw_bytes"] = raw_total
         extra["host_last_tx_bytes"] = tx_val
         extra["host_last_rx_bytes"] = rx_val
         return True

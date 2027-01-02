@@ -302,8 +302,7 @@ async def api_admin_servers_status_config_put_handler(request: web.Request) -> w
                 target_id=None,
                 details={
                     "key": "server_status_ui_config",
-                    "visible_count": len(saved["visible_keys"]) if saved.get("visible_keys") is not None else None,
-                    "hidden_count": len(saved["hidden_keys"]),
+                    "visible_count": len(saved["visible_keys"]),
                     "order_count": len(saved.get("row_order") or []),
                     "maintenance_count": len(saved["maintenance_keys"]),
                     "renamed_count": len(saved["custom_names"]),
