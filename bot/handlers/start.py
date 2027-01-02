@@ -167,7 +167,7 @@ async def _build_start_profile_context(session, db_user) -> dict:
             std_kpi = "Льготный"
             std_detail = [
                 "Стандарт: истёк ",
-                rich_datetime(vless_sub.expires_at, fmt="dt", fallback_format="%d.%m.%Y %H:%M"),
+                rich_datetime(vless_sub.expires_at, fmt="dt", fallback_format="%d.%m.%Y %H:%M МСК"),
                 " — продлите",
             ]
         else:

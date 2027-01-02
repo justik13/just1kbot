@@ -287,7 +287,7 @@ def build_start_rich_blocks(
         if std_detail:
             detail_parts.extend(std_detail if isinstance(std_detail, list) else [std_detail])
         if std_detail and wi_detail:
-            detail_parts.append(" · ")
+            detail_parts.append("\n")
         if wi_detail:
             detail_parts.extend(wi_detail if isinstance(wi_detail, list) else [wi_detail])
     detail_parts.extend(["\n", ref_summary])
@@ -375,7 +375,7 @@ def build_servers_status_rich_blocks(
                 rich_datetime(
                     ends_dt,
                     fmt="t" if same_day else "dt",
-                    fallback_format="%d.%m %H:%M",
+                    fallback_format="%H:%M МСК" if same_day else "%d.%m %H:%M МСК",
                     fallback=str(banner.get("ends_label") or ""),
                 ),
             ])
@@ -411,11 +411,11 @@ def build_servers_status_rich_blocks(
             emoji = str(item.get("emoji") or "•")
             flag = str(item.get("flag") or "").strip()
             name = str(item.get("name") or "Локация")
-            loc_name = f"{flag} {name}" if flag else name
+            loc_name = f"{flag}\u00a0{name}" if flag else name
             label = str(item.get("label") or "")
             rows.append([
                 _cell(loc_name),
-                _cell(f"{emoji} {label}"),
+                _cell(f"{emoji}\u00a0{label}"),
                 _cell(_short_last_incident(item.get("last_incident")), align="right"),
             ])
         blocks.append(
@@ -450,7 +450,7 @@ def build_servers_status_rich_blocks(
     if ref_now is not None:
         blocks.append(
             InputRichBlockFooter(
-                text=["Обновлено ", rich_datetime(ref_now, fmt="t", fallback_format="%H:%M")]
+                text=["Обновлено ", rich_datetime(ref_now, fmt="t", fallback_format="%H:%M МСК")]
             )
         )
     return blocks
@@ -564,7 +564,7 @@ async def send_rich_or_html(
             except TelegramForbiddenError:
                 logger.info("Cannot send rich message: bot was blocked by chat %s", chat_id)
                 return None
-            except (TelegramNetworkError, asyncio.TimeoutError, TelegramServerError) as net_exc:
+            except (TelegramRetryAfter, TelegramNetworkError, asyncio.TimeoutError, TelegramServerError) as net_exc:
                 logger.warning(
                     "send_rich_message uncertain/transient failure for chat %s (no HTML resend): %s",
                     chat_id,
