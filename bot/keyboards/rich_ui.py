@@ -1,8 +1,8 @@
 """Telegram Bot API 10.5 RichMessage builders and safe delivery helpers.
 
-HTML fallback covers Telegram Bot API rejections (e.g. invalid rich payload or
-transient API restrictions). Older Telegram clients handle RichMessage
-rendering client-side and do not trigger a Bot API error.
+Sends RichMessage cards only (reusing cached banner file_ids with auto-reset
+on stale file_id). On rare Telegram Bot API rejection (non-terminal error),
+delivers a single minimal stub with a Mini App button.
 """
 
 from __future__ import annotations
@@ -25,7 +25,6 @@ from aiogram.types import (
     CallbackQuery,
     CopyTextButton,
     FSInputFile,
-    InlineKeyboardMarkup,
     InputMediaPhoto,
     InputRichBlockBlockQuotation,
     InputRichBlockButtons,
@@ -50,6 +49,7 @@ from aiogram.types import (
 )
 
 from bot import texts
+from bot.keyboards.notifications import get_action_notification_keyboard
 from bot.keyboards.start import (
     ButtonSpec,
     build_servers_status_button_rows,
@@ -60,11 +60,17 @@ from utils.telegram import (
     _is_message_effect_error,
     is_terminal_telegram_error,
     safe_send_message,
-    sanitize_reply_markup,
     send_with_resilience,
 )
 
 logger = logging.getLogger(__name__)
+
+_RICH_API_STUB_TEXT = "Откройте личный кабинет по кнопке ниже."
+
+
+def _build_miniapp_stub_markup():
+    """Minimal single-button Mini App fallback used only on rare Telegram API rejection."""
+    return get_action_notification_keyboard(texts.BTN_OPEN_CABINET, tab="")
 
 _BANNER_DIR = Path(__file__).resolve().parents[1] / "assets" / "banners"
 _BANNER_FILES: dict[str, str] = {
@@ -535,18 +541,16 @@ async def _run_edit_attempt(op, *, chat_id: int | None, context: str) -> tuple[s
     return "fatal", None
 
 
-async def send_rich_or_html(
+async def send_rich_message(
     bot,
     chat_id: int,
     *,
     banner_name: str | None,
     blocks: list[Any],
-    fallback_html: str,
-    fallback_markup: InlineKeyboardMarkup | None,
     message_effect_id: str | None = None,
     raise_forbidden: bool = False,
 ) -> int | None:
-    """Send a RichMessage (reusing cached banner file_id), falling back to HTML on API rejection."""
+    """Send a RichMessage (reusing cached banner file_id); on API rejection send a Mini App button stub."""
     bot_id = getattr(bot, "id", None)
     effect_to_send = message_effect_id
     if bot is not None and blocks:
@@ -573,7 +577,7 @@ async def send_rich_or_html(
                 return None
             except (TelegramRetryAfter, TelegramNetworkError, asyncio.TimeoutError, TelegramServerError) as net_exc:
                 logger.warning(
-                    "send_rich_message uncertain/transient failure for chat %s (no HTML resend): %s",
+                    "send_rich_message uncertain/transient failure for chat %s (no stub resend): %s",
                     chat_id,
                     net_exc,
                 )
@@ -590,32 +594,30 @@ async def send_rich_or_html(
                 if attempt == 0 and used_cached and bot_id is not None and banner_name and _is_bad_file_id_error(exc):
                     _BANNER_FILE_IDS.pop((bot_id, banner_name), None)
                     continue
-                logger.warning("send_rich_message rejected; falling back to HTML: %s", exc)
+                logger.warning("send_rich_message rejected; sending Mini App stub: %s", exc)
                 break
             except Exception as exc:
-                logger.warning("send_rich_message failed; falling back to HTML: %s", exc)
+                logger.warning("send_rich_message failed; sending Mini App stub: %s", exc)
                 break
 
     return await safe_send_message(
         bot,
         chat_id,
-        fallback_html,
-        reply_markup=fallback_markup,
+        _RICH_API_STUB_TEXT,
+        reply_markup=_build_miniapp_stub_markup(),
         message_effect_id=effect_to_send,
         raise_forbidden=raise_forbidden,
     )
 
 
-async def edit_rich_or_html(
+async def edit_rich_message(
     callback: CallbackQuery,
     *,
     banner_name: str | None,
     blocks: list[Any],
-    fallback_html: str,
-    fallback_markup: InlineKeyboardMarkup | None,
     last_menu_cache: Any = None,
 ) -> str:
-    """Edit message in place with RichMessage; fall back to HTML or send+delete only when required.
+    """Edit message in place with RichMessage; on API rejection show a Mini App button stub.
 
     Returns: "edited", "not_modified", "sent", or "failed".
     """
@@ -627,7 +629,7 @@ async def edit_rich_or_html(
         chat_id = callback.from_user.id
 
     should_fallback_send = not isinstance(msg, Message)
-    should_fallback_html = False
+    should_fallback_stub = False
     rich_rejected = False
 
     if isinstance(msg, Message) and bot is not None:
@@ -654,23 +656,22 @@ async def edit_rich_or_html(
             if attempt == 0 and used_cached and bot_id is not None and banner_name and _is_bad_file_id_error(res):
                 _BANNER_FILE_IDS.pop((bot_id, banner_name), None)
                 continue
-            logger.warning("edit_rich rejected; falling back to HTML: %s", res)
-            should_fallback_html = True
+            logger.warning("edit_rich rejected; falling back to Mini App stub: %s", res)
+            should_fallback_stub = True
             rich_rejected = True
             break
 
-    if should_fallback_html and isinstance(msg, Message):
-        clean_markup = sanitize_reply_markup(fallback_markup)
+    if should_fallback_stub and isinstance(msg, Message):
+        stub_markup = _build_miniapp_stub_markup()
         link_preview_opts = LinkPreviewOptions(is_disabled=True)
         status, res = await _run_edit_attempt(
             lambda: msg.edit_text(
-                fallback_html,
-                reply_markup=clean_markup,
-                parse_mode="HTML",
+                _RICH_API_STUB_TEXT,
+                reply_markup=stub_markup,
                 link_preview_options=link_preview_opts,
             ),
             chat_id=chat_id,
-            context="edit_html_fallback",
+            context="edit_stub_fallback",
         )
         if status == "ok":
             return "edited"
@@ -679,11 +680,11 @@ async def edit_rich_or_html(
         if status == "non_editable":
             should_fallback_send = True
         elif status == "bad_request" and rich_rejected:
-            logger.warning("HTML edit_text fallback failed; replacing message: %s", res)
+            logger.warning("Mini App stub edit_text fallback failed; replacing message: %s", res)
             should_fallback_send = True
         else:
             if status == "bad_request":
-                logger.warning("HTML edit_text fallback failed: %s", res)
+                logger.warning("Mini App stub edit_text fallback failed: %s", res)
             return "failed"
 
     if not should_fallback_send or chat_id is None or bot is None:
@@ -691,15 +692,18 @@ async def edit_rich_or_html(
 
     old_msg_id = getattr(msg, "message_id", None) if isinstance(msg, Message) else None
     if rich_rejected:
-        new_msg_id = await safe_send_message(bot, chat_id, fallback_html, reply_markup=fallback_markup)
+        new_msg_id = await safe_send_message(
+            bot,
+            chat_id,
+            _RICH_API_STUB_TEXT,
+            reply_markup=_build_miniapp_stub_markup(),
+        )
     else:
-        new_msg_id = await send_rich_or_html(
+        new_msg_id = await send_rich_message(
             bot,
             chat_id,
             banner_name=banner_name,
             blocks=blocks,
-            fallback_html=fallback_html,
-            fallback_markup=fallback_markup,
         )
     if new_msg_id:
         if last_menu_cache is not None:

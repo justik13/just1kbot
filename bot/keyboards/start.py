@@ -1,23 +1,17 @@
-"""Keyboards and shared button specs for Mini App entry point."""
+"""Shared button specs for RichMessage entry points."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 from aiogram.enums.button_style import ButtonStyle
-from aiogram.types import (
-    CopyTextButton,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    WebAppInfo,
-)
 
 from bot import texts
 
 
 @dataclass(frozen=True, slots=True)
 class ButtonSpec:
-    """Backend-agnostic button description shared by RichMessage and HTML fallback keyboards."""
+    """Button description for RichMessage button blocks."""
 
     text: str
     style: ButtonStyle | None = None
@@ -53,7 +47,7 @@ def build_start_button_rows(
     is_fallback: bool = False,
     show_back_btn: bool = True,
 ) -> list[list[ButtonSpec]]:
-    """Single source of truth for /start and fallback button rows (Rich & HTML)."""
+    """Single source of truth for /start and fallback RichMessage button rows."""
     rows: list[list[ButtonSpec]] = [
         [ButtonSpec(text=connect_btn_text, web_app_url=miniapp_url, style=ButtonStyle.PRIMARY)]
     ]
@@ -99,7 +93,7 @@ def build_start_button_rows(
 
 
 def build_servers_status_button_rows(miniapp_status_url: str) -> list[list[ButtonSpec]]:
-    """Single source of truth for server status button rows (Rich & HTML)."""
+    """Single source of truth for server status RichMessage button rows."""
     return [
         [
             ButtonSpec(
@@ -116,63 +110,3 @@ def build_servers_status_button_rows(miniapp_status_url: str) -> list[list[Butto
             )
         ],
     ]
-
-
-def _spec_to_inline_button(spec: ButtonSpec) -> InlineKeyboardButton:
-    if spec.copy_text is not None:
-        return InlineKeyboardButton(
-            text=spec.text,
-            copy_text=CopyTextButton(text=spec.copy_text),
-            style=spec.style,
-        )
-    if spec.web_app_url is not None:
-        return InlineKeyboardButton(
-            text=spec.text,
-            web_app=WebAppInfo(url=spec.web_app_url),
-            style=spec.style,
-        )
-    if spec.url is not None:
-        return InlineKeyboardButton(text=spec.text, url=spec.url, style=spec.style)
-    return InlineKeyboardButton(
-        text=spec.text,
-        callback_data=spec.callback_data or "ignore",
-        style=spec.style,
-    )
-
-
-def _to_inline_keyboard(rows: list[list[ButtonSpec]]) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[[_spec_to_inline_button(spec) for spec in row] for row in rows]
-    )
-
-
-def build_start_inline_keyboard(
-    miniapp_url: str,
-    mtproto_url: str | None = None,
-    referral_share_url: str | None = None,
-    connect_btn_text: str = texts.BTN_MINIAPP_CONNECT,
-    admin_url: str | None = None,
-    sub_url: str | None = None,
-    support_url: str | None = None,
-    *,
-    is_fallback: bool = False,
-    show_back_btn: bool = True,
-) -> InlineKeyboardMarkup:
-    """Inline keyboard for /start hub and fallback view (Bot API 9.4 styles, no Premium icons)."""
-    rows = build_start_button_rows(
-        miniapp_url,
-        mtproto_url=mtproto_url,
-        referral_share_url=referral_share_url,
-        connect_btn_text=connect_btn_text,
-        admin_url=admin_url,
-        sub_url=sub_url,
-        support_url=support_url,
-        is_fallback=is_fallback,
-        show_back_btn=show_back_btn,
-    )
-    return _to_inline_keyboard(rows)
-
-
-def build_servers_status_inline_keyboard(miniapp_status_url: str) -> InlineKeyboardMarkup:
-    """Inline keyboard for editing the status summary message in place."""
-    return _to_inline_keyboard(build_servers_status_button_rows(miniapp_status_url))

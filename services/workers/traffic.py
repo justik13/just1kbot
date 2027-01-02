@@ -3,13 +3,9 @@ import logging
 from typing import Any
 
 from aiogram import Bot
-from bot import texts
-from bot.keyboards.notifications import (
-    get_action_notification_keyboard,
-    get_admin_user_keyboard,
-)
+from bot.keyboards.notifications import get_admin_user_keyboard
 from bot.keyboards.rich_notifications import build_wi_traffic_alert_rich_blocks
-from bot.keyboards.rich_ui import send_rich_or_html
+from bot.keyboards.rich_ui import send_rich_message
 from bot.texts.runtime.alerts import ALERT_TRAFFIC_OVERUSAGE
 from cachetools import TTLCache
 from sqlalchemy import case, func, select, update
@@ -226,18 +222,14 @@ async def _send_wi_exhausted_alerts(bot: Bot | None, exhausted_users: list[int])
         if not telegram_id:
             continue
 
-        alert_text = texts.WL_TRAFFIC_EXHAUSTED_ALERT
-        reply_markup = get_action_notification_keyboard(texts.BTN_OPEN_TARIFFS, tab="tariffs")
         for attempt in range(3):
             try:
                 await transactional_send_limiter.acquire()
-                await send_rich_or_html(
+                await send_rich_message(
                     bot,
                     telegram_id,
                     banner_name=None,
                     blocks=build_wi_traffic_alert_rich_blocks(exhausted=True),
-                    fallback_html=alert_text,
-                    fallback_markup=reply_markup,
                     raise_forbidden=True,
                 )
                 break
@@ -284,15 +276,12 @@ async def _send_wi_90p_alerts(bot: Bot | None, warn_users: list[tuple[int, int, 
                     continue
 
                 try:
-                    alert_text = texts.WL_TRAFFIC_90P_ALERT
                     await transactional_send_limiter.acquire()
-                    await send_rich_or_html(
+                    await send_rich_message(
                         bot,
                         telegram_id,
                         banner_name=None,
                         blocks=build_wi_traffic_alert_rich_blocks(exhausted=False),
-                        fallback_html=alert_text,
-                        fallback_markup=get_action_notification_keyboard(texts.BTN_OPEN_TARIFFS, tab="tariffs"),
                         raise_forbidden=True,
                     )
                     async with session_scope() as session:

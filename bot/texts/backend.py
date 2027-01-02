@@ -13,15 +13,6 @@ BTN_COPY_SUB_URL = "Скопировать ссылку"
 BTN_SUPPORT = "Поддержка"
 BTN_WRITE_SUPPORT = "Написать в поддержку"
 
-NOTIFY_AUTORENEW_INSUFFICIENT_FUNDS = """<b>Автопродление не удалось</b>
-
-Тариф: <b>{service}</b>
-Нужно: <b>{due_rub} ₽</b>
-Доступно: <b>{available_rub} ₽</b>{debt_part}
-Не хватает: <b>{shortfall_rub} ₽</b>
-
-Пополните баланс, чтобы доступ не отключился."""
-
 # Errors & statuses
 ALERT_COPY_TEXT_TOO_LONG = (
     "Текст слишком длинный для кнопки копирования. "
@@ -31,15 +22,8 @@ ERROR_ACCESS_DENIED = "⛔️ Нет доступа"
 ERROR_TECHNICAL_ALERT = "⚠️ Ведутся технические работы. Попробуйте через минуту."
 
 # Billing, orders & tariffs
-TOPUP_CREDITED_NOTICE = "<b>Баланс пополнен</b>"
 TOPUP_ERROR_BLOCKED = "Новые пополнения временно заблокированы. Обратитесь в поддержку."
 CHECKOUT_DESCRIPTION_DEFAULT = "Предоставление доступа к информационному сервису Just1k"
-PAYMENT_PURCHASE_SUCCESS_CARD = """<b>{operation_title}</b>
-
-Тариф: <b>{tariff_name}</b>
-Срок: {duration_text}{expiry_line}
-Списано: <b>{charged} ₽</b>
-Баланс: <b>{balance_summary}</b>"""
 PURCHASE_COMPLETED = "Тариф куплен"
 PAYMENT_OP_TITLE_CHANGE = "Смена тарифа"
 PAYMENT_OP_TITLE_RENEWAL = "Тариф продлён"
@@ -122,17 +106,6 @@ WL_CAP_EXCEEDED = "Докупка {gb} ГБ превысит максимум ({
 WL_INVALID_TOPUP_PACK = "Недопустимый пакет трафика: {gb} ГБ."
 WL_NO_SERVERS_AVAILABLE = "Сейчас нет свободных шлюзов для подключения. Напишите в поддержку или попробуйте позже."
 
-WL_TRAFFIC_EXHAUSTED_ALERT = (
-    "<b>Белый интернет: трафик закончился</b>\n\n"
-    "Трафик: <b>Закончился</b>\n\n"
-    "Докупите пакет (+10, +25 или +50 ГБ) в разделе «Тарифы»."
-)
-WL_TRAFFIC_90P_ALERT = (
-    "<b>Белый интернет: осталось 10% трафика</b>\n\n"
-    "Трафик: <b>Осталось 10%</b>\n\n"
-    "Докупите пакет (+10, +25 или +50 ГБ) в разделе «Тарифы», чтобы доступ не прервался."
-)
-
 WL_FEED_EXHAUSTED_TITLE = "⚠️ Трафик исчерпан"
 WL_FEED_EXHAUSTED_NOTICE = "⚠️ Трафик исчерпан. Докупите пакет в @{bot_username}"
 WL_FEED_DISABLED_TITLE = "🚫 Доступ отключён"
@@ -152,26 +125,4 @@ WL_VLESS_TAG = "Белый интернет"
 TOS_AGREEMENT_URL = "https://telegra.ph/Polzovatelskoe-soglashenie-07-23-48"
 PRIVACY_POLICY_URL = "https://telegra.ph/Politika-konfidencialnosti-07-23-84"
 BTN_MINIAPP_CONNECT = "Подключить"
-START_REFERRAL_DISCOUNT_LINE = (
-    "\nУ вас скидка <b>{discount_pct}%</b> на первый заказ по приглашению.\n"
-)
-START_HUB_MESSAGE = (
-    "{greeting_line}\n"
-    "{discount_line}\n"
-    "{profile_block}\n\n"
-    "{referral_block}\n\n"
-    "{action_hint}\n\n"
-    "<i>Используя сервис, вы соглашаетесь с "
-    f'<a href="{TOS_AGREEMENT_URL}">Условиями использования</a> и '
-    f'<a href="{PRIVACY_POLICY_URL}">Политикой конфиденциальности</a>.</i>'
-)
 START_TECHNICAL_ERROR = "⚠️ Произошла техническая ошибка. Попробуйте позже."
-START_FALLBACK_MESSAGE = (
-    "<b>Бот теперь работает через мини-приложение</b>\n\n"
-    "Управление подпиской, тарифами, устройствами и инструкциями перенесено "
-    "в личный кабинет внутри Telegram.\n\n"
-    "<b>Как зайти в мини-приложение:</b>\n"
-    "1. Нажмите <b>«Открыть кабинет»</b> ниже или кнопку <b>«Подключить»</b> слева от поля ввода.\n"
-    "2. Если Telegram запросит подтверждение — нажмите «Открыть».\n"
-    "3. Не открывается? Обновите Telegram, проверьте <b>«Статус серверов»</b> или напишите в поддержку."
-)

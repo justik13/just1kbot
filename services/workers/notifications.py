@@ -7,40 +7,18 @@ from decimal import Decimal
 from typing import Any
 
 from aiogram import Bot
-from aiogram.types import InlineKeyboardMarkup
 from cachetools import TTLCache
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.keyboards.notifications import (
-    get_action_notification_keyboard,
-    get_autorenew_failed_keyboard,
-    get_post_expiry_keyboard,
-    get_pre_expiry_autorenew_ok_keyboard,
-    get_pre_expiry_keyboard,
-)
 from bot.keyboards.rich_notifications import (
     build_autorenew_failed_rich_blocks,
     build_autorenewed_rich_blocks,
     build_expired_rich_blocks,
     build_pre_expiry_rich_blocks,
 )
-from bot.keyboards.rich_ui import format_balance_summary, send_rich_or_html
-from bot.texts import (
-    NOTIFY_AUTORENEW_INSUFFICIENT_FUNDS,
-)
+from bot.keyboards.rich_ui import format_balance_summary, send_rich_message
 from bot.texts.runtime.notifications import (
-    NOTIFY_1D,
-    NOTIFY_2H,
-    NOTIFY_3D,
-    NOTIFY_AUTORENEW_STATUS_OFF,
-    NOTIFY_AUTORENEW_STATUS_ON_GENERIC,
-    NOTIFY_AUTORENEW_STATUS_ON_OK,
-    NOTIFY_AUTORENEW_STATUS_ON_SHORTFALL,
-    NOTIFY_AUTORENEW_STATUS_PAUSED,
-    NOTIFY_EXPIRED,
-    NOTIFY_STANDARD_AUTORENEWED,
-    NOTIFY_WI_AUTORENEWED,
     TIME_DAYS_HOURS_FORMAT,
     TIME_HOURS_MINUTES_FORMAT,
     TIME_SOON_LABEL,
@@ -53,7 +31,7 @@ from config.constants import (
 from database.connection import session_scope
 from database.models import Order, User, VlessSubscription
 from services.ny_event_service import maybe_send_ny_event_launch_notifications
-from utils.datetime_helpers import format_datetime_msk, is_permanent_subscription, now_utc
+from utils.datetime_helpers import is_permanent_subscription, now_utc
 from utils.rate_limiter import transactional_send_limiter
 from utils.telegram import is_terminal_telegram_error
 
@@ -236,20 +214,15 @@ async def subscription_notifications_loop(
 async def _send_autorenew_notice(
     bot: Bot,
     telegram_id: int,
-    text: str,
-    reply_markup: InlineKeyboardMarkup | None = None,
-    rich_blocks: list[Any] | None = None,
+    rich_blocks: list[Any],
 ) -> None:
     try:
         await transactional_send_limiter.acquire()
-        fallback_kb = reply_markup or get_action_notification_keyboard("Открыть кабинет", tab="connect")
-        await send_rich_or_html(
+        await send_rich_message(
             bot,
             telegram_id,
             banner_name=None,
-            blocks=rich_blocks or [],
-            fallback_html=text,
-            fallback_markup=fallback_kb,
+            blocks=rich_blocks,
             raise_forbidden=True,
         )
     except Exception as exc:
@@ -327,48 +300,36 @@ async def _build_pre_expiry_autorenew_addon(
     auto_renew_enabled: bool,
     vless_sub: VlessSubscription | None = None,
     wi_sub=None,
-) -> tuple[str, InlineKeyboardMarkup, dict[str, Any]]:
-    """Build auto-renew status suffix, fallback CTA keyboard, and RichMessage metadata."""
+) -> dict[str, Any]:
+    """Build RichMessage auto-renew metadata for pre-expiry cards."""
     from bot import texts
 
     if not auto_renew_enabled:
-        return (
-            NOTIFY_AUTORENEW_STATUS_OFF,
-            get_pre_expiry_keyboard(),
-            {
-                "autorenew_label": "Выключено",
-                "cta_text": texts.BTN_RENEW_ACCESS,
-                "cta_topup_amount": None,
-                "balance_line": None,
-                "note_text": None,
-            },
-        )
+        return {
+            "autorenew_label": "Выключено",
+            "cta_text": texts.BTN_RENEW_ACCESS,
+            "cta_topup_amount": None,
+            "balance_line": None,
+            "note_text": None,
+        }
 
     if user.financial_hold:
-        return (
-            NOTIFY_AUTORENEW_STATUS_PAUSED,
-            get_pre_expiry_keyboard(),
-            {
-                "autorenew_label": "Приостановлено",
-                "cta_text": texts.BTN_RENEW_ACCESS,
-                "cta_topup_amount": None,
-                "balance_line": None,
-                "note_text": "Продлите доступ вручную или обратитесь в поддержку.",
-            },
-        )
+        return {
+            "autorenew_label": "Приостановлено",
+            "cta_text": texts.BTN_RENEW_ACCESS,
+            "cta_topup_amount": None,
+            "balance_line": None,
+            "note_text": "Продлите доступ вручную или обратитесь в поддержку.",
+        }
 
     if service == "standard" and vless_sub is not None and not getattr(vless_sub, "is_active", True):
-        return (
-            NOTIFY_AUTORENEW_STATUS_PAUSED,
-            get_pre_expiry_keyboard(),
-            {
-                "autorenew_label": "Приостановлено",
-                "cta_text": texts.BTN_RENEW_ACCESS,
-                "cta_topup_amount": None,
-                "balance_line": None,
-                "note_text": None,
-            },
-        )
+        return {
+            "autorenew_label": "Приостановлено",
+            "cta_text": texts.BTN_RENEW_ACCESS,
+            "cta_topup_amount": None,
+            "balance_line": None,
+            "note_text": None,
+        }
 
     try:
         from config.constants import REFERRAL_WELCOME_DISCOUNT_PERCENT
@@ -446,17 +407,13 @@ async def _build_pre_expiry_autorenew_addon(
                 due_rub = int(quote["due_rub"])
 
         if due_rub is None:
-            return (
-                NOTIFY_AUTORENEW_STATUS_ON_GENERIC,
-                get_pre_expiry_keyboard(),
-                {
-                    "autorenew_label": "Включено",
-                    "cta_text": texts.BTN_RENEW_ACCESS,
-                    "cta_topup_amount": None,
-                    "balance_line": None,
-                    "note_text": None,
-                },
-            )
+            return {
+                "autorenew_label": "Включено",
+                "cta_text": texts.BTN_RENEW_ACCESS,
+                "cta_topup_amount": None,
+                "balance_line": None,
+                "note_text": None,
+            }
 
         effective_required_rub = due_rub
         if service == "standard":
@@ -502,54 +459,35 @@ async def _build_pre_expiry_autorenew_addon(
 
         combined_note = " с учётом второй подписки" if effective_required_rub > due_rub else ""
         bal = await get_account_balance(session, user_id=user.id)
-        avail_rub = max(0, int(bal.available))
         if bal.debt > 0 or bal.available < effective_required_rub:
-            shortfall_rub, topup_amount, debt_part = _compute_autorenew_shortfall(
+            shortfall_rub, topup_amount, _debt_part = _compute_autorenew_shortfall(
                 effective_required_rub,
                 bal.available,
                 bal.debt,
                 bonus_position=getattr(bal, "bonus_position", 0),
             )
-            return (
-                NOTIFY_AUTORENEW_STATUS_ON_SHORTFALL.format(
-                    shortfall_rub=shortfall_rub,
-                    due_rub=effective_required_rub,
-                    combined_note=combined_note,
-                    available_rub=avail_rub,
-                    debt_part=debt_part,
-                ),
-                get_autorenew_failed_keyboard(topup_amount=topup_amount),
-                {
-                    "autorenew_label": "Включено (не хватает средств)",
-                    "cta_text": f"Пополнить {int(topup_amount)}\u00a0₽",
-                    "cta_topup_amount": int(topup_amount),
-                    "balance_line": format_balance_summary(
-                        int(bal.real_available), int(bal.bonus_available), int(bal.debt)
-                    ),
-                    "note_text": (
-                        f"Не хватает {shortfall_rub}\u00a0₽ "
-                        f"(нужно {effective_required_rub}\u00a0₽{combined_note})."
-                    ),
-                },
-            )
-
-        return (
-            NOTIFY_AUTORENEW_STATUS_ON_OK.format(
-                due_rub=effective_required_rub,
-                combined_note=combined_note,
-                available_rub=avail_rub,
-            ),
-            get_pre_expiry_autorenew_ok_keyboard(),
-            {
-                "autorenew_label": f"Включено ({effective_required_rub}\u00a0₽{combined_note})",
-                "cta_text": texts.BTN_OPEN_TARIFFS,
-                "cta_topup_amount": None,
+            return {
+                "autorenew_label": "Включено (не хватает средств)",
+                "cta_text": f"Пополнить {int(topup_amount)}\u00a0₽",
+                "cta_topup_amount": int(topup_amount),
                 "balance_line": format_balance_summary(
                     int(bal.real_available), int(bal.bonus_available), int(bal.debt)
                 ),
-                "note_text": None,
-            },
-        )
+                "note_text": (
+                    f"Не хватает {shortfall_rub}\u00a0₽ "
+                    f"(нужно {effective_required_rub}\u00a0₽{combined_note})."
+                ),
+            }
+
+        return {
+            "autorenew_label": f"Включено ({effective_required_rub}\u00a0₽{combined_note})",
+            "cta_text": texts.BTN_OPEN_TARIFFS,
+            "cta_topup_amount": None,
+            "balance_line": format_balance_summary(
+                int(bal.real_available), int(bal.bonus_available), int(bal.debt)
+            ),
+            "note_text": None,
+        }
     except Exception as exc:
         logger.warning(
             "Failed to build pre-expiry auto-renew addon for user_id=%s (%s): %s",
@@ -557,17 +495,13 @@ async def _build_pre_expiry_autorenew_addon(
             service,
             exc,
         )
-        return (
-            NOTIFY_AUTORENEW_STATUS_ON_GENERIC,
-            get_pre_expiry_keyboard(),
-            {
-                "autorenew_label": "Включено",
-                "cta_text": texts.BTN_RENEW_ACCESS,
-                "cta_topup_amount": None,
-                "balance_line": None,
-                "note_text": None,
-            },
-        )
+        return {
+            "autorenew_label": "Включено",
+            "cta_text": texts.BTN_RENEW_ACCESS,
+            "cta_topup_amount": None,
+            "balance_line": None,
+            "note_text": None,
+        }
 
 
 async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
@@ -621,8 +555,6 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
 
         for sid, uid in wi_items:
             push_tg_id: int | None = None
-            push_text: str | None = None
-            push_kb: InlineKeyboardMarkup | None = None
             push_blocks: list[Any] | None = None
             retry_key: tuple[str, int, int] | None = None
             try:
@@ -690,13 +622,6 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                                 bonus_position=getattr(bal, "bonus_position", 0),
                             )
                             push_tg_id = user.telegram_id
-                            push_text = NOTIFY_AUTORENEW_INSUFFICIENT_FUNDS.format(
-                                service="Белый интернет",
-                                due_rub=int(due_rub),
-                                available_rub=max(0, int(bal.available)),
-                                debt_part=debt_part,
-                                shortfall_rub=shortfall_rub,
-                            )
                             push_blocks = build_autorenew_failed_rich_blocks(
                                 service_name="Белый интернет",
                                 due_rub=int(due_rub),
@@ -705,7 +630,6 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                                 topup_amount=topup_amount,
                                 debt_part=debt_part,
                             )
-                            push_kb = get_autorenew_failed_keyboard(topup_amount=topup_amount)
                     elif sub.pending_device_limit is not None and sub.expires_at > current_time:
                         # Do NOT cut paid device slots 24h early when a deferred downgrade is scheduled:
                         # warn about insufficient balance above, but wait until expires_at to charge.
@@ -729,11 +653,6 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                                 await session.refresh(sub)
                                 push_tg_id = user.telegram_id
                                 charged_val = int(res.get("charged_balance", int(due_rub)))
-                                push_text = NOTIFY_WI_AUTORENEWED.format(
-                                    amount=charged_val,
-                                    devices=eff_limit,
-                                    date=format_datetime_msk(sub.expires_at, "%d.%m.%Y %H:%M МСК") if sub.expires_at else "—",
-                                )
                                 push_blocks = build_autorenewed_rich_blocks(
                                     service_name="Белый интернет",
                                     devices=eff_limit,
@@ -754,8 +673,8 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                     logger.warning("WI auto-renew failed for sub_id=%s: %s", sid, exc)
                 continue
 
-            if push_tg_id and push_text:
-                await _send_autorenew_notice(bot, push_tg_id, push_text, reply_markup=push_kb, rich_blocks=push_blocks)
+            if push_tg_id and push_blocks:
+                await _send_autorenew_notice(bot, push_tg_id, push_blocks)
 
         if len(wi_items) < 200:
             break
@@ -790,8 +709,6 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
 
         for uid in std_ids:
             push_tg_id = None
-            push_text = None
-            push_kb = None
             push_blocks = None
             std_retry_key: tuple[str, int, int] | None = None
             try:
@@ -868,13 +785,6 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                                 bonus_position=getattr(bal, "bonus_position", 0),
                             )
                             push_tg_id = user.telegram_id
-                            push_text = NOTIFY_AUTORENEW_INSUFFICIENT_FUNDS.format(
-                                service="Стандарт",
-                                due_rub=due_rub,
-                                available_rub=max(0, int(bal.available)),
-                                debt_part=debt_part,
-                                shortfall_rub=shortfall_rub,
-                            )
                             push_blocks = build_autorenew_failed_rich_blocks(
                                 service_name="Стандарт",
                                 due_rub=due_rub,
@@ -883,7 +793,6 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                                 topup_amount=topup_amount,
                                 debt_part=debt_part,
                             )
-                            push_kb = get_autorenew_failed_keyboard(topup_amount=topup_amount)
                     elif has_pending_downgrade and vless_sub.expires_at > current_time:
                         # Do NOT cut paid device slots 24h early when a deferred downgrade is scheduled:
                         # warn about insufficient balance above, but wait until expires_at to charge.
@@ -908,11 +817,6 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                                 await session.refresh(vless_sub)
                                 push_tg_id = user.telegram_id
                                 charged_val = int(res.get("charged_balance", due_rub))
-                                push_text = NOTIFY_STANDARD_AUTORENEWED.format(
-                                    amount=charged_val,
-                                    devices=std_limit,
-                                    date=format_datetime_msk(vless_sub.expires_at, "%d.%m.%Y %H:%M МСК") if vless_sub.expires_at else "—",
-                                )
                                 push_blocks = build_autorenewed_rich_blocks(
                                     service_name="Стандарт",
                                     devices=std_limit,
@@ -933,8 +837,8 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                     logger.warning("Standard auto-renew failed for user_id=%s: %s", uid, exc)
                 continue
 
-            if push_tg_id and push_text:
-                await _send_autorenew_notice(bot, push_tg_id, push_text, reply_markup=push_kb, rich_blocks=push_blocks)
+            if push_tg_id and push_blocks:
+                await _send_autorenew_notice(bot, push_tg_id, push_blocks)
 
         if len(std_ids) < 200:
             break
@@ -975,9 +879,7 @@ async def _send_pre_expiry_notifications(
 
         for uid in batch_ids:
             telegram_id: int | None = None
-            msg: str | None = None
             rich_blocks: list[Any] | None = None
-            reply_kb: InlineKeyboardMarkup | None = None
             notification_type: str | None = None
             retry_count = 0
 
@@ -1029,36 +931,31 @@ async def _send_pre_expiry_notifications(
 
                 time_left = vless_sub.expires_at - current_time
                 countdown_str = _format_countdown(time_left)
-                date_str = format_datetime_msk(vless_sub.expires_at, "%d.%m.%Y %H:%M МСК")
                 remaining_title: str | None = None
 
                 if time_left <= timedelta(hours=2) and not vless_sub.notified_2h:
-                    msg = NOTIFY_2H.format(date=date_str, countdown=countdown_str)
                     remaining_title = "осталось менее 2 часов"
                     notification_type = "2h"
 
                 elif time_left <= timedelta(days=1) and not vless_sub.notified_1d:
-                    msg = NOTIFY_1D.format(date=date_str, countdown=countdown_str)
                     remaining_title = "осталось менее суток"
                     notification_type = "1d"
 
                 elif time_left <= timedelta(days=3) and not vless_sub.notified_3d:
-                    msg = NOTIFY_3D.format(date=date_str, countdown=countdown_str)
                     remaining_title = "осталось менее 3 дней"
                     notification_type = "3d"
 
-                if not msg or not notification_type or not remaining_title:
+                if not notification_type or not remaining_title:
                     continue
 
                 if not is_permanent_subscription(vless_sub.expires_at):
-                    addon_html, reply_kb, ar_meta = await _build_pre_expiry_autorenew_addon(
+                    ar_meta = await _build_pre_expiry_autorenew_addon(
                         session,
                         user,
                         service="standard",
                         auto_renew_enabled=bool(vless_sub.auto_renew_enabled),
                         vless_sub=vless_sub,
                     )
-                    msg = f"{msg}{addon_html}"
                     rich_blocks = build_pre_expiry_rich_blocks(
                         service_name="Стандарт",
                         remaining_title=remaining_title,
@@ -1067,7 +964,6 @@ async def _send_pre_expiry_notifications(
                         **ar_meta,
                     )
                 else:
-                    reply_kb = get_pre_expiry_keyboard()
                     rich_blocks = build_pre_expiry_rich_blocks(
                         service_name="Стандарт",
                         remaining_title=remaining_title,
@@ -1087,20 +983,18 @@ async def _send_pre_expiry_notifications(
                 retry_count = user.notification_retry_count or 0
                 telegram_id = user.telegram_id
 
-            if telegram_id is None or msg is None or notification_type is None:
+            if telegram_id is None or not rich_blocks or notification_type is None:
                 continue
 
             send_ok = False
             send_err: Exception | None = None
             try:
                 await transactional_send_limiter.acquire()
-                await send_rich_or_html(
+                await send_rich_message(
                     bot,
                     telegram_id,
                     banner_name=None,
-                    blocks=rich_blocks or [],
-                    fallback_html=msg,
-                    fallback_markup=reply_kb or get_pre_expiry_keyboard(),
+                    blocks=rich_blocks,
                     raise_forbidden=True,
                 )
                 send_ok = True
@@ -1238,13 +1132,11 @@ async def _send_post_expiry_notifications(
             send_err: Exception | None = None
             try:
                 await transactional_send_limiter.acquire()
-                await send_rich_or_html(
+                await send_rich_message(
                     bot,
                     telegram_id,
                     banner_name=None,
                     blocks=build_expired_rich_blocks(service_name="Стандарт"),
-                    fallback_html=NOTIFY_EXPIRED,
-                    fallback_markup=get_post_expiry_keyboard(),
                     raise_forbidden=True,
                 )
                 send_ok = True
@@ -1291,12 +1183,6 @@ async def _send_white_internet_notifications(
 
     from config.enums import WhiteInternetStatus
     from database.models import User, WhiteInternetSubscription
-    from bot.texts.runtime.notifications import (
-        NOTIFY_WI_1D,
-        NOTIFY_WI_2H,
-        NOTIFY_WI_3D,
-        NOTIFY_WI_EXPIRED,
-    )
 
     expired_cutoff = current_time - timedelta(days=14)
     cutoff = current_time + timedelta(days=3)
@@ -1364,9 +1250,7 @@ async def _send_white_internet_notifications(
             target_user_id: int | None = None
             telegram_id: int | None = None
             notify_type: str | None = None
-            msg: str | None = None
             wi_rich_blocks: list[Any] | None = None
-            wi_reply_kb: InlineKeyboardMarkup | None = None
 
             async with session_scope() as session:
                 sub = await session.scalar(
@@ -1399,30 +1283,25 @@ async def _send_white_internet_notifications(
 
                 time_left = sub.expires_at - current_time
                 wi_countdown = _format_countdown(time_left)
-                wi_date_str = format_datetime_msk(sub.expires_at, "%d.%m.%Y %H:%M МСК")
                 wi_remaining_title: str | None = None
 
                 if time_left.total_seconds() <= 0:
                     if not sub.notified_expired:
                         notify_type = "expired"
-                        msg = NOTIFY_WI_EXPIRED
                         wi_rich_blocks = build_expired_rich_blocks(service_name="Белый интернет")
                 elif time_left <= timedelta(hours=2):
                     if not sub.notified_2h:
                         notify_type = "2h"
                         wi_remaining_title = "осталось менее 2 часов"
-                        msg = NOTIFY_WI_2H.format(date=wi_date_str, countdown=wi_countdown)
                 elif time_left <= timedelta(days=1):
                     if not sub.notified_1d:
                         notify_type = "1d"
                         wi_remaining_title = "осталось менее суток"
-                        msg = NOTIFY_WI_1D.format(date=wi_date_str, countdown=wi_countdown)
                 elif time_left <= timedelta(days=3) and not sub.notified_3d:
                     notify_type = "3d"
                     wi_remaining_title = "осталось менее 3 дней"
-                    msg = NOTIFY_WI_3D.format(date=wi_date_str, countdown=wi_countdown)
 
-                if not notify_type or not msg:
+                if not notify_type:
                     if time_left.total_seconds() <= 0:
                         logger.warning(
                             "WI sub %s expired without notify_type "
@@ -1443,14 +1322,13 @@ async def _send_white_internet_notifications(
                     continue
 
                 if notify_type != "expired":
-                    addon_html, wi_reply_kb, wi_ar_meta = await _build_pre_expiry_autorenew_addon(
+                    wi_ar_meta = await _build_pre_expiry_autorenew_addon(
                         session,
                         user,
                         service="white_internet",
                         auto_renew_enabled=bool(sub.auto_renew_enabled),
                         wi_sub=sub,
                     )
-                    msg = f"{msg}{addon_html}"
                     wi_rich_blocks = build_pre_expiry_rich_blocks(
                         service_name="Белый интернет",
                         remaining_title=wi_remaining_title or "",
@@ -1462,25 +1340,18 @@ async def _send_white_internet_notifications(
                 target_user_id = user.id
                 telegram_id = user.telegram_id
 
-            if target_user_id is None or telegram_id is None or notify_type is None or msg is None:
+            if target_user_id is None or telegram_id is None or notify_type is None or not wi_rich_blocks:
                 continue
 
             send_ok = False
             send_err: Exception | None = None
             try:
                 await transactional_send_limiter.acquire()
-                wi_kb = (
-                    get_post_expiry_keyboard()
-                    if notify_type == "expired"
-                    else (wi_reply_kb or get_pre_expiry_keyboard())
-                )
-                await send_rich_or_html(
+                await send_rich_message(
                     bot,
                     telegram_id,
                     banner_name=None,
-                    blocks=wi_rich_blocks or [],
-                    fallback_html=msg,
-                    fallback_markup=wi_kb,
+                    blocks=wi_rich_blocks,
                     raise_forbidden=True,
                 )
                 send_ok = True

@@ -35,17 +35,15 @@ from sqlalchemy import func, or_, select
 
 from bot import texts
 from bot.keyboards.notifications import (
-    get_action_notification_keyboard,
     get_admin_finances_keyboard,
     get_admin_refund_alert_keyboard,
-    get_referral_bonus_keyboard,
 )
 from bot.keyboards.rich_notifications import (
     build_purchase_rich_blocks,
     build_referral_bonus_rich_blocks,
     build_topup_rich_blocks,
 )
-from bot.keyboards.rich_ui import format_balance_summary, send_rich_or_html
+from bot.keyboards.rich_ui import send_rich_message
 from config.constants import WORKER_ERROR_SLEEP_INTERVAL
 from config.settings import get_settings
 from database.connection import session_scope
@@ -214,24 +212,10 @@ def _build_credit_push_payload(
     debt_rub: int = 0,
     auto_purchase_status: str | None = None,
     auto_purchase_error: str | None = None,
-) -> tuple[str, list[Any], bool]:
-    """Build (fallback_html, rich_blocks, is_ap_error) for a credited order push."""
-    bal_summary = format_balance_summary(real_available, bonus_available, debt_rub)
+) -> tuple[list[Any], bool]:
+    """Build (rich_blocks, is_ap_error) for a credited order push."""
     if service_type == "topup":
         is_ap_error = auto_purchase_status in ("insufficient_balance", "failed")
-        if is_ap_error:
-            err_line = (
-                f"\nПричина: {html.escape(str(auto_purchase_error))}"
-                if auto_purchase_error
-                else ""
-            )
-            text = (
-                f"<b>Баланс пополнен на {int(amount_rub)} ₽</b>\n\n"
-                f"Деньги на счёте, тариф не подключился сам.{err_line}\n\n"
-                f"Баланс: <b>{bal_summary}</b>"
-            )
-        else:
-            text = f"{texts.TOPUP_CREDITED_NOTICE}\n\nБаланс: <b>{bal_summary}</b>"
         blocks = build_topup_rich_blocks(
             amount_rub=int(amount_rub),
             real_available=real_available,
@@ -240,7 +224,7 @@ def _build_credit_push_payload(
             auto_purchase_error=str(auto_purchase_error) if auto_purchase_error else None,
             auto_purchase_failed=is_ap_error,
         )
-        return text, blocks, is_ap_error
+        return blocks, is_ap_error
 
     op_lower = str(operation_kind or "").lower()
     is_renewal = op_lower in {"renew", "renewal"}
@@ -269,19 +253,6 @@ def _build_credit_push_payload(
         else:
             operation = texts.PURCHASE_COMPLETED
     duration_text = f"{duration_days} дн." if duration_days > 0 else "до конца текущего срока"
-    expiry_line = (
-        f"\nДействует до: <b>{format_datetime_msk(expires_at, '%d.%m.%Y %H:%M МСК')}</b>"
-        if expires_at is not None
-        else ""
-    )
-    text = texts.PAYMENT_PURCHASE_SUCCESS_CARD.format(
-        operation_title=operation,
-        tariff_name=tariff_name,
-        duration_text=duration_text,
-        expiry_line=expiry_line,
-        charged=int(amount_rub),
-        balance_summary=bal_summary,
-    )
     blocks = build_purchase_rich_blocks(
         operation_title=operation,
         tariff_name=tariff_name,
@@ -292,14 +263,7 @@ def _build_credit_push_payload(
         bonus_available=bonus_available,
         debt_rub=debt_rub,
     )
-    return text, blocks, False
-
-
-def _build_credit_push_keyboard(effective_service_type: str):
-    """Build Mini App deep-link keyboard matching credit push content."""
-    if effective_service_type == "topup":
-        return get_action_notification_keyboard(texts.BTN_OPEN_TARIFFS, tab="tariffs")
-    return get_action_notification_keyboard(texts.BTN_MINIAPP_CONNECT, tab="connect")
+    return blocks, False
 
 
 async def notify_order_credited(
@@ -320,7 +284,7 @@ async def notify_order_credited(
             effective_service = str(ap_summary.get("service_type") or "standard")
             raw_charged = ap_summary.get("charged_rub")
             sub_expires_at = await _load_sub_expires_at(session, user.id, effective_service)
-            text, rich_blocks, is_ap_error = _build_credit_push_payload(
+            rich_blocks, is_ap_error = _build_credit_push_payload(
                 effective_service,
                 device_limit=ap_summary.get("device_limit"),
                 is_tariff_change=False,
@@ -336,7 +300,7 @@ async def notify_order_credited(
         else:
             effective_service = order.service_type
             sub_expires_at = await _load_sub_expires_at(session, user.id, effective_service)
-            text, rich_blocks, is_ap_error = _build_credit_push_payload(
+            rich_blocks, is_ap_error = _build_credit_push_payload(
                 order.service_type,
                 device_limit=order.device_limit,
                 is_tariff_change=bool(meta.get("is_tariff_change")),
@@ -355,13 +319,11 @@ async def notify_order_credited(
                     else None
                 ),
             )
-        sent_id = await send_rich_or_html(
+        sent_id = await send_rich_message(
             bot,
             user.telegram_id,
             banner_name=None,
             blocks=rich_blocks,
-            fallback_html=text,
-            fallback_markup=_build_credit_push_keyboard(effective_service),
             message_effect_id=None if is_ap_error else EFFECT_CONFETTI,
         )
         return sent_id is not None
@@ -392,7 +354,7 @@ async def _send_late_push(
     Returns True only when Telegram accepted the message.
     """
     try:
-        text, rich_blocks, is_ap_error = _build_credit_push_payload(
+        rich_blocks, is_ap_error = _build_credit_push_payload(
             service_type,
             device_limit=fields["device_limit"],
             is_tariff_change=bool(fields["is_tariff_change"]),
@@ -407,13 +369,11 @@ async def _send_late_push(
             auto_purchase_status=fields.get("auto_purchase_status"),
             auto_purchase_error=fields.get("auto_purchase_error"),
         )
-        sent_id = await send_rich_or_html(
+        sent_id = await send_rich_message(
             bot,
             telegram_id,
             banner_name=None,
             blocks=rich_blocks,
-            fallback_html=text,
-            fallback_markup=_build_credit_push_keyboard(service_type),
             message_effect_id=None if is_ap_error else EFFECT_CONFETTI,
             raise_forbidden=True,
         )
@@ -438,31 +398,6 @@ async def _send_referrer_push(bot: Bot, referrer: dict) -> NotifyResult:
         new_tier_name = referrer.get("new_tier_name")
         new_rate_pct = referrer.get("new_rate_pct")
 
-        if (
-            tier_upgraded
-            and new_tier_name
-            and new_rate_pct is not None
-            and rate_pct is not None
-            and bonus_balance is not None
-        ):
-            text = texts.REFERRAL_BONUS_WITH_UPGRADE_NOTIFICATION.format(
-                bonus=bonus,
-                rate_pct=rate_pct,
-                bonus_balance=bonus_balance,
-                tier_name=new_tier_name,
-                new_rate_pct=new_rate_pct,
-            )
-        elif rate_pct is not None and bonus_balance is not None:
-            text = texts.REFERRAL_BONUS_ACCREDITED_DETAILED.format(
-                bonus=bonus,
-                rate_pct=rate_pct,
-                bonus_balance=bonus_balance,
-            )
-        else:
-            text = texts.REFERRAL_BONUS_ACCREDITED.format(
-                bonus=bonus
-            )
-
         rich_blocks = build_referral_bonus_rich_blocks(
             bonus_rub=bonus,
             rate_pct=rate_pct,
@@ -470,13 +405,11 @@ async def _send_referrer_push(bot: Bot, referrer: dict) -> NotifyResult:
             tier_name=new_tier_name if tier_upgraded else None,
             new_rate_pct=new_rate_pct if tier_upgraded else None,
         )
-        sent_id = await send_rich_or_html(
+        sent_id = await send_rich_message(
             bot,
             referrer["telegram_id"],
             banner_name=None,
             blocks=rich_blocks,
-            fallback_html=text,
-            fallback_markup=get_referral_bonus_keyboard(),
             message_effect_id=EFFECT_FIRE,
             raise_forbidden=True,
         )
