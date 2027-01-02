@@ -223,22 +223,9 @@ def build_start_rich_blocks(
     referral_share_url: str | None = None,
     support_url: str | None = None,
     mtproto_url: str | None = None,
-    gift_notice: tuple[str, str] | None = None,
 ) -> list[Any]:
     """Build /start hub RichMessage content blocks matching Mini App terms."""
     blocks: list[Any] = []
-    if gift_notice is not None:
-        g_title, g_body = gift_notice
-        g_parts: list[Any] = [RichTextBold(text=g_title)] if g_title else []
-        if g_body:
-            if g_parts:
-                g_parts.append("\n")
-            g_parts.append(g_body)
-        if g_parts:
-            blocks.append(
-                InputRichBlockBlockQuotation(blocks=[InputRichBlockParagraph(text=g_parts)])
-            )
-
     greeting = f"Профиль · {greeting_name}" if greeting_name else "Профиль"
     blocks.append(InputRichBlockSectionHeading(size=3, text=greeting))
 

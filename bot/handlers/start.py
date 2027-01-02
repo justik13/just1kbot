@@ -18,7 +18,6 @@ from cachetools import TTLCache
 from bot import texts
 from bot.keyboards.notifications import (
     build_miniapp_url,
-    get_action_notification_keyboard,
     get_referral_onboarding_keyboard,
 )
 from bot.keyboards.rich_ui import (
@@ -50,11 +49,6 @@ from database.repositories.vless_subscription_repo import (
     get_subscription_by_user_id as get_vless_subscription_by_user_id,
 )
 from database.repositories.white_internet_repo import get_subscription_by_user_id
-from services.ny_event_service import (
-    FriendGiftClaimResult,
-    claim_friend_gift_pass,
-    parse_ny_gift_token,
-)
 from services.referral_bonus import get_referral_tier
 from services.server_status_service import (
     format_servers_status_tg_html,
@@ -348,20 +342,17 @@ async def cmd_start(message: Message) -> None:
         if len(parts) > 1:
             command_args = parts[1]
     ref_id = parse_referral_id(command_args)
-    gift_token = parse_ny_gift_token(command_args)
 
-    if not gift_token:
-        now_m = time.monotonic()
-        last_start_ts = _START_CMD_COOLDOWN.get(message.chat.id)
-        if last_start_ts is not None and (now_m - last_start_ts) < _START_CMD_COOLDOWN_SEC:
-            return
-        _START_CMD_COOLDOWN[message.chat.id] = now_m
+    now_m = time.monotonic()
+    last_start_ts = _START_CMD_COOLDOWN.get(message.chat.id)
+    if last_start_ts is not None and (now_m - last_start_ts) < _START_CMD_COOLDOWN_SEC:
+        return
+    _START_CMD_COOLDOWN[message.chat.id] = now_m
 
     has_discount = False
     mtproto_url = None
     profile_ctx: dict | None = None
     referrer_rate_pct: int | None = None
-    gift_result: FriendGiftClaimResult | None = None
     try:
         async with session_scope() as session:
             db_user = await SubscriptionService.process_onboarding(
@@ -372,8 +363,6 @@ async def cmd_start(message: Message) -> None:
                 ref_id=ref_id,
             )
             if db_user is not None:
-                if gift_token:
-                    gift_result = await claim_friend_gift_pass(session, gift_token, db_user)
                 has_discount = await is_eligible_for_referral_first_discount(session, db_user.id)
                 raw_proxy = await get_system_setting(session, "mtproto_proxy_url", "")
                 if raw_proxy and str(raw_proxy).strip():
@@ -394,58 +383,8 @@ async def cmd_start(message: Message) -> None:
     await _safe_delete_message(message.bot, message.chat.id, message.message_id)
     prev_msg_id = _LAST_START_MESSAGES.get(message.chat.id)
 
-    sender_notified_by_gift = bool(
-        gift_result is not None
-        and gift_result.status == "claimed"
-        and gift_result.referrer_attached
-    )
     if (
-        gift_result is not None
-        and gift_result.status == "claimed"
-        and gift_result.sender_telegram_id
-    ):
-        bot_inst = message.bot
-        sender_tg_id = gift_result.sender_telegram_id
-        friend_label = (
-            f"@{safe(db_user.username)}"
-            if db_user.username
-            else safe(db_user.first_name or f"ID {db_user.telegram_id}")
-        )
-        ref_extra = (
-            f"\nС его оплат вам придёт {referrer_rate_pct or 15}% бонусами."
-            if gift_result.referrer_attached
-            else ""
-        )
-        gift_push_text = (
-            "<b>Новогодний пропуск активирован</b>\n"
-            f"Ваш друг ({friend_label}) активировал подарочный доступ на <b>{gift_result.days} дней</b>.{ref_extra}"
-        )
-
-        async def _send_gift_claimed_push() -> None:
-            try:
-                await safe_send_message(
-                    bot_inst,
-                    sender_tg_id,
-                    gift_push_text,
-                    reply_markup=get_action_notification_keyboard(
-                        texts.BTN_OPEN_CABINET, tab="profile"
-                    ),
-                    message_effect_id=EFFECT_LIKE,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "Failed to send NY gift claimed push to %s: %s",
-                    sender_tg_id,
-                    exc,
-                )
-
-        gift_task = asyncio.create_task(_send_gift_claimed_push())
-        _background_tasks.add(gift_task)
-        gift_task.add_done_callback(_background_tasks.discard)
-
-    if (
-        not sender_notified_by_gift
-        and getattr(db_user, "is_newly_referred", False)
+        getattr(db_user, "is_newly_referred", False)
         and db_user.referred_by
     ):
         bot_inst = message.bot
@@ -480,27 +419,6 @@ async def cmd_start(message: Message) -> None:
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)
 
-    gift_notice: tuple[str, str] | None = None
-    if gift_result is not None:
-        if gift_result.status == "claimed":
-            gift_notice = (
-                "Новогодний подарок активирован",
-                f"Вам подарили {gift_result.days} дней тарифа «Стандарт» "
-                f"на {gift_result.device_limit} устройства. Ссылка подключения уже готова в кабинете.",
-            )
-        elif gift_result.status == "already_claimed_by_self":
-            gift_notice = ("", "Вы уже активировали этот новогодний пропуск — доступ готов в кабинете.")
-        elif gift_result.status == "already_claimed":
-            gift_notice = ("", "Этот пропуск уже активировали.")
-        elif gift_result.status == "self_claim":
-            gift_notice = ("", "Это ваша подарочная ссылка. Отправьте её другу.")
-        elif gift_result.status == "not_eligible":
-            gift_notice = ("", "Гостевой пропуск доступен только новым участникам.")
-        elif gift_result.status == "event_disabled":
-            gift_notice = ("", "Срок действия этого новогоднего пропуска истёк.")
-        elif gift_result.status == "not_found":
-            gift_notice = ("", "Подарочная ссылка не найдена или устарела.")
-
     msg_text, kb, rich_blocks = await _build_start_bundle(
         message.bot,
         tg_user,
@@ -508,14 +426,7 @@ async def cmd_start(message: Message) -> None:
         profile_ctx,
         has_discount=has_discount,
         mtproto_url=mtproto_url,
-        gift_notice=gift_notice,
     )
-    if gift_notice is not None:
-        g_title, g_body = gift_notice
-        if g_title:
-            msg_text = f"<b>{g_title}</b>\n{g_body}\n\n" + msg_text
-        else:
-            msg_text = f"<i>{g_body}</i>\n\n" + msg_text
 
     new_msg_id = await send_rich_or_html(
         message.bot,
@@ -614,7 +525,6 @@ async def _build_start_bundle(
     *,
     has_discount: bool,
     mtproto_url: str | None,
-    gift_notice: tuple[str, str] | None = None,
 ):
     start_app_tab = profile_ctx.get("start_app_tab")
     app_url = build_miniapp_url({"tab": start_app_tab} if start_app_tab else None)
@@ -676,7 +586,6 @@ async def _build_start_bundle(
         referral_share_url=referral_share_url,
         support_url=support_url,
         mtproto_url=mtproto_url,
-        gift_notice=gift_notice,
     )
     return msg_text, kb, rich_blocks
 

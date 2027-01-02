@@ -55,7 +55,7 @@ from database.repositories.account_ledger_repo import (
     get_account_history,
 )
 from database.repositories.white_internet_repo import get_subscription_by_user_id
-from services import admin_tools_service, ny_event_service
+from services import admin_tools_service
 from services.audit_service import AuditService
 from services.order_service import acquire_user_account_lock
 from services.referral_bonus import get_referral_tier
@@ -323,9 +323,6 @@ async def api_admin_user_details_handler(request: web.Request) -> web.Response:
                 for r in invited_rows
             ],
         }
-        ny_event_claim = await ny_event_service.get_user_ny_event_admin_summary(
-            session, user.id
-        )
 
         now = now_utc()
         churn_events_24h = int(
@@ -445,7 +442,6 @@ async def api_admin_user_details_handler(request: web.Request) -> web.Response:
                 ),
                 "inviter": inviter,
                 "referral_stats": referral_stats,
-                "ny_event_claim": ny_event_claim,
                 "devices": [
                     {
                         "hwid": d.get("hwid"),

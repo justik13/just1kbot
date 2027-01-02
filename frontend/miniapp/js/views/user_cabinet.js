@@ -27,12 +27,6 @@ import {
     resumePendingPaymentOrder as _resumePendingPaymentOrder,
     syncPendingOrderUserId as _syncPendingOrderUserId,
 } from "./user_cabinet_modals.js?v=2.8.0";
-import {
-    bindNyEventBanner,
-    openNyEventModal,
-    renderNyEventBannerHtml,
-    syncWinterTheme,
-} from "../ny_event.js?v=2.8.0";
 import { getPlatformApps, loadGuidesData, renderUserGuidesView } from "./user_guides.js?v=2.8.0";
 import { renderStatusBannerHtml, renderUserStatusView } from "./user_status.js?v=2.8.0";
 
@@ -454,10 +448,6 @@ function _render(initialRoot, { preserveScroll = true, preserveDetails = false, 
     const prevScrollY = preserveScroll ? window.scrollY : 0;
 
     _syncTopbarProfile(d);
-    syncWinterTheme({
-        enabled: Boolean(d.ny_event && (d.ny_event.theme_enabled ?? d.ny_event.enabled)),
-        isAdmin: false,
-    });
 
     const root = remount ? remountAppRoot(prevRoot) : prevRoot;
     let body = root.querySelector("#userTabBody");
@@ -622,32 +612,6 @@ function _bindGuideEvents(container, root) {
     });
 }
 
-function _makeNyModalOptions(d, reload, root) {
-    return {
-        nyEvent: d.ny_event,
-        devices: d.devices || [],
-        onUpdated: ({ balance, refreshBalance, nyEventPatch } = {}) => {
-            if (nyEventPatch && _state.data && _state.data.ny_event) {
-                Object.assign(_state.data.ny_event, nyEventPatch);
-            }
-            if (balance && _state.data) {
-                _state.data.balance = balance;
-                _syncTopbarProfile(_state.data);
-            }
-            if (refreshBalance) {
-                void reload({ forceFetch: true });
-            } else {
-                _render(document.getElementById("appRoot") || root, { preserveScroll: true });
-            }
-        },
-        onGoTariffs: () => {
-            _state.tab = "tariffs";
-            _render(document.getElementById("appRoot") || root, { preserveScroll: false, remount: true });
-            window.scrollTo(0, 0);
-        },
-    };
-}
-
 function _renderConnectTab(body, d, reload, root) {
     if (d.financial_hold) {
         body.innerHTML = `
@@ -688,7 +652,6 @@ function _renderConnectTab(body, d, reload, root) {
                     <p class="hero-sub">Оформите «Стандарт» или «Белый интернет»: ссылка подключения активируется сразу после оплаты</p>
                 </div>
                 ${renderStatusBannerHtml(d.status_banner)}
-                ${renderNyEventBannerHtml(d.ny_event)}
                 <button id="goTariffsBtn" type="button" class="btn btn-primary btn-lg">Перейти к тарифам</button>
                 ${_buildGuideHtml()}
                 <button id="openGuidesFromInactiveBtn" type="button" class="guides-trigger-card">
@@ -718,7 +681,6 @@ function _renderConnectTab(body, d, reload, root) {
         });
         _bindGuideEvents(body, root);
         _bindDevicesEvents(body, d, reload);
-        bindNyEventBanner(body, _makeNyModalOptions(d, reload, root));
         return;
     }
 
@@ -961,8 +923,6 @@ function _renderConnectTab(body, d, reload, root) {
                 <button id="graceRenewBtn" type="button" class="btn btn-primary btn-lg" ${payDisabled ? "disabled" : ""}>Продлить подписку</button>
             ` : ""}
 
-            ${renderNyEventBannerHtml(d.ny_event)}
-
             <div class="channels-split-strip">
                 ${stdTileHtml}
                 ${wiTileHtml}
@@ -990,8 +950,6 @@ function _renderConnectTab(body, d, reload, root) {
         serverNowMs: _serverNowMs,
         onTabSwitch: (tab) => { _state.tab = tab; },
     };
-
-    bindNyEventBanner(body, _makeNyModalOptions(d, reload, root));
 
     body.querySelectorAll("[data-jump-tariffs]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -1212,7 +1170,6 @@ function _renderTariffsTab(body, d, reload, root) {
             </div>
         ` : ""}
 
-        ${(neitherActive || (d.ny_event && d.ny_event.enabled && !d.ny_event.qualified)) ? renderNyEventBannerHtml(d.ny_event) : ""}
         ${promoActive ? `
             <div class="notice-box notice-info" style="margin-bottom:8px; flex-direction:column; align-items:flex-start; gap:3px;">
                 <strong style="color:var(--accent-emerald);">🎉 ${escapeHtml(promoLabel)} −${promoPct}%${promoEndsLabel ? ` · ${escapeHtml(promoEndsLabel)}` : ""}</strong>
@@ -1477,7 +1434,6 @@ function _renderTariffsTab(body, d, reload, root) {
             _openWiManageModal(d, reload, modalHelpers);
         });
     }
-    bindNyEventBanner(body, _makeNyModalOptions(d, reload, root));
 }
 
 /** Привязать переключатель автопродления с защитой от двойного нажатия. */
@@ -1893,8 +1849,6 @@ function _renderMoreTab(body, d, reload, root) {
             <p class="hero-sub">Помощь, инструкции и рефералы</p>
         </section>
 
-        ${renderNyEventBannerHtml(d.ny_event)}
-
         <section class="section-block">
             <div class="section-head">
                 <h2 class="section-title">Помощь и инструкции</h2>
@@ -2067,7 +2021,6 @@ function _renderMoreTab(body, d, reload, root) {
     if (tosBtn && sup.tos_url) tosBtn.addEventListener("click", () => openExternalLink(sup.tos_url));
     const privBtn = body.querySelector("#privacyLinkBtn");
     if (privBtn && sup.privacy_url) privBtn.addEventListener("click", () => openExternalLink(sup.privacy_url));
-    bindNyEventBanner(body, _makeNyModalOptions(d, reload, root));
 }
 
 function _resolveNextAutoRenew(d) {
@@ -2118,7 +2071,6 @@ function _renderProfileTab(body, d, reload, onBack, root) {
     const meta = _getProfileMeta();
     const profileInfo = d.user_profile || {};
     const ref = d.referrals || {};
-    const nyEv = d.ny_event || null;
 
     const joinedSince = formatGenitiveMonthYear(profileInfo.created_at);
     const totalTrafficBytes = Math.max(0, Number(profileInfo.total_traffic_bytes || 0));
@@ -2143,54 +2095,6 @@ function _renderProfileTab(body, d, reload, onBack, root) {
             renewSubCls = "is-warn";
         }
     }
-
-    const isNyEventActive = Boolean(nyEv && nyEv.enabled);
-    const hasPostEventGiftLink = Boolean(nyEv && !nyEv.enabled && nyEv.gift_link && !nyEv.gift_claimed);
-    const showNyProfileCard = Boolean(
-        (isNyEventActive && nyEv.qualified && (nyEv.box_opened || nyEv.gift_link))
-        || hasPostEventGiftLink
-    );
-    const nyEndLabel = escapeHtml((nyEv && nyEv.end_label) || "По 1 января");
-    const nyOpenLabel = nyEv && nyEv.has_year_recap
-        ? `Итоги ${Number(nyEv.event_year || 2026)}`
-        : `Подарок ${Number((nyEv && nyEv.event_year) || 2026)}`;
-    const nyProfileCardHtml = showNyProfileCard ? (
-        hasPostEventGiftLink ? `
-            <section class="profile-event-card">
-                <div class="row">
-                    <span style="font-weight:600;">Гостевой пропуск для друга</span>
-                    <span class="chip chip-ok">Активен</span>
-                </div>
-                <p class="meta-text">Пропуск на ${Number(nyEv.friend_pass_days || 7)} дней для нового участника${nyEv.gift_expires_at ? ` · до ${escapeHtml(safeFormatDate(nyEv.gift_expires_at))}` : ""}</p>
-                <button type="button" id="profileCopyGiftBtn" class="btn btn-secondary btn-sm" style="width:100%;">${_ICONS.copy} Скопировать ссылку другу</button>
-            </section>
-        ` : `
-            <section class="profile-event-card">
-                <div class="row">
-                    <span style="font-weight:600;">Новогодний подарок ${Number(nyEv.event_year || 2026)}</span>
-                    ${nyEv.box_opened && nyEv.box_prize
-                        ? `<span class="chip chip-ok">+${Number(nyEv.box_prize.rub)}&nbsp;₽</span>`
-                        : `<span class="chip ny-chip-ruby">${nyEndLabel}</span>`}
-                </div>
-                ${nyEv.gift_claimed ? `
-                    <p class="meta-text">Гостевой пропуск на ${Number(nyEv.friend_pass_days || 7)} дней активирован другом</p>
-                    <button type="button" id="profileOpenWrappedBtn" class="btn btn-secondary btn-sm" style="width:100%;">${nyOpenLabel}</button>
-                ` : nyEv.gift_link ? `
-                    <p class="meta-text">Гостевой пропуск для друга на ${Number(nyEv.friend_pass_days || 7)} дней готов к отправке</p>
-                    <div class="connect-pair">
-                        <button type="button" id="profileCopyGiftBtn" class="btn btn-secondary btn-sm">${_ICONS.copy} Ссылка другу</button>
-                        <button type="button" id="profileOpenWrappedBtn" class="btn btn-ghost btn-sm">${nyOpenLabel}</button>
-                    </div>
-                ` : `
-                    <p class="meta-text">Доступен 1 бесплатный пропуск на ${Number(nyEv.friend_pass_days || 7)} дней для друга</p>
-                    <div class="connect-pair">
-                        <button type="button" id="profileCreateGiftBtn" class="btn btn-secondary btn-sm">Создать пропуск</button>
-                        <button type="button" id="profileOpenWrappedBtn" class="btn btn-ghost btn-sm">${nyOpenLabel}</button>
-                    </div>
-                `}
-            </section>
-        `
-    ) : "";
 
     const filterDefs = [
         { id: "all", label: "Все" },
@@ -2282,8 +2186,6 @@ function _renderProfileTab(body, d, reload, onBack, root) {
             </div>
         </section>
 
-        ${nyProfileCardHtml}
-
         <section class="section-block">
             <div class="section-head">
                 <h2 class="section-title">История операций</h2>
@@ -2306,34 +2208,6 @@ function _renderProfileTab(body, d, reload, onBack, root) {
         _render(document.getElementById("appRoot") || root, { preserveScroll: false, remount: true });
         window.scrollTo(0, 0);
     });
-    body.querySelector("#profileCopyGiftBtn")?.addEventListener("click", () => {
-        if (nyEv && nyEv.gift_link) copyText(nyEv.gift_link, "Подарочная ссылка скопирована");
-    });
-    body.querySelector("#profileOpenWrappedBtn")?.addEventListener("click", () => {
-        openNyEventModal(_makeNyModalOptions(d, reload, root));
-    });
-    const profileCreateGiftBtn = body.querySelector("#profileCreateGiftBtn");
-    if (profileCreateGiftBtn) {
-        profileCreateGiftBtn.addEventListener("click", async () => {
-            profileCreateGiftBtn.disabled = true;
-            try {
-                const res = await api.createNyFriendPass();
-                const targetEv = (_state.data && _state.data.ny_event) || nyEv;
-                if (targetEv) {
-                    targetEv.gift_token = res.gift_token;
-                    targetEv.gift_link = res.gift_link;
-                    targetEv.gift_claimed = Boolean(res.gift_claimed);
-                }
-                showToast("Пропуск для друга готов");
-                if (_state.tab === "profile" && body.isConnected) {
-                    _renderProfileTab(body, _state.data || d, reload, onBack, root);
-                }
-            } catch (err) {
-                if (profileCreateGiftBtn.isConnected) profileCreateGiftBtn.disabled = false;
-                showToast(err.message || "Не удалось создать приглашение", "error");
-            }
-        });
-    }
 
     const openProfileTopup = (initialAmount = null) => {
         if (d.financial_hold) {

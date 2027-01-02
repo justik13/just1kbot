@@ -23,12 +23,10 @@ from bot.miniapp.schemas import (
     BroadcastStartPayload,
     MassBonusPayload,
     MassExtendPayload,
-    NyEventTogglePayload,
     PaymentsMaintenancePayload,
     PromoDiscountSettingsPayload,
     ServersStatusConfigPayload,
 )
-from config.constants import NY_EVENT_SETTING_KEY, NY_WINTER_THEME_SETTING_KEY
 from config.enums import AdminAuditAction, ServerHealthState
 from database.connection import session_scope
 from database.models import BroadcastProgress, Order
@@ -41,7 +39,6 @@ from services import (
     admin_nodes_service,
     admin_tools_service,
     broadcast_service,
-    ny_event_service,
 )
 from services.audit_service import AuditService
 from services.promo_discount import (
@@ -385,48 +382,6 @@ async def api_admin_payments_maintenance_post_handler(request: web.Request) -> w
     return web.json_response({"ok": True, "enabled": payload.enabled})
 
 
-async def api_admin_ny_event_post_handler(request: web.Request) -> web.Response:
-    """Enable or disable the scheduled NY2026 event (Dec 9 — Jan 1 MSK) and/or winter theme."""
-    ctx, err_resp = await require_admin_user(request)
-    if err_resp is not None or ctx is None:
-        return err_resp  # type: ignore[return-value]
-
-    payload, parse_err = await parse_json_model(request, NyEventTogglePayload)
-    if parse_err is not None or payload is None:
-        return parse_err  # type: ignore[return-value]
-
-    changes: dict[str, bool] = {}
-    async with session_scope() as session:
-        if payload.enabled is not None:
-            await set_system_setting(
-                session,
-                key=NY_EVENT_SETTING_KEY,
-                value="true" if payload.enabled else "false",
-                updated_by=ctx.telegram_id,
-            )
-            changes["event_enabled"] = payload.enabled
-        if payload.theme_enabled is not None:
-            await set_system_setting(
-                session,
-                key=NY_WINTER_THEME_SETTING_KEY,
-                value="true" if payload.theme_enabled else "false",
-                updated_by=ctx.telegram_id,
-            )
-            changes["theme_enabled"] = payload.theme_enabled
-        await AuditService.log_action(
-            session,
-            admin_id=ctx.telegram_id,
-            action=AdminAuditAction.TOGGLE_NY_EVENT,
-            target_type="system_setting",
-            target_id=None,
-            details=changes,
-        )
-        stats = await ny_event_service.get_admin_ny_event_stats(session)
-
-    logger.info("NY2026 settings updated (%s) by admin %s", changes, ctx.telegram_id)
-    return web.json_response({"ok": True, "ny_event": stats})
-
-
 async def api_admin_promo_discount_post_handler(request: web.Request) -> web.Response:
     """Configure temporary global promo discount for tariff purchase and renewal."""
     ctx, err_resp = await require_admin_user(request)
@@ -470,18 +425,6 @@ async def api_admin_promo_discount_post_handler(request: web.Request) -> web.Res
         ctx.telegram_id,
     )
     return web.json_response({"ok": True, "promo_discount": saved})
-
-
-async def api_admin_ny_event_details_handler(request: web.Request) -> web.Response:
-    """Return full NY2026 event analytics: funnel, prizes, participants, gift passes, clicks, new users."""
-    ctx, err_resp = await require_admin_user(request)
-    if err_resp is not None or ctx is None:
-        return err_resp  # type: ignore[return-value]
-
-    async with session_scope() as session:
-        details = await ny_event_service.get_admin_ny_event_details(session)
-
-    return web.json_response({"ok": True, **details})
 
 
 async def api_admin_overview_handler(request: web.Request) -> web.Response:
@@ -549,7 +492,6 @@ async def api_admin_overview_handler(request: web.Request) -> web.Response:
             .limit(1)
         )
         active_broadcast = broadcast_service.serialize_broadcast(active_bp) if active_bp is not None else None
-        ny_event_stats = await ny_event_service.get_admin_ny_event_stats(session)
         promo_discount_cfg = await load_promo_discount_config(session)
         referrals_overview = await users_repo.get_admin_referral_overview(session, top_limit=5)
 
@@ -564,7 +506,6 @@ async def api_admin_overview_handler(request: web.Request) -> web.Response:
             "problems": problems,
         },
         "payments_maintenance_enabled": payments_maintenance_enabled,
-        "ny_event": ny_event_stats,
         "promo_discount": promo_discount_cfg,
         "referrals": referrals_overview,
         "finances": finances_summary,

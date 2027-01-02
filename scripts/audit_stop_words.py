@@ -410,7 +410,6 @@ def run_audit() -> list[str]:
     for rel in (
         "services/broadcast_service.py",
         "services/guides_content.py",
-        "services/ny_event_service.py",
         "services/order_notifications.py",
         "services/order_service.py",
         "services/admin_tools_service.py",
