@@ -581,6 +581,8 @@ async def send_rich_message(
                     chat_id,
                     net_exc,
                 )
+                if raise_forbidden:
+                    raise
                 return None
             except TelegramBadRequest as exc:
                 if is_terminal_telegram_error(exc):
@@ -605,7 +607,6 @@ async def send_rich_message(
         chat_id,
         _RICH_API_STUB_TEXT,
         reply_markup=_build_miniapp_stub_markup(),
-        message_effect_id=effect_to_send,
         raise_forbidden=raise_forbidden,
     )
 
@@ -632,7 +633,7 @@ async def edit_rich_message(
     should_fallback_stub = False
     rich_rejected = False
 
-    if isinstance(msg, Message) and bot is not None:
+    if isinstance(msg, Message) and bot is not None and blocks:
         for attempt in range(2):
             rich_msg, used_cached = _with_banner(bot_id, banner_name, blocks)
             status, res = await _run_edit_attempt(
