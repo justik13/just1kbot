@@ -1589,7 +1589,11 @@ cmd_restore() {
         pre_restore_encrypted=1
     else
         warn "BACKUP_AGE_RECIPIENT не задан или age недоступен — страховочный дамп сохранён без шифрования (права 600)."
-        cp -f "$pre_restore_tmp_gz" "$pre_restore_backup_file"
+        if ! cp -f "$pre_restore_tmp_gz" "$pre_restore_backup_file"; then
+            error "Не удалось сохранить страховочный дамп текущей БД. Восстановление отменено — база НЕ изменена."
+            cleanup_restore
+            return 1
+        fi
         chmod 600 "$pre_restore_backup_file" 2>/dev/null || true
     fi
 

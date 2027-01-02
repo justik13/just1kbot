@@ -858,7 +858,7 @@ def build_servers_status_from_rows(
                 return True
         return False
 
-    seen_bridge_buckets: set[tuple[int, bool, int]] = set()
+    seen_bridge_times: dict[tuple[int, bool], list[datetime]] = {}
     recent_incidents: list[dict[str, Any]] = []
     infra_display_name = custom_names.get("infra") or "Инфраструктура подключения"
     for inc in visible_incidents:
@@ -870,11 +870,11 @@ def build_servers_status_from_rows(
             rel_eu_id = int(inc.related_server_id)
             if _overlaps_core_hub(rel_eu_id, inc.started_at, end_dt):
                 continue
-            bucket = int(inc.started_at.timestamp() // 300)
-            bridge_key = (rel_eu_id, ev_active, bucket)
-            if bridge_key in seen_bridge_buckets:
+            bridge_key = (rel_eu_id, ev_active)
+            prev_times = seen_bridge_times.get(bridge_key, ())
+            if any(abs((prev_ts - inc.started_at).total_seconds()) <= 300 for prev_ts in prev_times):
                 continue
-            seen_bridge_buckets.add(bridge_key)
+            seen_bridge_times.setdefault(bridge_key, []).append(inc.started_at)
         if inc.server_role in ("ru_hub", "eu_hub") or inc.scope in ("ingress", "cdn", "bridge"):
             ev_cc = ""
             ev_flag = "🌐"

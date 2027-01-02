@@ -374,7 +374,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
         wi_promo_label = str(wi_promo_cfg.get("label") or "")
         wi_is_active_period = is_wi_active_period(wi_sub, now)
         wi_uses_welcome = bool(welcome_discount_eligible and not wi_is_active_period)
-        wi_due, _, _, _, _ = calculate_effective_discount(
+        wi_due, _, wi_disc_src, _, _ = calculate_effective_discount(
             calculate_wi_tier_price(eff_wi_renew_limit),
             promo_pct=wi_promo_pct,
             promo_label=wi_promo_label,
@@ -399,7 +399,7 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
         std_promo_pct = int(std_promo_cfg["percent"]) if std_promo_cfg.get("active") else 0
         std_promo_label = str(std_promo_cfg.get("label") or "")
         wi_autorenew_consumes_welcome = bool(
-            wi_uses_welcome
+            wi_disc_src == "welcome"
             and wi_sub is not None
             and getattr(wi_sub, "auto_renew_enabled", False)
             and getattr(vless_sub, "auto_renew_enabled", False)
