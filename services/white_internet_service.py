@@ -1759,7 +1759,6 @@ class WhiteInternetService:
                 "changed": False,
                 "before_limit": before_limit,
                 "transitioned_to_exhausted": False,
-                "displaced_uuids": [],
             }
 
         wi_sub.device_limit = new_device_limit
