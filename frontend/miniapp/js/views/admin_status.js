@@ -15,8 +15,8 @@ const _LIVE_STATE_META = {
     maintenance: { label: "Техработы", cls: "chip-muted" },
 };
 
-const _CHEVRON_UP_SVG = `<svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg>`;
-const _CHEVRON_DOWN_SVG = `<svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
+const _CHEVRON_UP_SVG = `<svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg>`;
+const _CHEVRON_DOWN_SVG = `<svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
 const _GLOBE_SVG = `<svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>`;
 
 let _statusViewReqId = 0;
@@ -209,7 +209,7 @@ function _buildShowcaseHtml(draft, uiState) {
                 <div class="status-cfg-head">
                     <div>
                         <h2 class="card-title">Баннер и Telegram</h2>
-                        <div class="meta-text">${escapeHtml(bannerSummary)} · ${escapeHtml(tgSummary)}</div>
+                        <div id="statusBannerSummary" class="meta-text">${escapeHtml(bannerSummary)} · ${escapeHtml(tgSummary)}</div>
                     </div>
                     <button id="statusBannerPanelToggle" type="button" class="btn btn-sm">${uiState.bannerOpen ? "Свернуть" : "Настроить"}</button>
                 </div>
@@ -322,6 +322,12 @@ export async function renderAdminStatusView(body, state) {
         const el = pane.querySelector("#statusDirtyLabel");
         if (el) el.textContent = uiState.dirty ? "Есть несохранённые изменения" : "Изменений нет";
     };
+    const syncBannerSummary = () => {
+        const el = pane.querySelector("#statusBannerSummary");
+        if (el && draft) {
+            el.textContent = `${draft.banner.enabled ? "Баннер включён" : "Баннер выключен"} · ${draft.tg_show_all ? "Telegram: все локации" : "Telegram: только сбои"}`;
+        }
+    };
 
     const moveVisibleRow = (key, delta) => {
         if (!draft) return;
@@ -364,6 +370,7 @@ export async function renderAdminStatusView(body, state) {
             draft.banner.enabled = Boolean(e.target.checked);
             uiState.dirty = true;
             syncDirtyText();
+            syncBannerSummary();
             const hint = form.querySelector("#statusBannerPastHint");
             if (hint) hint.hidden = !_isBannerEndsPast(draft.banner);
         });
@@ -397,6 +404,7 @@ export async function renderAdminStatusView(body, state) {
             draft.tg_show_all = Boolean(e.target.checked);
             uiState.dirty = true;
             syncDirtyText();
+            syncBannerSummary();
         });
 
         form.querySelectorAll("[data-move-up]").forEach((btn) => {
