@@ -352,10 +352,12 @@ def build_servers_status_rich_blocks(
                 " до ",
                 rich_datetime(
                     ends_dt,
-                    fmt="t" if same_day else "dt",
-                    fallback_format="%H:%M МСК" if same_day else "%d.%m %H:%M МСК",
+                    fmt="t",
+                    fallback_format="%H:%M МСК",
                     fallback=str(banner.get("ends_label") or ""),
-                ),
+                )
+                if same_day
+                else str(banner.get("ends_label") or format_datetime_msk(ends_dt, "%d.%m %H:%M МСК")),
             ])
         elif banner.get("ends_label"):
             b_parts.append(f" (до {banner['ends_label']})")

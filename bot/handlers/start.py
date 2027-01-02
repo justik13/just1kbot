@@ -26,7 +26,6 @@ from bot.keyboards.rich_ui import (
     build_servers_status_rich_blocks,
     build_start_rich_blocks,
     edit_rich_or_html,
-    rich_datetime,
     send_rich_or_html,
 )
 from bot.keyboards.start import (
@@ -63,8 +62,13 @@ from services.server_status_service import (
 )
 from services.subscription import SubscriptionService
 from utils.admin import is_admin
-from utils.datetime_helpers import is_permanent_subscription, is_vpn_access_expired, now_utc
-from utils.formatters import format_plural, format_tg_time
+from utils.datetime_helpers import (
+    format_datetime_msk,
+    is_permanent_subscription,
+    is_vpn_access_expired,
+    now_utc,
+)
+from utils.formatters import format_plural
 from utils.links import build_sub_url, get_support_url
 from utils.telegram import (
     EFFECT_LIKE,
@@ -157,24 +161,16 @@ async def _build_start_profile_context(session, db_user) -> dict:
             std_row = f"Без срока · {vless_sub.device_limit or 2}\u00a0устр."
         elif vless_sub.expires_at <= now:
             std_in_grace = True
-            std_exp = format_tg_time(vless_sub.expires_at)
+            std_exp = format_datetime_msk(vless_sub.expires_at, "%d.%m.%Y %H:%M МСК")
             std_line = (
                 f"Стандарт: <b>льготный период</b> "
                 f"(истёк {std_exp} — продлите)"
             )
-            std_row = [
-                "Льготный (истёк ",
-                rich_datetime(vless_sub.expires_at, fmt="dt", fallback_format="%d.%m.%Y %H:%M МСК"),
-                ")",
-            ]
+            std_row = f"Льготный (истёк {std_exp})"
         else:
-            std_exp = format_tg_time(vless_sub.expires_at, format_spec="d", fallback_format="%d.%m.%Y")
+            std_exp = format_datetime_msk(vless_sub.expires_at, "%d.%m.%Y")
             std_line = f"Стандарт: до <b>{std_exp}</b> ({vless_sub.device_limit or 2} устр.)"
-            std_row = [
-                "до ",
-                rich_datetime(vless_sub.expires_at, fmt="d", fallback_format="%d.%m.%Y"),
-                f" · {vless_sub.device_limit or 2}\u00a0устр.",
-            ]
+            std_row = f"до {std_exp} · {vless_sub.device_limit or 2}\u00a0устр."
     else:
         std_line = "Стандарт: <b>не подключён</b>"
         std_row = "Не подключён"
@@ -200,12 +196,9 @@ async def _build_start_profile_context(session, db_user) -> dict:
         wi_line = "Белый интернет: <b>приостановлен</b>"
         wi_row: object = "Приостановлен"
     elif wi_exhausted and wi_sub and wi_sub.expires_at:
-        wi_exp = format_tg_time(wi_sub.expires_at, format_spec="d", fallback_format="%d.%m.%Y")
+        wi_exp = format_datetime_msk(wi_sub.expires_at, "%d.%m.%Y")
         wi_line = f"Белый интернет: <b>трафик исчерпан</b> (до {wi_exp})"
-        wi_row = [
-            "0 ГБ (исчерпан) · до ",
-            rich_datetime(wi_sub.expires_at, fmt="d", fallback_format="%d.%m.%Y"),
-        ]
+        wi_row = f"0 ГБ (исчерпан) · до {wi_exp}"
     elif wi_has_period and wi_sub and wi_sub.expires_at:
         total_bytes = int(wi_sub.base_traffic_bytes or 0) + int(wi_sub.extra_traffic_bytes or 0)
         used_bytes = max(
@@ -213,12 +206,9 @@ async def _build_start_profile_context(session, db_user) -> dict:
             int(wi_sub.traffic_used_bytes or 0) - int(getattr(wi_sub, "traffic_overage_bytes", 0) or 0),
         )
         rem_gb = max(0.0, (total_bytes - used_bytes) / (1024 ** 3))
-        wi_exp = format_tg_time(wi_sub.expires_at, format_spec="d", fallback_format="%d.%m.%Y")
+        wi_exp = format_datetime_msk(wi_sub.expires_at, "%d.%m.%Y")
         wi_line = f"Белый интернет: до <b>{wi_exp}</b> (ост. <b>{rem_gb:.1f} ГБ</b>)"
-        wi_row = [
-            f"{rem_gb:.1f}\u00a0ГБ · до ",
-            rich_datetime(wi_sub.expires_at, fmt="d", fallback_format="%d.%m.%Y"),
-        ]
+        wi_row = f"{rem_gb:.1f}\u00a0ГБ · до {wi_exp}"
     else:
         wi_line = "Белый интернет: <b>не подключён</b>"
         wi_row = "Не подключён"
@@ -402,9 +392,7 @@ async def cmd_start(message: Message) -> None:
         return
 
     await _safe_delete_message(message.bot, message.chat.id, message.message_id)
-    prev_msg_id = _LAST_START_MESSAGES.pop(message.chat.id, None)
-    if prev_msg_id:
-        await _safe_delete_message(message.bot, message.chat.id, prev_msg_id)
+    prev_msg_id = _LAST_START_MESSAGES.get(message.chat.id)
 
     sender_notified_by_gift = bool(
         gift_result is not None
@@ -539,6 +527,8 @@ async def cmd_start(message: Message) -> None:
     )
     if new_msg_id:
         _LAST_START_MESSAGES[message.chat.id] = new_msg_id
+        if prev_msg_id and prev_msg_id != new_msg_id:
+            await _safe_delete_message(message.bot, message.chat.id, prev_msg_id)
 
 
 async def _get_mtproto_proxy_url() -> str | None:
