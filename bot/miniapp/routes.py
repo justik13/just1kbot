@@ -32,8 +32,6 @@ from bot.miniapp.admin_ops_handlers import (
     api_admin_finances_handler,
     api_admin_mass_bonus_handler,
     api_admin_mass_extend_handler,
-    api_admin_ny_event_details_handler,
-    api_admin_ny_event_post_handler,
     api_admin_order_ack_review_handler,
     api_admin_overview_handler,
     api_admin_payments_maintenance_get_handler,
@@ -66,9 +64,6 @@ from bot.miniapp.handlers_user import (
     api_user_device_priority_handler,
     api_user_device_std_priority_handler,
     api_user_devices_reset_handler,
-    api_user_ny_event_friend_pass_handler,
-    api_user_ny_event_open_box_handler,
-    api_user_ny_event_view_handler,
     api_user_order_check_handler,
     api_user_servers_status_handler,
     api_user_standard_checkout_handler,
@@ -315,9 +310,7 @@ def setup_miniapp_routes(app: web.Application) -> None:
     # Admin broadcasts, mass operations, finances, audit logs
     app.router.add_get("/api/app/admin/settings/payments-maintenance", api_admin_payments_maintenance_get_handler)
     app.router.add_post("/api/app/admin/settings/payments-maintenance", api_admin_payments_maintenance_post_handler)
-    app.router.add_post("/api/app/admin/settings/ny-event", api_admin_ny_event_post_handler)
     app.router.add_post("/api/app/admin/settings/promo-discount", api_admin_promo_discount_post_handler)
-    app.router.add_get("/api/app/admin/ny-event/details", api_admin_ny_event_details_handler)
     app.router.add_get("/api/app/admin/broadcasts", api_admin_broadcasts_list_handler)
     app.router.add_post("/api/app/admin/broadcasts/preview", api_admin_broadcast_preview_handler)
     app.router.add_post("/api/app/admin/broadcasts", api_admin_broadcast_start_handler)
@@ -347,9 +340,6 @@ def setup_miniapp_routes(app: web.Application) -> None:
     app.router.add_post("/api/app/user/devices/reset", api_user_devices_reset_handler)
     app.router.add_post("/api/app/user/devices/{hwid}/priority", api_user_device_priority_handler)
     app.router.add_post("/api/app/user/devices/{hwid}/std-priority", api_user_device_std_priority_handler)
-    app.router.add_post("/api/app/user/ny-event/view", api_user_ny_event_view_handler)
-    app.router.add_post("/api/app/user/ny-event/open-box", api_user_ny_event_open_box_handler)
-    app.router.add_post("/api/app/user/ny-event/friend-pass", api_user_ny_event_friend_pass_handler)
     app.router.add_get("/api/app/user/servers-status", api_user_servers_status_handler)
 
     logger.info("Registered modular Mini App routes: /app, /app/assets/*, /api/app/*")

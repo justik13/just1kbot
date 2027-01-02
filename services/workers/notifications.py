@@ -44,7 +44,6 @@ from config.constants import (
 )
 from database.connection import session_scope
 from database.models import Order, User, VlessSubscription
-from services.ny_event_service import maybe_send_ny_event_launch_notifications
 from utils.datetime_helpers import format_datetime_msk, is_permanent_subscription, now_utc
 from utils.rate_limiter import transactional_send_limiter
 from utils.telegram import is_terminal_telegram_error, safe_send_message
@@ -180,12 +179,6 @@ async def subscription_notifications_loop(
             await _send_white_internet_notifications(
                 bot,
                 current_time,
-            )
-
-            await maybe_send_ny_event_launch_notifications(
-                bot,
-                current_time,
-                shutdown_event=shutdown_event,
             )
 
         except asyncio.CancelledError:

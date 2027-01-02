@@ -63,7 +63,7 @@ export const AUDIT_ACTION_MAP = {
     MANUAL_GRANT: "Ручная выдача",
     MASS_BONUS_GRANTED: "Массовый бонус",
     MASS_SUB_EXTEND: "Массовое продление",
-    NY_GIFT_CLICK: "Переход по новогоднему пропуску",
+    NY_GIFT_CLICK: "Переход по новогоднему пропуску", // legacy historical audit_logs entry
     PAID_AFTER_CANCEL: "Оплата после отмены",
     PAYMENT_CANCELLED: "Платёж отменён",
     PAYMENT_CANCEL_AFTER_COMPLETED: "Отмена после оплаты",
@@ -79,7 +79,7 @@ export const AUDIT_ACTION_MAP = {
     SERVER_FORCE_PURGE: "Принудительное удаление ноды",
     SUBSCRIPTION_ORDER_UPDATED: "Порядок серверов подписки",
     TOGGLE_MAINTENANCE: "Техработы платежей",
-    TOGGLE_NY_EVENT: "Настройки новогоднего ивента",
+    TOGGLE_NY_EVENT: "Настройки новогоднего ивента", // legacy historical audit_logs entry
     TOGGLE_SERVER: "Переключение ноды",
     UPDATE_PROMO_DISCOUNT: "Настройки акционной скидки",
     USER_REGISTER: "Регистрация",

@@ -79,7 +79,7 @@ from database.repositories.users_repo import (
 from database.repositories.vless_subscription_repo import get_or_create_subscription
 from database.repositories.white_internet_repo import get_subscription_by_user_id
 from integrations.payment_gateways.factory import get_payment_gateway
-from services import ny_event_service, order_service
+from services import order_service
 from services.order_service import OrderService
 from services.promo_discount import (
     calculate_effective_discount,
@@ -457,16 +457,6 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
         if wi_has_period and not std_active and wi_sub and wi_sub.token:
             effective_sub_token = wi_sub.token
 
-        ny_event = await ny_event_service.get_user_ny_event_state(
-            session,
-            user,
-            bot_username=_resolve_bot_username(request),
-            debt_rub=bal.debt,
-            devices_count=len(devices),
-            active_friends=referrals.get("active_count"),
-            now=now,
-        )
-
         current_cycle = now.strftime("%Y-%m")
         monthly_traffic_bytes = (
             max(0, int(user.monthly_vless_bytes or 0))
@@ -517,7 +507,6 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                 + max(0, int(user.total_wi_traffic_bytes or 0)),
                 "monthly_traffic_bytes": monthly_traffic_bytes,
             },
-            "ny_event": ny_event,
             "promo_discount": {
                 "active": bool(promo_cfg.get("active")),
                 "percent": promo_pct,
@@ -1305,35 +1294,6 @@ async def api_user_device_std_priority_handler(request: web.Request) -> web.Resp
         return web.json_response({"ok": True, "priority": payload.priority})
 
 
-async def api_user_ny_event_view_handler(request: web.Request) -> web.Response:
-    """Record that the user opened the seasonal year-in-review story."""
-    ctx, err_resp = require_authenticated_user(request)
-    if err_resp is not None or ctx is None:
-        return err_resp  # type: ignore[return-value]
-
-    async with session_scope() as session:
-        user = await _ensure_user(session, ctx)
-        recorded = await ny_event_service.mark_wrapped_viewed(session, user)
-
-    return web.json_response({"ok": True, "recorded": recorded})
-
-
-async def api_user_ny_event_open_box_handler(request: web.Request) -> web.Response:
-    """Atomically draw and credit the user's one-time seasonal bonus gift box."""
-    ctx, err_resp = require_authenticated_user(request)
-    if err_resp is not None or ctx is None:
-        return err_resp  # type: ignore[return-value]
-
-    try:
-        async with session_scope() as session:
-            user = await _ensure_user(session, ctx)
-            result = await ny_event_service.open_ny_gift_box(session, user)
-    except ValueError as exc:
-        return web.json_response({"ok": False, "error": str(exc)}, status=400)
-
-    return web.json_response({"ok": True, **result})
-
-
 async def api_me_handler(request: web.Request) -> web.Response:
     """Return authenticated Telegram Mini App user role."""
     ctx, err_resp = require_authenticated_user(request)
@@ -1355,25 +1315,6 @@ async def api_me_handler(request: web.Request) -> web.Response:
     else:
         clear_admin_assets_cookie(resp, request)
     return resp
-
-
-async def api_user_ny_event_friend_pass_handler(request: web.Request) -> web.Response:
-    """Create or return the user's single 7-day Standard guest pass link for a friend."""
-    ctx, err_resp = require_authenticated_user(request)
-    if err_resp is not None or ctx is None:
-        return err_resp  # type: ignore[return-value]
-
-    bot_username = _resolve_bot_username(request)
-    try:
-        async with session_scope() as session:
-            user = await _ensure_user(session, ctx)
-            result = await ny_event_service.create_friend_gift_pass(
-                session, user, bot_username=bot_username
-            )
-    except ValueError as exc:
-        return web.json_response({"ok": False, "error": str(exc)}, status=400)
-
-    return web.json_response({"ok": True, **result})
 
 
 async def api_user_servers_status_handler(request: web.Request) -> web.Response:

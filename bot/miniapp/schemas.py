@@ -481,17 +481,6 @@ class PaymentsMaintenancePayload(BaseModel):
     enabled: bool
 
 
-class NyEventTogglePayload(BaseModel):
-    enabled: bool | None = None
-    theme_enabled: bool | None = None
-
-    @model_validator(mode="after")
-    def validate_any_field(self) -> "NyEventTogglePayload":
-        if self.enabled is None and self.theme_enabled is None:
-            raise ValueError("Необходимо передать enabled или theme_enabled")
-        return self
-
-
 class PromoDiscountSettingsPayload(BaseModel):
     enabled: bool | None = None
     percent: int | None = Field(default=None, ge=0, le=50)
