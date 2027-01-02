@@ -129,11 +129,11 @@ if [[ "$GDRIVE_ENABLED" == "true" ]]; then
 
     # Keep local recovery window aligned with cli.sh policy (14 days); independent
     # remote retention is managed by the remote storage policy.
-    find "$BACKUP_DIR" -type f \( -name "just1kbot_*.sql.gz*" -o -name "*.tmp" \) -mtime +14 -delete
+    find "$BACKUP_DIR" -type f \( -name "just1kbot_*.sql.gz*" -o -name "pre_restore_*.sql.gz*" -o -name "*.tmp" \) -mtime +14 -delete
     echo "Старые локальные бекапы удалены."
 else
     # Keep local recovery window aligned with cli.sh policy (14 days)
-    find "$BACKUP_DIR" -type f \( -name "just1kbot_*.sql.gz*" -o -name "*.tmp" \) -mtime +14 -delete
+    find "$BACKUP_DIR" -type f \( -name "just1kbot_*.sql.gz*" -o -name "pre_restore_*.sql.gz*" -o -name "*.tmp" \) -mtime +14 -delete
     echo "Старые локальные бекапы удалены."
 fi
 

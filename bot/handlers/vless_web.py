@@ -172,7 +172,7 @@ def _sanitize_telegram_proxy_url(raw_url: str | None) -> str:
     return _sanitize_header_url(raw)
 
 
-_ip_rate_limiter = HttpRateLimiter(rate_per_minute=60.0, burst=15, max_entries=2000)
+_ip_rate_limiter = HttpRateLimiter(rate_per_minute=300.0, burst=60, max_entries=2000)
 _token_rate_limiter = HttpRateLimiter(rate_per_minute=30.0, burst=10, max_entries=2000)
 _report_ip_limiter = HttpRateLimiter(rate_per_minute=5.0, burst=3, max_entries=2000)
 _report_token_limiter = HttpRateLimiter(rate_per_minute=3.0, burst=2, max_entries=2000)
@@ -972,7 +972,7 @@ async def serve_unified_subscription_feed(
         )
 
     token = request.match_info.get("token", "").strip()
-    if not token or len(token) < 16:
+    if not token or not SUB_TOKEN_PATTERN.fullmatch(token):
         return web.Response(
             status=404,
             text="Not Found",

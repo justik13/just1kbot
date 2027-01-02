@@ -168,6 +168,7 @@ export function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [
         .slice()
         .sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
     const activeBiExitIdSet = new Set(activeBiExits.map((n) => Number(n.id)));
+    const allNodesById = new Map((nodes || []).map((n) => [Number(n.id), n]));
     const yandexCdnPlaceholder = _detectCdnDomain(nodes, "cdn_yandex") || "CNAME-домен Yandex";
     const tfCdnPlaceholder = _detectCdnDomain(nodes, "cdn_turboflare") || "CNAME-домен Turboflare";
     const box = document.createElement("form");
@@ -219,17 +220,31 @@ export function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [
 
         const savedIds = Array.isArray(card.exit_ids) ? card.exit_ids : [];
         const hasExplicitFilter = savedIds.length > 0;
-        const exitChecksHtml = activeBiExits.length > 0
-            ? activeBiExits.map((ex) => {
-                const exId = Number(ex.id);
-                const checked = !hasExplicitFilter || savedIds.includes(exId);
-                return `
-                    <label class="checkbox-row" style="margin:0; color:var(--text-primary);">
-                        <input type="checkbox" name="${s}_exit_ids" value="${exId}" ${checked ? "checked" : ""}>
-                        <span>${escapeHtml(ex.name || `#${exId}`)}</span>
-                    </label>
-                `;
-            }).join("")
+        const inactiveSavedIds = hasExplicitFilter
+            ? savedIds.filter((id) => !activeBiExitIdSet.has(id))
+            : [];
+        const activeChecksHtml = activeBiExits.map((ex) => {
+            const exId = Number(ex.id);
+            const checked = !hasExplicitFilter || savedIds.includes(exId);
+            return `
+                <label class="checkbox-row" style="margin:0; color:var(--text-primary);">
+                    <input type="checkbox" name="${s}_exit_ids" value="${exId}" ${checked ? "checked" : ""}>
+                    <span>${escapeHtml(ex.name || `#${exId}`)}</span>
+                </label>
+            `;
+        }).join("");
+        const inactiveChecksHtml = inactiveSavedIds.map((exId) => {
+            const exNode = allNodesById.get(Number(exId));
+            const label = exNode?.name ? `${exNode.name} (неактивна)` : `Нода #${exId} (неактивна)`;
+            return `
+                <label class="checkbox-row" style="margin:0; color:var(--text-muted);">
+                    <input type="checkbox" name="${s}_exit_ids" value="${exId}" data-inactive-exit="1" checked>
+                    <span>${escapeHtml(label)}</span>
+                </label>
+            `;
+        }).join("");
+        const exitChecksHtml = (activeChecksHtml || inactiveChecksHtml)
+            ? `${activeChecksHtml}${inactiveChecksHtml}`
             : `<span class="meta-text">Нет активных выходных нод с включённым БИ</span>`;
 
         const routingSectionHtml = isTf
@@ -311,13 +326,13 @@ export function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [
                     if (def.cdn === "cdn_turboflare") return;
                     const cb = box.querySelector(`input[name="${def.slot}_enabled"]`);
                     if (!cb || !cb.checked) return;
-                    const checkedExits = box.querySelectorAll(`input[name="${def.slot}_exit_ids"]:checked`).length;
-                    if (checkedExits === 0) {
+                    const checkedExitEls = Array.from(box.querySelectorAll(`input[name="${def.slot}_exit_ids"]:checked`));
+                    if (checkedExitEls.length === 0) {
                         warnings.push(`В «${def.label}» должна быть выбрана хотя бы 1 выходная нода.`);
                     }
                     const savedIds = Array.isArray(def.exit_ids) ? def.exit_ids : [];
                     if (savedIds.length > 0 && savedIds.every((id) => !activeBiExitIdSet.has(id))) {
-                        warnings.push(`Ранее выбранные ноды в «${def.label}» сейчас неактивны — до пересохранения используется общий вход /default.`);
+                        warnings.push(`Ранее выбранные ноды в «${def.label}» сейчас неактивны — до их возвращения используется общий вход /default.`);
                     }
                 });
             }
@@ -369,7 +384,7 @@ export function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [
             const p = box.querySelector(`#bp_${def.slot}_profile`);
             if (p) p.value = def.default_profile;
             box.querySelectorAll(`input[name="${def.slot}_exit_ids"]`).forEach((ecb) => {
-                ecb.checked = true;
+                ecb.checked = ecb.dataset.inactiveExit !== "1";
             });
         });
         syncBiPresetsVisualState();
@@ -417,19 +432,29 @@ export function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [
                 seenLabels.add(lk);
             }
             let cExitIds = [];
-            if (!isTf && activeBiExits.length > 0) {
-                const selectedIds = Array.from(
-                    box.querySelectorAll(`input[name="${def.slot}_exit_ids"]:checked`)
-                )
-                    .map((el) => Number(el.value))
-                    .filter((id) => Number.isInteger(id) && id > 0)
-                    .sort((a, b) => a - b);
-                if (cEn && selectedIds.length === 0) {
-                    box.querySelector(`input[name="${def.slot}_exit_ids"]`)?.focus();
-                    showToast(`В «${def.label}» выберите хотя бы 1 выходную ноду`, "error");
-                    return null;
+            if (!isTf) {
+                const allExitInputs = Array.from(
+                    box.querySelectorAll(`input[name="${def.slot}_exit_ids"]`)
+                );
+                if (allExitInputs.length > 0) {
+                    const checkedInputs = allExitInputs.filter((el) => el.checked);
+                    const selectedIds = checkedInputs
+                        .map((el) => Number(el.value))
+                        .filter((id) => Number.isInteger(id) && id > 0)
+                        .sort((a, b) => a - b);
+                    const selectedInactiveIds = checkedInputs
+                        .filter((el) => el.dataset.inactiveExit === "1")
+                        .map((el) => Number(el.value));
+                    if (cEn && activeBiExits.length > 0 && selectedIds.length === 0) {
+                        allExitInputs[0]?.focus();
+                        showToast(`В «${def.label}» выберите хотя бы 1 выходную ноду`, "error");
+                        return null;
+                    }
+                    const allActiveSelected = activeBiExits.length > 0
+                        && selectedIds.length === activeBiExits.length
+                        && selectedInactiveIds.length === 0;
+                    cExitIds = allActiveSelected ? [] : selectedIds;
                 }
-                cExitIds = selectedIds.length === activeBiExits.length ? [] : selectedIds;
             }
             cardsPatch[def.slot] = {
                 enabled: cEn,
