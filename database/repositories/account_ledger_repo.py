@@ -486,6 +486,7 @@ async def forgive_real_debt(
     admin_telegram_id: int,
     note: str | None = None,
     idempotency_key: str | None = None,
+    requested_amount_rub: int | None = None,
 ) -> AccountLedgerEntry:
     """Credit the 'real' bucket to forgive user debt without an order."""
     amount = abs(whole_rubles(amount_rub))
@@ -507,6 +508,7 @@ async def forgive_real_debt(
             "source": "admin_debt_forgiveness",
             "admin_telegram_id": admin_telegram_id,
             "note": note,
+            "requested_amount_rub": requested_amount_rub,
         },
     }
     entry, _ = await _insert_or_get_entry(

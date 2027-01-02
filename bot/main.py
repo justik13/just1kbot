@@ -89,12 +89,9 @@ _error_alert_cache: TTLCache[str, bool] = TTLCache(
 
 def _is_ci_test_mode() -> bool:
     """Return True only for the explicit offline CI smoke-test mode."""
-    return os.getenv("CI_TEST_MODE", "false").lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    from config.settings import is_ci_test_mode
+
+    return is_ci_test_mode()
 
 
 async def global_error_handler(

@@ -200,6 +200,19 @@ export function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [
     const sanitizePresetText = (val, maxLen) =>
         String(val || "").replace(/[?&\r\n]/g, " ").trim().slice(0, maxLen);
 
+    const profileMeta = settingsState.bi_profile_meta && typeof settingsState.bi_profile_meta === "object"
+        ? settingsState.bi_profile_meta
+        : {};
+    const _profLabel = (key, fallbackTitle, fbKb, fbMs, fbConn) => {
+        const m = profileMeta[key] && typeof profileMeta[key] === "object" ? profileMeta[key] : {};
+        const kb = Number.isFinite(Number(m.post_kb)) && Number(m.post_kb) > 0 ? Number(m.post_kb) : fbKb;
+        const ms = Number.isFinite(Number(m.interval_ms)) && Number(m.interval_ms) >= 0 ? Number(m.interval_ms) : fbMs;
+        const conn = Number.isFinite(Number(m.max_connections)) && Number(m.max_connections) > 0 ? Number(m.max_connections) : fbConn;
+        return `${fallbackTitle} (${kb} КБ · ${ms} мс · ${conn} конн.)`;
+    };
+    const prodProfileLabel = _profLabel("prod", "Прод", 16, 10, 2);
+    const fastProfileLabel = _profLabel("fast", "Ускоренный", 32, 20, 8);
+
     const renderCardEditorHtml = (card) => {
         const s = card.slot;
         const isTf = card.cdn === "cdn_turboflare";
@@ -286,8 +299,8 @@ export function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [
                         <div class="field">
                             <label for="bp_${s}_profile">Профиль</label>
                             <select id="bp_${s}_profile" name="${s}_profile" class="input">
-                                <option value="prod" ${card.profile === "prod" ? "selected" : ""}>Прод (16 КБ · 10 мс · 2 конн.)</option>
-                                <option value="fast" ${card.profile === "fast" ? "selected" : ""}>Ускоренный (32 КБ · 20 мс · 8 конн.)</option>
+                                <option value="prod" ${card.profile === "prod" ? "selected" : ""}>${escapeHtml(prodProfileLabel)}</option>
+                                <option value="fast" ${card.profile === "fast" ? "selected" : ""}>${escapeHtml(fastProfileLabel)}</option>
                             </select>
                         </div>
                     `}
@@ -470,7 +483,7 @@ export function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [
             showToast("Выберите хотя бы 1 активную карточку", "error");
             return null;
         }
-        return { enabled: true, cards: cardsPatch };
+        return { cards: cardsPatch };
     };
 
     box.addEventListener("submit", async (e) => {

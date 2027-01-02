@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-import hashlib
-import hmac
 import html
 import json
 import logging
@@ -19,7 +17,6 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.enums import ServerHealthState, ServerLifecycleStatus
-from config.settings import get_settings
 from database.models import ServerIncident
 from database.repositories.server_incidents_repo import (
     get_open_incidents,
@@ -39,6 +36,23 @@ from database.repositories.system_settings_repo import (
     get_system_setting,
     set_system_setting,
 )
+from services.server_status_config import (
+    STATUS_UI_CONFIG_SETTING_KEY,
+    _COUNTRY_NAMES_RU,
+    _STATE_META,
+    _country_code_to_flag,
+    _default_status_ui_config,
+    _format_duration_ru,
+    _format_relative_short_ru,
+    _format_updated_msk,
+    _resolve_country_code,
+    get_active_status_banner as get_active_status_banner,
+    load_status_ui_config,
+    normalize_status_ui_config,
+    prune_stale_status_ui_keys,
+    remove_exit_key_from_status_ui_config,
+    resolve_active_banner,
+)
 from utils.datetime_helpers import MSK_TZ, now_utc, parse_iso_datetime as _parse_iso_dt
 
 logger = logging.getLogger(__name__)
@@ -46,10 +60,6 @@ logger = logging.getLogger(__name__)
 _STATUS_CACHE_TTL_SEC = 15.0
 _MAX_30D_INCIDENTS = 10_000
 _TRACKING_STARTED_KEY = "server_status_tracking_started_at"
-STATUS_UI_CONFIG_SETTING_KEY = "server_status_ui_config"
-_VALID_BANNER_LEVELS = frozenset({"info", "warn", "down"})
-_MAX_CUSTOM_NAME_LEN = 60
-_MAX_BANNER_TEXT_LEN = 240
 _status_cache: tuple[float, dict[str, Any]] | None = None
 _status_cache_lock: asyncio.Lock | None = None
 _status_cache_lock_loop: asyncio.AbstractEventLoop | None = None
@@ -75,219 +85,9 @@ def _fresh_cached_payload(cached_payload: dict[str, Any]) -> dict[str, Any]:
             return {**cached_payload, "banner": None}
     return cached_payload
 
-_COUNTRY_NAMES_RU: dict[str, str] = {
-    "AE": "ОАЭ",
-    "AT": "Австрия",
-    "BE": "Бельгия",
-    "BG": "Болгария",
-    "CA": "Канада",
-    "CH": "Швейцария",
-    "CY": "Кипр",
-    "CZ": "Чехия",
-    "DE": "Германия",
-    "DK": "Дания",
-    "EE": "Эстония",
-    "ES": "Испания",
-    "FI": "Финляндия",
-    "FR": "Франция",
-    "GB": "Великобритания",
-    "HK": "Гонконг",
-    "HU": "Венгрия",
-    "IE": "Ирландия",
-    "IT": "Италия",
-    "JP": "Япония",
-    "KZ": "Казахстан",
-    "LT": "Литва",
-    "LV": "Латвия",
-    "MD": "Молдова",
-    "NL": "Нидерланды",
-    "NO": "Норвегия",
-    "PL": "Польша",
-    "PT": "Португалия",
-    "RO": "Румыния",
-    "RS": "Сербия",
-    "RU": "Россия",
-    "SE": "Швеция",
-    "SG": "Сингапур",
-    "SK": "Словакия",
-    "TR": "Турция",
-    "UA": "Украина",
-    "US": "США",
-}
-
-_STATE_META: dict[str, tuple[str, str]] = {
-    "ok": ("Работает", "🟢"),
-    "checking": ("Проверяется", "🟡"),
-    "partial": ("Частичные перебои", "🟡"),
-    "down": ("Временный сбой", "🔴"),
-    "maintenance": ("Техработы", "⚪"),
-}
-
-
 def invalidate_status_cache() -> None:
     global _status_cache
     _status_cache = None
-
-
-def _validate_status_text_compliance(text: str, field_label: str) -> None:
-    """Validate user-facing status names and banner text against YooKassa stop-words."""
-    from services.promo_discount import _PROMO_LABEL_FORBIDDEN_PATTERNS
-
-    for term, pattern in _PROMO_LABEL_FORBIDDEN_PATTERNS:
-        if term == "пополнение":
-            continue
-        if pattern.search(text):
-            raise ValueError(
-                f"{field_label} содержит недопустимую формулировку ({term}). "
-                "Укажите нейтральный текст."
-            )
-
-
-def _clean_status_key(raw: object) -> str:
-    key = str(raw or "").strip()
-    if key == "infra":
-        return key
-    if key.startswith("exit:") and key[5:].isdigit() and int(key[5:]) > 0:
-        return f"exit:{int(key[5:])}"
-    return ""
-
-
-def _default_status_ui_config() -> dict[str, Any]:
-    return {
-        "hidden_keys": [],
-        "maintenance_keys": [],
-        "custom_names": {},
-        "tg_show_all": False,
-        "banner": {
-            "enabled": False,
-            "level": "warn",
-            "text": "",
-            "ends_at": None,
-        },
-    }
-
-
-def _parse_banner_ends_at(raw: object, *, strict: bool = False) -> datetime | None:
-    if raw is None:
-        return None
-    text = str(raw).strip()
-    if not text:
-        return None
-    # Support HTML datetime-local ("YYYY-MM-DDTHH:MM" / ":SS") and date-only assumed as MSK.
-    if len(text) == 16 and text[10] == "T":
-        text = f"{text}:00+03:00"
-    elif len(text) == 10 and text[4] == "-" and text[7] == "-":
-        text = f"{text}T23:59:59+03:00"
-    dt = _parse_iso_dt(text, naive_tz=MSK_TZ)
-    if dt is None:
-        if strict:
-            raise ValueError("Некорректный формат даты окончания баннера")
-        return None
-    return dt
-
-
-def normalize_status_ui_config(raw: object, *, strict: bool = False) -> dict[str, Any]:
-    """Normalize persisted or incoming server_status_ui_config JSON."""
-    base = _default_status_ui_config()
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw) if raw.strip() else {}
-        except ValueError:
-            raw = {}
-    if not isinstance(raw, dict):
-        return base
-
-    hidden_keys: list[str] = []
-    seen_hidden: set[str] = set()
-    for item in raw.get("hidden_keys") or []:
-        k = _clean_status_key(item)
-        if k and k not in seen_hidden:
-            seen_hidden.add(k)
-            hidden_keys.append(k)
-
-    maintenance_keys: list[str] = []
-    seen_maint: set[str] = set()
-    for item in raw.get("maintenance_keys") or []:
-        k = _clean_status_key(item)
-        if k and k not in seen_maint:
-            seen_maint.add(k)
-            maintenance_keys.append(k)
-
-    custom_names: dict[str, str] = {}
-    raw_names = raw.get("custom_names")
-    if isinstance(raw_names, dict):
-        for rk, rv in raw_names.items():
-            k = _clean_status_key(rk)
-            if not k:
-                continue
-            val = str(rv or "").replace("\r", " ").replace("\n", " ").strip()[:_MAX_CUSTOM_NAME_LEN]
-            if not val:
-                continue
-            if strict:
-                _validate_status_text_compliance(val, "Название локации")
-            custom_names[k] = val
-
-    raw_banner = raw.get("banner") if isinstance(raw.get("banner"), dict) else {}
-    b_level = str(raw_banner.get("level") or "warn").strip().lower()
-    if b_level not in _VALID_BANNER_LEVELS:
-        b_level = "warn"
-    b_text = str(raw_banner.get("text") or "").replace("\r", " ").strip()[:_MAX_BANNER_TEXT_LEN]
-    b_enabled = bool(raw_banner.get("enabled", False))
-    ends_dt = _parse_banner_ends_at(raw_banner.get("ends_at"), strict=strict)
-    if strict and b_text:
-        _validate_status_text_compliance(b_text, "Текст баннера")
-    if strict and b_enabled and not b_text:
-        raise ValueError("Введите текст баннера перед включением")
-    if strict and b_enabled and ends_dt is not None and ends_dt <= now_utc():
-        raise ValueError("Дата окончания баннера уже прошла. Укажите будущую дату или очистите поле.")
-
-    return {
-        "hidden_keys": sorted(hidden_keys),
-        "maintenance_keys": sorted(maintenance_keys),
-        "custom_names": custom_names,
-        "tg_show_all": bool(raw.get("tg_show_all", False)),
-        "banner": {
-            "enabled": b_enabled,
-            "level": b_level,
-            "text": b_text,
-            "ends_at": ends_dt.isoformat() if ends_dt is not None else None,
-        },
-    }
-
-
-def resolve_active_banner(config: dict[str, Any] | None, now_dt: datetime) -> dict[str, Any] | None:
-    cfg = config if isinstance(config, dict) else _default_status_ui_config()
-    banner = cfg.get("banner") if isinstance(cfg.get("banner"), dict) else {}
-    text = str(banner.get("text") or "").strip()
-    if not banner.get("enabled") or not text:
-        return None
-    ends_dt = _parse_banner_ends_at(banner.get("ends_at"), strict=False)
-    if ends_dt is not None and now_dt >= ends_dt:
-        return None
-    level = str(banner.get("level") or "warn").lower()
-    if level not in _VALID_BANNER_LEVELS:
-        level = "warn"
-    ends_label = ends_dt.astimezone(MSK_TZ).strftime("%d.%m %H:%M МСК") if ends_dt else ""
-    return {
-        "level": level,
-        "text": text,
-        "ends_at": ends_dt.isoformat() if ends_dt else None,
-        "ends_label": ends_label,
-    }
-
-
-async def load_status_ui_config(session: AsyncSession) -> dict[str, Any]:
-    raw = await get_system_setting(session, STATUS_UI_CONFIG_SETTING_KEY, "")
-    return normalize_status_ui_config(raw, strict=False)
-
-
-async def get_active_status_banner(
-    session: AsyncSession,
-    *,
-    now_dt: datetime | None = None,
-) -> dict[str, Any] | None:
-    cfg = await load_status_ui_config(session)
-    return resolve_active_banner(cfg, now_dt or now_utc())
 
 
 async def save_status_ui_config(
@@ -295,8 +95,11 @@ async def save_status_ui_config(
     payload: dict[str, Any],
     *,
     updated_by: int | None = None,
+    valid_exit_ids: set[int] | None = None,
 ) -> dict[str, Any]:
     normalized = normalize_status_ui_config(payload, strict=True)
+    if valid_exit_ids is not None:
+        normalized, _ = prune_stale_status_ui_keys(normalized, valid_exit_ids)
     await set_system_setting(
         session,
         STATUS_UI_CONFIG_SETTING_KEY,
@@ -307,33 +110,28 @@ async def save_status_ui_config(
     return normalized
 
 
-def _country_code_to_flag(code: str) -> str:
-    cc = (code or "").strip().upper()
-    if cc == "UK":
-        cc = "GB"
-    if len(cc) != 2 or not cc.isalpha():
-        return ""
-    return chr(0x1F1E6 + ord(cc[0]) - ord("A")) + chr(0x1F1E6 + ord(cc[1]) - ord("A"))
-
-
-def _flag_emoji_to_country_code(raw: str) -> str:
-    chars = [ch for ch in (raw or "").strip() if 0x1F1E6 <= ord(ch) <= 0x1F1FF]
-    if len(chars) >= 2:
-        code = chr(ord("A") + ord(chars[0]) - 0x1F1E6) + chr(
-            ord("A") + ord(chars[1]) - 0x1F1E6
-        )
-        return "GB" if code == "UK" else code
-    return ""
-
-
-def _resolve_country_code(server: Any) -> str:
-    extra = getattr(server, "extra_data", None) or {}
-    cc = str(extra.get("country_code") or "").strip().upper()
-    if cc == "UK":
-        cc = "GB"
-    if len(cc) == 2 and cc.isalpha():
-        return cc
-    return _flag_emoji_to_country_code(str(getattr(server, "country_flag", "") or ""))
+async def prune_server_from_status_ui_config(
+    session: AsyncSession,
+    server_id: int,
+    *,
+    updated_by: int | None = None,
+) -> bool:
+    """Remove deleted exit:<server_id> entries from persisted server_status_ui_config."""
+    raw = await get_system_setting(session, STATUS_UI_CONFIG_SETTING_KEY, "")
+    if not raw:
+        return False
+    cfg = normalize_status_ui_config(raw, strict=False)
+    updated, changed = remove_exit_key_from_status_ui_config(cfg, server_id)
+    if not changed:
+        return False
+    await set_system_setting(
+        session,
+        STATUS_UI_CONFIG_SETTING_KEY,
+        json.dumps(updated, ensure_ascii=False),
+        updated_by=updated_by,
+    )
+    invalidate_status_cache()
+    return True
 
 
 def _is_exit_visible(server: Any) -> bool:
@@ -456,43 +254,6 @@ def _build_infra_item(ru_states: list[str], eu_states: list[str]) -> dict[str, A
     }
 
 
-def _format_updated_msk(iso_raw: object) -> str:
-    dt = _parse_iso_dt(iso_raw)
-    if dt is None:
-        return ""
-    return dt.astimezone(MSK_TZ).strftime("%d.%m %H:%M МСК")
-
-
-def _format_duration_ru(seconds: int) -> str:
-    sec = max(0, int(seconds))
-    if sec < 60:
-        return "меньше 1 мин"
-    mins = sec // 60
-    if mins < 60:
-        return f"{mins} мин"
-    hours = mins // 60
-    rem_mins = mins % 60
-    if hours < 24:
-        return f"{hours} ч {rem_mins} мин" if rem_mins else f"{hours} ч"
-    days = hours // 24
-    rem_hours = hours % 24
-    return f"{days} дн. {rem_hours} ч" if rem_hours else f"{days} дн."
-
-
-def _format_relative_short_ru(dt: datetime, now_dt: datetime) -> str:
-    diff_sec = max(0, int((now_dt - dt).total_seconds()))
-    if diff_sec < 60:
-        return "только что"
-    mins = diff_sec // 60
-    if mins < 60:
-        return f"{mins} мин назад"
-    hours = mins // 60
-    if hours < 24:
-        return f"{hours} ч назад"
-    days = hours // 24
-    return f"{days} дн. назад"
-
-
 def _overlap_seconds(
     inc_start: datetime,
     inc_end: datetime,
@@ -518,17 +279,6 @@ def _merge_intervals(intervals: list[tuple[datetime, datetime]]) -> list[tuple[d
         else:
             merged.append((start, end))
     return merged
-
-
-def _opaque_exit_key(server_id: int) -> str:
-    """Derive a stable non-reversible key for user-facing exit rows (hides DB server IDs)."""
-    secret = get_settings().BOT_TOKEN.encode("utf-8")
-    digest = hmac.new(
-        secret,
-        f"status-exit:v1:{int(server_id)}".encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()[:12]
-    return f"loc:{digest}"
 
 
 def _build_window_series(
@@ -932,12 +682,6 @@ def build_servers_status_from_rows(
             subtitle = "История доступности копится с сегодняшнего дня."
         else:
             subtitle = "Все активные локации отвечают."
-
-    for item in items:
-        if item["kind"] == "exit" and item["key"].startswith("exit:"):
-            raw_id = item["key"].split(":", 1)[1]
-            if raw_id.isascii() and raw_id.isdigit():
-                item["key"] = _opaque_exit_key(int(raw_id))
 
     last_global = _incident_summary_obj(_pick_latest_incident(visible_incidents), ref_now)
     return {

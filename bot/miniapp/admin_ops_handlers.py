@@ -276,6 +276,7 @@ async def api_admin_servers_status_config_put_handler(request: web.Request) -> w
     if json_err is not None or payload is None:
         return json_err  # type: ignore[return-value]
 
+    from database.repositories.servers_repo import get_all_servers, get_server_role
     from services.server_status_service import (
         get_admin_servers_status_config,
         save_status_ui_config,
@@ -283,10 +284,15 @@ async def api_admin_servers_status_config_put_handler(request: web.Request) -> w
 
     try:
         async with session_scope() as session:
+            servers = await get_all_servers(session)
+            valid_exit_ids = {
+                int(s.id) for s in servers if get_server_role(s) == "exit_node"
+            }
             saved = await save_status_ui_config(
                 session,
                 payload.model_dump(),
                 updated_by=ctx.telegram_id,
+                valid_exit_ids=valid_exit_ids,
             )
             await AuditService.log_action(
                 session,

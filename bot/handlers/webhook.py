@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from bot.middlewares.correlation import get_current_request_id, set_request_id
 from config.constants import YOOKASSA_IP_RANGES
-from config.settings import get_settings
+from config.settings import get_settings, is_ci_test_mode
 from database.connection import session_scope
 from database.models import WebhookInbox
 from integrations.payment_gateways.yookassa import (
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 
 def _is_ci_test_mode() -> bool:
-    return os.getenv("CI_TEST_MODE", "false").lower() in {"1", "true", "yes", "on"}
+    return is_ci_test_mode()
 
 
 def _is_yookassa_ip(ip: str) -> bool:

@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import os
 import time
 from datetime import timedelta
 from typing import Any
@@ -11,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.constants import (
     VPN_ACCESS_GRACE_HOURS,
 )
+from config.settings import is_ci_test_mode
 from database.connection import session_scope
 from database.models import (
     DeviceRegistrationEvent,
@@ -1289,7 +1289,7 @@ async def _retry_pending_webhooks(*, bot: Any = None) -> None:
             if (
                 event == "payment.succeeded"
                 and pay_ext_id
-                and os.getenv("CI_TEST_MODE", "false").lower() not in {"1", "true", "yes", "on"}
+                and not is_ci_test_mode()
             ):
                 from integrations.payment_gateways.factory import get_payment_gateway
 

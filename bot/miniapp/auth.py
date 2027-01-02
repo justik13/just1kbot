@@ -187,8 +187,9 @@ def set_admin_assets_cookie(
         else now_ts + DEFAULT_INIT_DATA_MAX_AGE_SECONDS
     )
     max_age = exp - now_ts
-    if max_age <= 0:
+    if max_age < 0:
         return
+    max_age = max(1, max_age)
     token = _sign_admin_assets_token(telegram_id, exp, bot_token)
     _emit_admin_assets_cookie(
         response,

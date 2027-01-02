@@ -1737,6 +1737,9 @@ async def delete_node(
 
     if deleted_role == "exit_node":
         await prune_exit_id_from_bi_presets(session, server_id, updated_by=admin_id)
+        from services.server_status_service import prune_server_from_status_ui_config
+
+        await prune_server_from_status_ui_config(session, server_id, updated_by=admin_id)
 
     from services.topology_sync_service import invalidate_pushed_topology_hash
     from services.workers.node_monitor import clear_server_monitor_state
