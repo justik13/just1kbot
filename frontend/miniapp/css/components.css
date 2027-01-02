@@ -4491,16 +4491,6 @@ body.is-reordering * {
     font-variant-numeric: tabular-nums;
 }
 
-.status-cfg-card {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: 12px;
-    border-radius: var(--radius-control);
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-elevated);
-}
-
 .status-cfg-head {
     display: flex;
     align-items: center;
@@ -4511,12 +4501,6 @@ body.is-reordering * {
 .status-cfg-head > span {
     min-width: 0;
     flex: 1;
-}
-
-.status-cfg-title {
-    font-size: var(--text-sm);
-    font-weight: 600;
-    color: var(--text-primary);
 }
 
 .status-cfg-ends-row {
@@ -4541,41 +4525,10 @@ body.is-reordering * {
     background: var(--bg-elevated);
 }
 
-.status-cfg-row-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-
-.status-cfg-controls {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-}
-
-.status-cfg-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-size: var(--text-xs);
-    color: var(--text-secondary);
-    cursor: pointer;
-    min-height: 36px;
-}
-
 .status-cfg-mode {
     width: auto;
     min-width: 132px;
     flex-shrink: 0;
-}
-
-.status-cfg-label {
-    font-size: var(--text-xs);
-    color: var(--text-muted);
 }
 
 .status-admin-list {
@@ -4929,8 +4882,7 @@ body.is-reordering * {
 }
 
 @media (pointer: coarse) {
-    .status-seg-btn,
-    .status-cfg-toggle {
+    .status-seg-btn {
         min-height: 44px;
     }
 }
