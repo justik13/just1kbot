@@ -298,86 +298,93 @@ async def test_wi_sync_all_active_to_server_sets_wi_synced_epoch():
 
 @pytest.mark.asyncio
 async def test_cleanup_sweep_wi_pending_revocations_and_convergence():
-    stale_uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-    live_sub = _make_wi_sub(
-        sub_id=50,
-        user_id=12,
-        desired_version=2,
-        last_synced_version=1,
-        pending_revoked_uuids=[],
-    )
-    live_sub.pending_revoked_uuids = [live_sub.uuid, stale_uuid]
-    user = SimpleNamespace(id=12, is_deleted=False, financial_hold=False)
+    """Verify WI convergence resyncs out-of-sync subs and epoch-drifted hubs without pending_revoked_uuids queue."""
     rev_hub = _make_wi_hub(10, extra_data={"wi_synced_epoch": "old-ep", "xhttp_locations": []})
 
     # Session sequence inside _sweep_wi_pending_revocations_and_convergence:
-    # 1. initial read (subs, rev_hubs, users, assigned devices)
-    sess_1 = MagicMock()
-    sess_1.scalars = AsyncMock(
+    # 1. out-of-sync IDs query (active, inactive)
+    sess_out = MagicMock()
+    sess_out.scalars = AsyncMock(
         side_effect=[
-            MagicMock(all=MagicMock(return_value=[live_sub])),
-            MagicMock(all=MagicMock(return_value=[user])),
+            MagicMock(all=MagicMock(return_value=[50])),
+            MagicMock(all=MagicMock(return_value=[])),
         ]
     )
-    # 2 & 3. pop live UUID, pop stale UUID
-    sess_pop_1 = MagicMock()
-    sess_pop_2 = MagicMock()
-    # 4. out-of-sync IDs query
-    sess_out = MagicMock()
-    sess_out.scalars = AsyncMock(return_value=MagicMock(all=MagicMock(return_value=[50])))
-    # 5. unsynced WI servers query
+    # 2. unsynced WI servers query
     sess_srv = MagicMock()
 
-    sessions = [sess_1, sess_pop_1, sess_pop_2, sess_out, sess_srv]
+    sessions = [sess_out, sess_srv]
 
     @contextlib.asynccontextmanager
     async def _fake_scope():
         yield sessions.pop(0)
 
+    sync_sub_mock = AsyncMock(return_value=True)
+    sync_srv_mock = AsyncMock(return_value=1)
+
+    with (
+        patch.object(cleanup, "session_scope", _fake_scope),
+        patch.object(WhiteInternetService, "sync_subscription_to_nodes", sync_sub_mock),
+        patch.object(WhiteInternetService, "get_hub_nodes", AsyncMock(return_value=[rev_hub])),
+        patch.object(WhiteInternetService, "sync_all_active_to_server", sync_srv_mock),
+    ):
+        await cleanup._sweep_wi_pending_revocations_and_convergence()
+
+    sync_sub_mock.assert_awaited_once_with(50)
+    sync_srv_mock.assert_awaited_once_with(10)
+
+
+@pytest.mark.asyncio
+async def test_cleanup_wi_inventory_drift_revokes_orphaned_uuid():
+    """Verify 10-minute WI inventory drift check revokes orphaned UUIDs absent from expected active set."""
+    stale_uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    hub = _make_wi_hub(10, extra_data={"xhttp_locations": [{"inbound_tag": "just1k-wl-inbound-yc"}]})
+
     node_client = MagicMock()
-    node_client.sync_client = AsyncMock(
-        return_value=SyncResponse(
-            result=SyncResult.APPLIED,
-            verified_epoch="ep-1",
-            all_inbounds_verified=True,
+    node_client.get_inventory = AsyncMock(
+        return_value=(
+            True,
+            {
+                "node_epoch": "ep-1",
+                "managed_inbounds": ["just1k-wl-inbound-yc"],
+                "inventory": {
+                    stale_uuid: {
+                        "version": 3,
+                        "observed_state": "active",
+                        "all_inbounds_matched": True,
+                        "inbounds": {"just1k-wl-inbound-yc": True},
+                    }
+                },
+            },
+            None,
         )
     )
     client_ctx = MagicMock()
     client_ctx.__aenter__ = AsyncMock(return_value=node_client)
     client_ctx.__aexit__ = AsyncMock(return_value=False)
 
-    pop_mock = AsyncMock(return_value=True)
-    sync_sub_mock = AsyncMock(return_value=True)
-    sync_srv_mock = AsyncMock(return_value=1)
+    @contextlib.asynccontextmanager
+    async def _fake_scope():
+        yield MagicMock()
+
+    deprov_mock = AsyncMock(return_value=1)
 
     with (
         patch.object(cleanup, "session_scope", _fake_scope),
-        patch(
-            "database.repositories.servers_repo.get_wi_revocation_ru_hubs",
-            AsyncMock(return_value=[rev_hub]),
-        ),
-        patch(
-            "database.repositories.user_devices_repo.partition_bi_device_uuids_by_users",
-            AsyncMock(return_value=({12: []}, {})),
-        ),
-        patch(
-            "database.repositories.white_internet_repo.pop_pending_revoked_uuid",
-            pop_mock,
-        ),
-        patch.object(WhiteInternetService, "sync_subscription_to_nodes", sync_sub_mock),
-        patch.object(WhiteInternetService, "get_hub_nodes", AsyncMock(return_value=[rev_hub])),
-        patch.object(WhiteInternetService, "sync_all_active_to_server", sync_srv_mock),
+        patch.object(cleanup, "_last_wi_inventory_sweep_by_server", {}),
+        patch.object(cleanup, "_wi_inventory_fail_backoff", {}),
+        patch.object(WhiteInternetService, "get_hub_nodes", AsyncMock(return_value=[hub])),
+        patch("database.repositories.servers_repo.get_wi_revocation_ru_hubs", AsyncMock(return_value=[hub])),
+        patch.object(cleanup, "_collect_expected_active_wi_uuids", AsyncMock(return_value=set())),
+        patch.object(cleanup, "_disable_orphaned_std_uuids_on_server", deprov_mock),
         patch("services.xray_node_client.XrayNodeClient", return_value=client_ctx),
     ):
-        await cleanup._sweep_wi_pending_revocations_and_convergence()
+        healed = await cleanup._reconcile_wi_inventory_drift()
 
-    # Live UUID cleared without HTTP call; stale UUID deprovisioned then cleared
-    assert pop_mock.await_count == 2
-    assert node_client.sync_client.await_count == 1
-    assert node_client.sync_client.await_args.kwargs["client_uuid"] == stale_uuid
-    assert node_client.sync_client.await_args.kwargs["is_active"] is False
-    sync_sub_mock.assert_awaited_once_with(50)
-    sync_srv_mock.assert_awaited_once_with(10)
+    assert healed == 1
+    deprov_mock.assert_awaited_once()
+    assert deprov_mock.await_args.args[4] == [stale_uuid]
+    assert deprov_mock.await_args.kwargs["service"] == "white_internet"
 
 
 @pytest.mark.asyncio

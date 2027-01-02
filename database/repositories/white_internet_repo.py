@@ -185,7 +185,6 @@ async def create_white_internet_subscription(
         traffic_downlink_bytes=0,
         traffic_overage_bytes=0,
         node_traffic_snapshots={},
-        pending_revoked_uuids=[],
         desired_version=1,
         last_synced_version=0,
     )
@@ -282,14 +281,6 @@ async def renew_subscription_atomic(
     sub.traffic_downlink_bytes = 0
     sub.traffic_overage_bytes = 0
 
-    if effective_devices < prev_limit and getattr(sub, "user_id", None) is not None:
-        displaced_uuids = await collect_displaced_wi_device_uuids(
-            session, sub.user_id, effective_devices
-        )
-        if displaced_uuids:
-            await add_pending_revocation_uuids(session, sub.id, displaced_uuids)
-    await clear_active_pending_revocations(session, sub)
-
     await session.flush()
     await session.refresh(sub)
     return sub
@@ -338,7 +329,6 @@ async def add_device_slot_atomic(
     elif sub.status == WhiteInternetStatus.ACTIVE:
         sub.desired_version = (sub.desired_version or 1) + 1
 
-    await clear_active_pending_revocations(session, sub)
     await session.flush()
     await session.refresh(sub)
     return sub
@@ -445,17 +435,13 @@ async def apply_due_downgrades(
                 max_extra = max(0, max_quota_allowed + used - (sub.base_traffic_bytes or 0))
                 if (sub.extra_traffic_bytes or 0) > max_extra:
                     sub.extra_traffic_bytes = max_extra
-                if sub.device_limit < prev_limit and getattr(sub, "user_id", None) is not None:
-                    displaced_uuids = await collect_displaced_wi_device_uuids(
-                        session, sub.user_id, sub.device_limit
-                    )
-                    if displaced_uuids:
-                        await add_pending_revocation_uuids(session, sub.id, displaced_uuids)
                 total_quota = (sub.base_traffic_bytes or 0) + (sub.extra_traffic_bytes or 0)
                 if sub.status == WhiteInternetStatus.ACTIVE:
                     if total_quota > 0 and used >= total_quota:
                         sub.status = WhiteInternetStatus.EXHAUSTED
                         sub.status_reason = "quota_exhausted"
+                    sub.desired_version = (sub.desired_version or 1) + 1
+                elif sub.device_limit < prev_limit:
                     sub.desired_version = (sub.desired_version or 1) + 1
                 await session.flush()
                 applied += 1
@@ -503,7 +489,6 @@ async def topup_quota_atomic(
         sub.status = WhiteInternetStatus.ACTIVE
         sub.status_reason = None
         sub.desired_version += 1
-        await clear_active_pending_revocations(session, sub)
 
     total_quota = (sub.base_traffic_bytes or 0) + (sub.extra_traffic_bytes or 0)
     used = max(0, (sub.traffic_used_bytes or 0) - (sub.traffic_overage_bytes or 0))
@@ -512,98 +497,6 @@ async def topup_quota_atomic(
 
     await session.flush()
     return pack_bytes
-
-
-async def add_pending_revocation_uuids(
-    session: AsyncSession,
-    subscription_id: int,
-    uuids: list[str],
-) -> None:
-    """Append device UUIDs to pending_revoked_uuids for multi-hub WI deprovisioning."""
-    clean_uuids = [str(u).strip().lower() for u in uuids if isinstance(u, str) and u.strip()]
-    if not clean_uuids:
-        return
-    sub = await get_subscription_with_lock(session, subscription_id)
-    if sub is None:
-        return
-    pending = list(getattr(sub, "pending_revoked_uuids", None) or [])
-    changed = False
-    for u in clean_uuids:
-        if u not in pending:
-            pending.append(u)
-            changed = True
-    if changed:
-        sub.pending_revoked_uuids = pending
-        flag_modified(sub, "pending_revoked_uuids")
-        await session.flush()
-
-
-async def pop_pending_revoked_uuid(
-    session: AsyncSession,
-    sub_id: int,
-    target_uuid: str,
-) -> None:
-    """Remove a successfully deprovisioned UUID from pending_revoked_uuids under row lock."""
-    clean_uuid = str(target_uuid or "").strip().lower()
-    if not clean_uuid:
-        return
-    sub = await get_subscription_with_lock(session, sub_id)
-    if sub is None:
-        return
-    pending = list(getattr(sub, "pending_revoked_uuids", None) or [])
-    if not pending:
-        return
-    new_pending = [
-        u for u in pending if str(u).strip().lower() != clean_uuid and u != target_uuid
-    ]
-    if len(new_pending) != len(pending):
-        sub.pending_revoked_uuids = new_pending
-        flag_modified(sub, "pending_revoked_uuids")
-        await session.flush()
-
-
-async def clear_active_pending_revocations(
-    session: AsyncSession,
-    sub: WhiteInternetSubscription,
-) -> None:
-    """Remove sub.uuid and assigned WI device UUIDs from pending_revoked_uuids on reactivation."""
-    pending = list(getattr(sub, "pending_revoked_uuids", None) or [])
-    if not pending:
-        return
-    live_uuids: set[str] = set()
-    if getattr(sub, "uuid", None):
-        live_uuids.add(str(sub.uuid).strip().lower())
-    if getattr(sub, "user_id", None) is not None:
-        from database.repositories import user_devices_repo
-
-        dev_limit = max(0, int(getattr(sub, "device_limit", 1) or 1))
-        assigned_by_user, _ = await user_devices_repo.partition_bi_device_uuids_by_users(
-            session, {int(sub.user_id): dev_limit}
-        )
-        live_uuids.update(assigned_by_user.get(int(sub.user_id), []))
-    if not live_uuids:
-        return
-    new_pending = [u for u in pending if str(u).strip().lower() not in live_uuids]
-    if len(new_pending) != len(pending):
-        sub.pending_revoked_uuids = new_pending
-        flag_modified(sub, "pending_revoked_uuids")
-        await session.flush()
-
-
-async def collect_displaced_wi_device_uuids(
-    session: AsyncSession,
-    user_id: int,
-    new_device_limit: int,
-) -> list[str]:
-    """Return BI-eligible device UUIDs displaced beyond new_device_limit."""
-    from database.repositories import user_devices_repo
-
-    keep_limit = max(0, int(new_device_limit))
-    uid_int = int(user_id)
-    _, displaced_by_user = await user_devices_repo.partition_bi_device_uuids_by_users(
-        session, {uid_int: keep_limit}
-    )
-    return displaced_by_user.get(uid_int, [])
 
 
 async def record_wi_traffic_atomic(
@@ -739,14 +632,6 @@ async def reset_subscription_token_atomic(
     token = new_token or secrets.token_hex(32)
     sub.token = token
     if reset_hwids:
-        old_uuid = sub.uuid
-        if old_uuid:
-            pending = list(getattr(sub, "pending_revoked_uuids", None) or [])
-            clean_old = str(old_uuid).strip().lower()
-            if clean_old and clean_old not in pending:
-                pending.append(clean_old)
-                sub.pending_revoked_uuids = pending
-                flag_modified(sub, "pending_revoked_uuids")
         sub.uuid = str(uuid4())
         sub.desired_version = (sub.desired_version or 1) + 1
     await session.flush()
@@ -787,7 +672,6 @@ async def reset_traffic_used_atomic(
         sub.status = WhiteInternetStatus.ACTIVE
         sub.status_reason = None
         sub.desired_version += 1
-        await clear_active_pending_revocations(session, sub)
 
     await session.flush()
     return sub
@@ -832,7 +716,6 @@ async def add_extra_traffic_atomic(
         sub.status = WhiteInternetStatus.ACTIVE
         sub.status_reason = None
         sub.desired_version += 1
-        await clear_active_pending_revocations(session, sub)
     elif sub.status == WhiteInternetStatus.ACTIVE and total_quota > 0 and used >= total_quota:
         sub.status = WhiteInternetStatus.EXHAUSTED
         sub.status_reason = "quota_exhausted"
@@ -922,7 +805,6 @@ async def set_base_traffic_quota_atomic(
         sub.status = WhiteInternetStatus.ACTIVE
         sub.status_reason = None
         sub.desired_version += 1
-        await clear_active_pending_revocations(session, sub)
     elif sub.status == WhiteInternetStatus.ACTIVE and total_quota > 0 and used >= total_quota:
         sub.status = WhiteInternetStatus.EXHAUSTED
         sub.status_reason = "quota_exhausted"
@@ -983,7 +865,6 @@ async def extend_subscription_atomic(
     if is_new_cycle:
         sub.pending_device_limit = None
         sub.pending_from = None
-        await clear_active_pending_revocations(session, sub)
         if is_expired_cycle or sub.status == WhiteInternetStatus.EXHAUSTED:
             effective_devices = _effective_device_limit(sub)
             used_quota = max(0, (sub.traffic_used_bytes or 0) - (sub.traffic_overage_bytes or 0))

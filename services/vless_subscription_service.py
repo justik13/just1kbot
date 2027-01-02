@@ -550,46 +550,12 @@ class VlessSubscriptionService:
             return None
 
         async def _run() -> None:
-            from database.connection import session_scope
             if cooldown:
                 if user_id in _FEED_RESYNC_COOLDOWN:
                     return
                 _FEED_RESYNC_COOLDOWN[user_id] = True
             try:
                 await cls.sync_user_to_nodes(None, user_id, is_active=is_active)
-
-                # Retry deprovisioning for any pending revoked UUIDs (short read -> HTTP -> short pop)
-                async with session_scope() as read_session:
-                    sub = await vless_subscription_repo.get_subscription_by_user_id(read_session, user_id)
-                    if not (sub and sub.pending_revoked_uuids):
-                        return
-                    sub_id = sub.id
-                    sub_ver = getattr(sub, "version", 1) or 1
-                    rev_uuids = list(sub.pending_revoked_uuids)
-                    servers = await cls.get_revocation_target_servers(read_session)
-                    targets = cls._extract_node_targets(servers)
-                    exit_nodes = await cls.get_all_exit_nodes_for_revocation(read_session)
-
-                if targets:
-                    for rev_uuid in rev_uuids:
-                        expanded = cls._expand_revocation_uuids(rev_uuid, exit_nodes)
-                        results: dict[int, bool] = {}
-                        for u in expanded:
-                            deprov_res = await cls._execute_deprovision_on_nodes(
-                                targets, u, version=sub_ver
-                            )
-                            for s_id, ok in deprov_res.items():
-                                results[s_id] = results.get(s_id, True) and ok
-                        if (
-                            servers
-                            and len(targets) == len(servers)
-                            and all(results.values())
-                            and len(results) == len(targets)
-                        ):
-                            async with session_scope() as pop_session:
-                                await vless_subscription_repo.pop_pending_revoked_uuid(
-                                    pop_session, sub_id, rev_uuid
-                                )
             except Exception as e:
                 logger.warning("Background sync of VLESS user %s failed: %s", user_id, e)
 
@@ -660,7 +626,6 @@ class VlessSubscriptionService:
                         and len(results) == len(targets)
                     ):
                         async with session_scope() as scoped_session:
-                            await vless_subscription_repo.pop_pending_revoked_uuid(scoped_session, sub_id, old_uuid)
                             sub = await scoped_session.get(VlessSubscription, sub_id)
                             if sub and not sub.is_active and version is not None:
                                 sub.last_synced_at = now_utc()

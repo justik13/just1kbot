@@ -552,6 +552,7 @@ class WhiteInternetSubscription(Base):
     last_synced_version: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )
+    # Deprecated: kept for rollback compatibility; revocation converges via /v1/clients/inventory
     pending_revoked_uuids: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )
@@ -656,6 +657,7 @@ class VlessSubscription(Base):
         Integer, nullable=False, default=1, server_default=text("1")
     )
 
+    # Deprecated: kept for rollback compatibility; revocation converges via /v1/clients/inventory
     pending_revoked_uuids: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )

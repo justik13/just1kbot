@@ -472,7 +472,6 @@ class SubscriptionService:
         )
         if new_device_limit is not None:
             vless_sub.device_limit = new_device_limit
-            await vless_subscription_repo.clear_active_pending_revocations(session, vless_sub)
         if new_device_limit is not None or is_permanent_subscription(new_end):
             vless_sub.pending_device_limit = None
             vless_sub.pending_from = None

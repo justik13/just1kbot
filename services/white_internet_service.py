@@ -134,18 +134,31 @@ _effective_device_limit = white_internet_repo._effective_device_limit
 
 
 async def _deprovision_old_node_safe(
-    api_url: str, api_key: str, client_uuid: str, version: int
+    api_url: str,
+    api_key: str,
+    client_uuid: str,
+    version: int,
+    *,
+    expected_node_epoch: str | None = None,
 ) -> None:
     try:
         async with XrayNodeClient() as client:
-            await client.sync_client(
+            sync_res = await client.sync_client(
                 api_url,
                 api_key,
                 client_uuid=client_uuid,
                 is_active=False,
                 version=version,
+                expected_node_epoch=expected_node_epoch,
                 service="white_internet",
             )
+            if sync_res.result in (SyncResult.FENCED, SyncResult.FAILED):
+                logger.warning(
+                    "Deprovision %s on old hub node %s deferred to inventory reconcile: %s",
+                    sync_res.result.value,
+                    _sanitize_url(api_url),
+                    sync_res.error,
+                )
     except Exception as exc:
         logger.warning("Failed to deprovision old hub node %s: %s", _sanitize_url(api_url), exc)
 
@@ -160,6 +173,7 @@ def _dispatch_deprovision(
 ) -> None:
     if not server or not server.api_url or not server.api_key:
         return
+    expected_epoch = getattr(server, "xray_instance_epoch", None)
 
     async def _runner() -> None:
         await _deprovision_old_node_safe(
@@ -167,6 +181,7 @@ def _dispatch_deprovision(
             server.api_key,
             client_uuid=client_uuid,
             version=version,
+            expected_node_epoch=expected_epoch,
         )
 
     if session is not None and hasattr(session, "info") and isinstance(session.info, dict):
@@ -241,17 +256,13 @@ class WhiteInternetService:
         context: str,
         reason: str,
         sync_remaining: bool = True,
-        clear_active_revocations: bool = False,
         bump_version: bool = True,
     ) -> None:
-        """Persist pending WI UUID revocations and queue ru_hub revocation + optional inline sync."""
+        """Queue immediate ru_hub revocation + optional inline sync (offline hubs converge via inventory drift)."""
         clean_uuids = list(dict.fromkeys(str(u) for u in uuids if u))
         if not clean_uuids:
             return
         wi_sub = await white_internet_repo.get_subscription_with_lock(session, wi_sub.id) or wi_sub
-        await white_internet_repo.add_pending_revocation_uuids(session, wi_sub.id, clean_uuids)
-        if clear_active_revocations:
-            await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
 
         now = now_utc()
         if bump_version:
@@ -613,7 +624,6 @@ class WhiteInternetService:
             sub.traffic_downlink_bytes = 0
             sub.traffic_overage_bytes = 0
             sub.desired_version = (existing.desired_version or 1) + 1
-            await white_internet_repo.clear_active_pending_revocations(session, sub)
         else:
             sub = await white_internet_repo.create_white_internet_subscription(
                 session,
@@ -1619,9 +1629,6 @@ class WhiteInternetService:
         hubs = await servers_repo.get_wi_revocation_ru_hubs(session)
         for sub in deactivated:
             target_uuids = sorted({sub.uuid, *[str(u) for u in dev_uuids if u]})
-            await white_internet_repo.add_pending_revocation_uuids(
-                session, sub.id, target_uuids
-            )
             for hub_server in hubs:
                 for target_uuid in target_uuids:
                     _dispatch_deprovision(
@@ -1723,7 +1730,6 @@ class WhiteInternetService:
             locked_wi.status = WhiteInternetStatus.ACTIVE
             locked_wi.status_reason = None
             locked_wi.desired_version = (locked_wi.desired_version or 1) + 1
-            await white_internet_repo.clear_active_pending_revocations(session, locked_wi)
             await session.flush()
             return locked_wi, True
 
@@ -1753,7 +1759,6 @@ class WhiteInternetService:
                 "changed": False,
                 "before_limit": before_limit,
                 "transitioned_to_exhausted": False,
-                "displaced_uuids": [],
             }
 
         wi_sub.device_limit = new_device_limit
@@ -1767,16 +1772,6 @@ class WhiteInternetService:
         max_extra = max(0, max_quota_allowed + used_quota - (wi_sub.base_traffic_bytes or 0))
         if (wi_sub.extra_traffic_bytes or 0) > max_extra:
             wi_sub.extra_traffic_bytes = max_extra
-
-        displaced_uuids: list[str] = []
-        if new_device_limit < before_limit:
-            displaced_uuids = await white_internet_repo.collect_displaced_wi_device_uuids(
-                session, user_id, new_device_limit
-            )
-            if displaced_uuids:
-                await white_internet_repo.add_pending_revocation_uuids(
-                    session, wi_sub.id, displaced_uuids
-                )
 
         total_quota = (wi_sub.base_traffic_bytes or 0) + (wi_sub.extra_traffic_bytes or 0)
         transitioned_to_exhausted = False
@@ -1795,17 +1790,12 @@ class WhiteInternetService:
         ):
             wi_sub.status = WhiteInternetStatus.ACTIVE
             wi_sub.status_reason = None
-            await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
-        elif wi_sub.status == WhiteInternetStatus.ACTIVE:
-            if new_device_limit > before_limit:
-                await white_internet_repo.clear_active_pending_revocations(session, wi_sub)
 
         await session.flush()
         return {
             "changed": True,
             "before_limit": before_limit,
             "transitioned_to_exhausted": transitioned_to_exhausted,
-            "displaced_uuids": displaced_uuids,
         }
 
     @staticmethod
