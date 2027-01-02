@@ -54,7 +54,7 @@ from services.order_notifications import (
     mark_notified,
     mark_referrer_notified,
 )
-from utils.datetime_helpers import now_utc
+from utils.datetime_helpers import format_datetime_msk, now_utc
 from utils.telegram import EFFECT_CONFETTI, EFFECT_FIRE, is_terminal_telegram_error, safe_send_message
 
 logger = logging.getLogger(__name__)
@@ -827,7 +827,7 @@ async def send_rich_refund_admin_alert(
                         select(VlessSubscription).where(VlessSubscription.user_id == int(user_id))
                     )
                     if vless_sub and vless_sub.expires_at:
-                        exp_str = vless_sub.expires_at.strftime("%d.%m.%Y %H:%M")
+                        exp_str = format_datetime_msk(vless_sub.expires_at, "%d.%m.%Y %H:%M МСК")
                         state_lbl = "активен" if vless_sub.expires_at > now else "истёк"
                         std_line = f"{state_lbl}, до {exp_str} ({vless_sub.device_limit or 0} устр.)"
 
@@ -838,7 +838,7 @@ async def send_rich_refund_admin_alert(
                         .limit(1)
                     )
                     if wi_sub:
-                        exp_str = wi_sub.expires_at.strftime("%d.%m.%Y %H:%M") if wi_sub.expires_at else "—"
+                        exp_str = format_datetime_msk(wi_sub.expires_at, "%d.%m.%Y %H:%M МСК") if wi_sub.expires_at else "—"
                         total_b = (wi_sub.base_traffic_bytes or 0) + (wi_sub.extra_traffic_bytes or 0)
                         used_b = max(0, (wi_sub.traffic_used_bytes or 0) - (wi_sub.traffic_overage_bytes or 0))
                         rem_gb = max(0, total_b - used_b) / (1024**3)

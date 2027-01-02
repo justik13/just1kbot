@@ -53,7 +53,7 @@ from services.promo_discount import (
     load_promo_discount_config,
     normalize_promo_snapshot,
 )
-from utils.datetime_helpers import is_permanent_subscription, now_utc
+from utils.datetime_helpers import format_datetime_msk, is_permanent_subscription, now_utc
 
 logger = logging.getLogger(__name__)
 
@@ -1398,7 +1398,7 @@ class OrderService:
         vless_sub.pending_from = vless_sub.expires_at
         await session.flush()
 
-        date_str = vless_sub.pending_from.strftime("%d.%m.%Y")
+        date_str = format_datetime_msk(vless_sub.pending_from, "%d.%m.%Y")
         return {
             "ok": True,
             "pending_device_limit": vless_sub.pending_device_limit,

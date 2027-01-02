@@ -896,9 +896,6 @@ async def discover_and_add_node(
                 server.extra_data = dict(extra)
                 from sqlalchemy.orm.attributes import flag_modified
                 flag_modified(server, "extra_data")
-            from services.server_status_service import hide_new_exit_in_legacy_status_config
-
-            await hide_new_exit_in_legacy_status_config(s, int(server.id), updated_by=admin_id)
         if isinstance(health_data, dict) and health_data.get("status") == "ok":
             server.last_successful_check = now_utc()
             if health_data.get("node_epoch"):
@@ -1261,26 +1258,11 @@ async def update_node_settings(
                 ):
                     tx_b = max(0, _safe_int(extra.get("host_monthly_tx_bytes"), 0))
                     rx_b = max(0, _safe_int(extra.get("host_monthly_rx_bytes"), 0))
-                    expected_prev = _raw_for_mode(tx_b, rx_b, prev_mode)
                     norm_m = extra["hosting_traffic_mode"]
                     new_raw = _raw_for_mode(tx_b, rx_b, norm_m)
                     raw_offset = extra.get("host_traffic_offset_bytes")
-                    if raw_offset is not None:
-                        offset_b = _safe_int(raw_offset, 0)
-                        extra["host_monthly_traffic_bytes"] = max(0, new_raw + offset_b)
-                    else:
-                        cur_monthly = extra.get("host_monthly_traffic_bytes")
-                        if cur_monthly is None:
-                            extra["host_monthly_traffic_bytes"] = new_raw
-                        else:
-                            cur_monthly_int = max(0, _safe_int(cur_monthly, expected_prev))
-                            if cur_monthly_int != expected_prev:
-                                # One-time migration from legacy implicit calibration offset (e.g. prod id=26).
-                                offset_b = cur_monthly_int - expected_prev
-                                extra["host_traffic_offset_bytes"] = offset_b
-                                extra["host_monthly_traffic_bytes"] = max(0, new_raw + offset_b)
-                            else:
-                                extra["host_monthly_traffic_bytes"] = new_raw
+                    offset_b = _safe_int(raw_offset, 0) if raw_offset is not None else 0
+                    extra["host_monthly_traffic_bytes"] = max(0, new_raw + offset_b)
             if host_used_gb is not None:
                 eff_reset_day = get_server_hosting_reset_day(extra)
                 curr_cycle = get_hosting_billing_cycle(now_utc(), eff_reset_day)
@@ -1295,7 +1277,6 @@ async def update_node_settings(
                     extra["host_traffic_offset_bytes"] = used_bytes
                     extra.pop("host_last_tx_bytes", None)
                     extra.pop("host_last_rx_bytes", None)
-                    extra.pop("host_last_raw_bytes", None)
                 else:
                     tx_b = max(0, _safe_int(extra.get("host_monthly_tx_bytes"), 0))
                     rx_b = max(0, _safe_int(extra.get("host_monthly_rx_bytes"), 0))
@@ -1308,7 +1289,6 @@ async def update_node_settings(
                         # Drop host_last_* baselines on inactive nodes so re-enabling later doesn't jump with downtime traffic.
                         extra.pop("host_last_tx_bytes", None)
                         extra.pop("host_last_rx_bytes", None)
-                        extra.pop("host_last_raw_bytes", None)
             if any(
                 v is not None
                 for v in (
