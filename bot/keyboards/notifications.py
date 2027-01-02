@@ -53,7 +53,7 @@ def get_pre_expiry_keyboard() -> InlineKeyboardMarkup:
 
 
 def get_pre_expiry_autorenew_ok_keyboard() -> InlineKeyboardMarkup:
-    return get_action_notification_keyboard(texts.BTN_OPEN_CABINET, tab="tariffs")
+    return get_action_notification_keyboard(texts.BTN_OPEN_TARIFFS, tab="tariffs")
 
 
 def get_post_expiry_keyboard() -> InlineKeyboardMarkup:
@@ -80,7 +80,7 @@ def get_referral_bonus_keyboard() -> InlineKeyboardMarkup:
 
 
 def get_referral_onboarding_keyboard() -> InlineKeyboardMarkup:
-    return get_action_notification_keyboard(texts.BTN_OPEN_CABINET, tab="more")
+    return get_action_notification_keyboard(texts.BTN_OPEN_REFERRALS, tab="more")
 
 
 def get_broadcast_action_keyboard(

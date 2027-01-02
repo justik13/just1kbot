@@ -17,10 +17,16 @@ from aiogram.exceptions import TelegramForbiddenError
 from sqlalchemy import String, and_, cast, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from bot import texts
 from bot.keyboards.notifications import (
     get_action_notification_keyboard,
     get_bonus_credited_keyboard,
 )
+from bot.keyboards.rich_notifications import (
+    build_mass_bonus_rich_blocks,
+    build_mass_extend_rich_blocks,
+)
+from bot.keyboards.rich_ui import send_rich_or_html
 from config.enums import AccountLedgerEntryType, AdminAuditAction, OrderServiceType, OrderStatus
 from database.connection import session_scope
 from database.models import (
@@ -89,7 +95,7 @@ async def send_direct_message(
             bot,
             tg_id,
             clean_text,
-            reply_markup=get_action_notification_keyboard("Открыть приложение", tab="connect"),
+            reply_markup=get_action_notification_keyboard(texts.BTN_OPEN_CABINET, tab="connect"),
             parse_mode="HTML",
             raise_forbidden=True,
         )
@@ -134,9 +140,10 @@ async def _run_mass_bonus_worker(
     failed = 0
     reason_safe = html.escape(reason) if reason else "Начисление от администратора"
     notify_text = (
-        f"<b>Вам начислен бонус +{amount_rub} ₽</b>\n\n"
+        f"<b>Начислен бонус +{amount_rub} ₽</b>\n\n"
         f"Комментарий: {reason_safe}"
     )
+    notify_blocks = build_mass_bonus_rich_blocks(amount_rub=amount_rub, reason=reason)
 
     for uid, tg_id, is_blocked in targets:
         try:
@@ -165,12 +172,13 @@ async def _run_mass_bonus_worker(
         if notify_users and bot is not None and not is_blocked:
             try:
                 await broadcast_send_limiter.acquire()
-                await safe_send_message(
+                await send_rich_or_html(
                     bot,
                     tg_id,
-                    notify_text,
-                    reply_markup=get_bonus_credited_keyboard(),
-                    parse_mode="HTML",
+                    banner_name=None,
+                    blocks=notify_blocks,
+                    fallback_html=notify_text,
+                    fallback_markup=get_bonus_credited_keyboard(),
                     raise_forbidden=True,
                 )
                 notified += 1
@@ -274,13 +282,15 @@ async def _run_mass_extend_worker(
     notified = 0
     failed = 0
     scope_label = (
-        "Белый Интернет" if service_scope == "white_internet" else "Стандартный доступ"
+        "Белый интернет" if service_scope == "white_internet" else "Стандарт"
     )
     reason_safe = html.escape(reason) if reason else "Продление от администратора"
     notify_text = (
-        f"<b>Ваша подписка ({scope_label}) продлена на +{days} дн.</b>\n\n"
+        f"<b>{scope_label}: подписка продлена</b>\n\n"
+        f"Добавлено: <b>+{days} дн.</b>\n"
         f"Комментарий: {reason_safe}"
     )
+    notify_blocks = build_mass_extend_rich_blocks(scope_label=scope_label, days=days, reason=reason)
 
     for uid, tg_id, is_blocked in targets:
         did_extend = False
@@ -328,12 +338,13 @@ async def _run_mass_extend_worker(
         if notify_users and bot is not None and not is_blocked:
             try:
                 await broadcast_send_limiter.acquire()
-                await safe_send_message(
+                await send_rich_or_html(
                     bot,
                     tg_id,
-                    notify_text,
-                    reply_markup=get_action_notification_keyboard("Открыть кабинет", tab="connect"),
-                    parse_mode="HTML",
+                    banner_name=None,
+                    blocks=notify_blocks,
+                    fallback_html=notify_text,
+                    fallback_markup=get_action_notification_keyboard(texts.BTN_OPEN_CABINET, tab="connect"),
                     raise_forbidden=True,
                 )
                 notified += 1

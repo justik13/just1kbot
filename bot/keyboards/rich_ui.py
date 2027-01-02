@@ -57,6 +57,7 @@ from bot.keyboards.start import (
 )
 from utils.datetime_helpers import format_datetime_msk, parse_iso_datetime, to_msk
 from utils.telegram import (
+    _is_message_effect_error,
     is_terminal_telegram_error,
     safe_send_message,
     sanitize_reply_markup,
@@ -90,6 +91,21 @@ _BANNER_LEVEL_ICONS = {
     "warn": "🛠",
     "info": "ℹ️",
 }
+
+
+def format_balance_summary(real_rub: int, bonus_rub: int, debt_rub: int = 0) -> str:
+    """Format compact single-line wallet balance matching the /start profile table."""
+    real_val = max(0, int(real_rub or 0))
+    bonus_val = max(0, int(bonus_rub or 0))
+    debt_val = max(0, int(debt_rub or 0))
+    total_val = real_val + bonus_val
+    if debt_val > 0:
+        return f"{total_val}\u00a0₽ (долг {debt_val}\u00a0₽)"
+    if real_val > 0 and bonus_val > 0:
+        return f"{total_val}\u00a0₽ ({real_val}\u00a0₽ осн. · {bonus_val}\u00a0₽ бон.)"
+    if bonus_val > 0:
+        return f"{total_val}\u00a0₽ (бонусы)"
+    return f"{total_val}\u00a0₽"
 
 
 def _cell(value: Any, *, header: bool = False, align: str = "left") -> RichBlockTableCell:
@@ -527,15 +543,24 @@ async def send_rich_or_html(
     blocks: list[Any],
     fallback_html: str,
     fallback_markup: InlineKeyboardMarkup | None,
+    message_effect_id: str | None = None,
+    raise_forbidden: bool = False,
 ) -> int | None:
     """Send a RichMessage (reusing cached banner file_id), falling back to HTML on API rejection."""
     bot_id = getattr(bot, "id", None)
-    if bot is not None:
+    effect_to_send = message_effect_id
+    if bot is not None and blocks:
         for attempt in range(2):
             rich_msg, used_cached = _with_banner(bot_id, banner_name, blocks)
             try:
+                send_kwargs: dict[str, Any] = {
+                    "chat_id": chat_id,
+                    "rich_message": rich_msg,
+                }
+                if effect_to_send:
+                    send_kwargs["message_effect_id"] = effect_to_send
                 sent = await send_with_resilience(
-                    lambda rm=rich_msg: bot.send_rich_message(chat_id=chat_id, rich_message=rm),
+                    lambda kw=send_kwargs: bot.send_rich_message(**kw),
                     chat_id=chat_id,
                     context="send_rich_message",
                 )
@@ -543,6 +568,8 @@ async def send_rich_or_html(
                 return getattr(sent, "message_id", None)
             except TelegramForbiddenError:
                 logger.info("Cannot send rich message: bot was blocked by chat %s", chat_id)
+                if raise_forbidden:
+                    raise
                 return None
             except (TelegramRetryAfter, TelegramNetworkError, asyncio.TimeoutError, TelegramServerError) as net_exc:
                 logger.warning(
@@ -554,7 +581,12 @@ async def send_rich_or_html(
             except TelegramBadRequest as exc:
                 if is_terminal_telegram_error(exc):
                     logger.info("Cannot send rich message: terminal error for chat %s: %s", chat_id, exc)
+                    if raise_forbidden:
+                        raise
                     return None
+                if attempt == 0 and effect_to_send and _is_message_effect_error(exc):
+                    effect_to_send = None
+                    continue
                 if attempt == 0 and used_cached and bot_id is not None and banner_name and _is_bad_file_id_error(exc):
                     _BANNER_FILE_IDS.pop((bot_id, banner_name), None)
                     continue
@@ -564,7 +596,14 @@ async def send_rich_or_html(
                 logger.warning("send_rich_message failed; falling back to HTML: %s", exc)
                 break
 
-    return await safe_send_message(bot, chat_id, fallback_html, reply_markup=fallback_markup)
+    return await safe_send_message(
+        bot,
+        chat_id,
+        fallback_html,
+        reply_markup=fallback_markup,
+        message_effect_id=effect_to_send,
+        raise_forbidden=raise_forbidden,
+    )
 
 
 async def edit_rich_or_html(

@@ -21,11 +21,13 @@ from bot.keyboards.notifications import (
     get_action_notification_keyboard,
     get_referral_onboarding_keyboard,
 )
+from bot.keyboards.rich_notifications import build_referral_onboarding_rich_blocks
 from bot.keyboards.rich_ui import (
     build_fallback_rich_blocks,
     build_servers_status_rich_blocks,
     build_start_rich_blocks,
     edit_rich_or_html,
+    format_balance_summary,
     send_rich_or_html,
 )
 from bot.keyboards.start import (
@@ -217,17 +219,8 @@ async def _build_start_profile_context(session, db_user) -> dict:
     real_rub = int(bal.real_available)
     bonus_rub = int(bal.bonus_available)
     debt_rub = int(bal.debt)
-    if debt_rub > 0:
-        balance_line = f"• Баланс: <b>{total_rub} ₽</b> (долг: <b>{debt_rub} ₽</b>)"
-        balance_row = f"{total_rub}\u00a0₽ (долг {debt_rub}\u00a0₽)"
-    else:
-        balance_line = f"• Баланс: <b>{total_rub} ₽</b> (осн. {real_rub} ₽ · бонусы {bonus_rub} ₽)"
-        if real_rub > 0 and bonus_rub > 0:
-            balance_row = f"{total_rub}\u00a0₽ ({real_rub}\u00a0₽ осн. · {bonus_rub}\u00a0₽ бон.)"
-        elif bonus_rub > 0:
-            balance_row = f"{total_rub}\u00a0₽ (бонусы)"
-        else:
-            balance_row = f"{total_rub}\u00a0₽"
+    balance_row = format_balance_summary(real_rub, bonus_rub, debt_rub)
+    balance_line = f"• Баланс: <b>{balance_row}</b>"
     profile_block = (
         "<b>Ваш профиль:</b>\n"
         f"{balance_line}\n"
@@ -455,18 +448,29 @@ async def cmd_start(message: Message) -> None:
             if db_user.username
             else safe(db_user.first_name or f"ID {db_user.telegram_id}")
         )
+        effective_rate_pct = referrer_rate_pct if referrer_rate_pct is not None else 15
         notify_text = texts.REFERRAL_ONBOARDING_NOTIFICATION.format(
             referred_user=referred_label,
-            rate_pct=referrer_rate_pct if referrer_rate_pct is not None else 15,
+            rate_pct=effective_rate_pct,
+        )
+        plain_referred = (
+            f"@{db_user.username}"
+            if db_user.username
+            else (db_user.first_name or f"ID {db_user.telegram_id}")
         )
 
         async def _send_onboarding_push() -> None:
             try:
-                await safe_send_message(
+                await send_rich_or_html(
                     bot_inst,
                     ref_tg_id,
-                    notify_text,
-                    reply_markup=get_referral_onboarding_keyboard(),
+                    banner_name=None,
+                    blocks=build_referral_onboarding_rich_blocks(
+                        referred_user=plain_referred,
+                        rate_pct=effective_rate_pct,
+                    ),
+                    fallback_html=notify_text,
+                    fallback_markup=get_referral_onboarding_keyboard(),
                     message_effect_id=EFFECT_LIKE,
                 )
             except Exception as exc:

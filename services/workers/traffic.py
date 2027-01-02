@@ -8,6 +8,8 @@ from bot.keyboards.notifications import (
     get_action_notification_keyboard,
     get_admin_user_keyboard,
 )
+from bot.keyboards.rich_notifications import build_wi_traffic_alert_rich_blocks
+from bot.keyboards.rich_ui import send_rich_or_html
 from bot.texts.runtime.alerts import ALERT_TRAFFIC_OVERUSAGE
 from cachetools import TTLCache
 from sqlalchemy import case, func, select, update
@@ -225,16 +227,17 @@ async def _send_wi_exhausted_alerts(bot: Bot | None, exhausted_users: list[int])
             continue
 
         alert_text = texts.WL_TRAFFIC_EXHAUSTED_ALERT
-        reply_markup = get_action_notification_keyboard("Открыть тарифы", tab="tariffs")
+        reply_markup = get_action_notification_keyboard(texts.BTN_OPEN_TARIFFS, tab="tariffs")
         for attempt in range(3):
             try:
                 await transactional_send_limiter.acquire()
-                await safe_send_message(
+                await send_rich_or_html(
                     bot,
-                    chat_id=telegram_id,
-                    text=alert_text,
-                    reply_markup=reply_markup,
-                    parse_mode="HTML",
+                    telegram_id,
+                    banner_name=None,
+                    blocks=build_wi_traffic_alert_rich_blocks(exhausted=True),
+                    fallback_html=alert_text,
+                    fallback_markup=reply_markup,
                     raise_forbidden=True,
                 )
                 break
@@ -283,12 +286,13 @@ async def _send_wi_90p_alerts(bot: Bot | None, warn_users: list[tuple[int, int, 
                 try:
                     alert_text = texts.WL_TRAFFIC_90P_ALERT
                     await transactional_send_limiter.acquire()
-                    await safe_send_message(
+                    await send_rich_or_html(
                         bot,
-                        chat_id=telegram_id,
-                        text=alert_text,
-                        reply_markup=get_action_notification_keyboard("Открыть тарифы", tab="tariffs"),
-                        parse_mode="HTML",
+                        telegram_id,
+                        banner_name=None,
+                        blocks=build_wi_traffic_alert_rich_blocks(exhausted=False),
+                        fallback_html=alert_text,
+                        fallback_markup=get_action_notification_keyboard(texts.BTN_OPEN_TARIFFS, tab="tariffs"),
                         raise_forbidden=True,
                     )
                     async with session_scope() as session:

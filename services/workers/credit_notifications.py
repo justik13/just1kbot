@@ -40,10 +40,22 @@ from bot.keyboards.notifications import (
     get_admin_refund_alert_keyboard,
     get_referral_bonus_keyboard,
 )
+from bot.keyboards.rich_notifications import (
+    build_purchase_rich_blocks,
+    build_referral_bonus_rich_blocks,
+    build_topup_rich_blocks,
+)
+from bot.keyboards.rich_ui import format_balance_summary, send_rich_or_html
 from config.constants import WORKER_ERROR_SLEEP_INTERVAL
 from config.settings import get_settings
 from database.connection import session_scope
-from database.models import AccountLedgerEntry, Order, User
+from database.models import (
+    AccountLedgerEntry,
+    Order,
+    User,
+    VlessSubscription,
+    WhiteInternetSubscription,
+)
 from database.repositories.account_ledger_repo import get_account_balance
 from services.order_notifications import (
     LATE_NOTIFY_ATTEMPTS_KEY,
@@ -54,7 +66,7 @@ from services.order_notifications import (
     mark_notified,
     mark_referrer_notified,
 )
-from utils.datetime_helpers import format_datetime_msk, now_utc
+from utils.datetime_helpers import format_datetime_msk, is_permanent_subscription, now_utc
 from utils.telegram import EFFECT_CONFETTI, EFFECT_FIRE, is_terminal_telegram_error, safe_send_message
 
 logger = logging.getLogger(__name__)
@@ -167,7 +179,27 @@ async def deliver_pending_credit_notifications(bot: Bot) -> int:
     return delivered
 
 
-def _format_credit_push_text(
+async def _load_sub_expires_at(session, user_id: int, service_type: str):
+    """Fetch current expiration datetime for Standard or White Internet receipt."""
+    if service_type == "standard":
+        dt = await session.scalar(
+            select(VlessSubscription.expires_at).where(VlessSubscription.user_id == user_id)
+        )
+    elif service_type == "white_internet":
+        dt = await session.scalar(
+            select(WhiteInternetSubscription.expires_at)
+            .where(WhiteInternetSubscription.user_id == user_id)
+            .order_by(WhiteInternetSubscription.id.desc())
+            .limit(1)
+        )
+    else:
+        return None
+    if dt is not None and (is_permanent_subscription(dt) or dt <= now_utc()):
+        return None
+    return dt
+
+
+def _build_credit_push_payload(
     service_type: str,
     *,
     device_limit: int | None,
@@ -175,39 +207,41 @@ def _format_credit_push_text(
     operation_kind: str | None = None,
     traffic_bytes: int = 0,
     duration_days: int,
+    expires_at=None,
     amount_rub: int | Decimal,
     real_available: int,
     bonus_available: int,
+    debt_rub: int = 0,
     auto_purchase_status: str | None = None,
     auto_purchase_error: str | None = None,
-) -> str:
-    """Build push notification text for a credited topup or tariff order."""
+) -> tuple[str, list[Any], bool]:
+    """Build (fallback_html, rich_blocks, is_ap_error) for a credited order push."""
+    bal_summary = format_balance_summary(real_available, bonus_available, debt_rub)
     if service_type == "topup":
-        if auto_purchase_status in ("insufficient_balance", "failed"):
+        is_ap_error = auto_purchase_status in ("insufficient_balance", "failed")
+        if is_ap_error:
             err_line = (
                 f"\nПричина: {html.escape(str(auto_purchase_error))}"
                 if auto_purchase_error
                 else ""
             )
-            bonus_line = (
-                f"\nБонусы: <b>{bonus_available} ₽</b>"
-                if bonus_available > 0
-                else ""
+            text = (
+                f"<b>Баланс пополнен на {int(amount_rub)} ₽</b>\n\n"
+                f"Деньги на счёте, тариф не подключился сам.{err_line}\n\n"
+                f"Баланс: <b>{bal_summary}</b>"
             )
-            return (
-                f"✅ Баланс пополнен на <b>{int(amount_rub)} ₽</b>.\n\n"
-                f"Деньги на счёте, но тариф не активировался автоматически.{err_line}\n\n"
-                + texts.BALANCE_BALANCE.format(
-                    int_snapshot_real_available=real_available
-                )
-                + bonus_line
-            )
-        return (
-            f"{texts.TOPUP_CREDITED_NOTICE}\n\n"
-            + texts.BALANCE_BALANCE.format(
-                int_snapshot_real_available=real_available
-            )
+        else:
+            text = f"{texts.TOPUP_CREDITED_NOTICE}\n\nБаланс: <b>{bal_summary}</b>"
+        blocks = build_topup_rich_blocks(
+            amount_rub=int(amount_rub),
+            real_available=real_available,
+            bonus_available=bonus_available,
+            debt_rub=debt_rub,
+            auto_purchase_error=str(auto_purchase_error) if auto_purchase_error else None,
+            auto_purchase_failed=is_ap_error,
         )
+        return text, blocks, is_ap_error
+
     op_lower = str(operation_kind or "").lower()
     is_renewal = op_lower in {"renew", "renewal"}
     if service_type == "white_internet":
@@ -235,20 +269,36 @@ def _format_credit_push_text(
         else:
             operation = texts.PURCHASE_COMPLETED
     duration_text = f"{duration_days} дн." if duration_days > 0 else "до конца текущего срока"
-    return texts.PAYMENT_PURCHASE_SUCCESS_CARD.format(
+    expiry_line = (
+        f"\nДействует до: <b>{format_datetime_msk(expires_at, '%d.%m.%Y %H:%M МСК')}</b>"
+        if expires_at is not None
+        else ""
+    )
+    text = texts.PAYMENT_PURCHASE_SUCCESS_CARD.format(
         operation_title=operation,
         tariff_name=tariff_name,
         duration_text=duration_text,
+        expiry_line=expiry_line,
         charged=int(amount_rub),
-        real_balance=real_available,
-        bonus_balance=bonus_available,
+        balance_summary=bal_summary,
     )
+    blocks = build_purchase_rich_blocks(
+        operation_title=operation,
+        tariff_name=tariff_name,
+        duration_text=duration_text,
+        expires_at=expires_at,
+        charged_rub=int(amount_rub),
+        real_available=real_available,
+        bonus_available=bonus_available,
+        debt_rub=debt_rub,
+    )
+    return text, blocks, False
 
 
 def _build_credit_push_keyboard(effective_service_type: str):
     """Build Mini App deep-link keyboard matching credit push content."""
     if effective_service_type == "topup":
-        return get_action_notification_keyboard(texts.BTN_OPEN_CABINET, tab="tariffs")
+        return get_action_notification_keyboard(texts.BTN_OPEN_TARIFFS, tab="tariffs")
     return get_action_notification_keyboard(texts.BTN_MINIAPP_CONNECT, tab="connect")
 
 
@@ -269,29 +319,35 @@ async def notify_order_credited(
         if order.service_type == "topup" and ap_status == "completed" and ap_summary:
             effective_service = str(ap_summary.get("service_type") or "standard")
             raw_charged = ap_summary.get("charged_rub")
-            text = _format_credit_push_text(
+            sub_expires_at = await _load_sub_expires_at(session, user.id, effective_service)
+            text, rich_blocks, is_ap_error = _build_credit_push_payload(
                 effective_service,
                 device_limit=ap_summary.get("device_limit"),
                 is_tariff_change=False,
                 operation_kind=ap_summary.get("operation"),
                 traffic_bytes=int(ap_summary.get("traffic_bytes") or 0),
                 duration_days=int(ap_summary.get("duration_days") or 0),
+                expires_at=sub_expires_at,
                 amount_rub=raw_charged if raw_charged is not None else (order.amount_rub or 0),
                 real_available=int(balance.real_available),
                 bonus_available=int(balance.bonus_available),
+                debt_rub=int(balance.debt),
             )
         else:
             effective_service = order.service_type
-            text = _format_credit_push_text(
+            sub_expires_at = await _load_sub_expires_at(session, user.id, effective_service)
+            text, rich_blocks, is_ap_error = _build_credit_push_payload(
                 order.service_type,
                 device_limit=order.device_limit,
                 is_tariff_change=bool(meta.get("is_tariff_change")),
                 operation_kind=meta.get("operation"),
                 traffic_bytes=order.traffic_bytes or 0,
                 duration_days=order.duration_days or 0,
+                expires_at=sub_expires_at,
                 amount_rub=order.amount_rub or 0,
                 real_available=int(balance.real_available),
                 bonus_available=int(balance.bonus_available),
+                debt_rub=int(balance.debt),
                 auto_purchase_status=str(ap_status) if ap_status else None,
                 auto_purchase_error=(
                     str(meta.get("auto_purchase_error"))
@@ -299,12 +355,13 @@ async def notify_order_credited(
                     else None
                 ),
             )
-        is_ap_error = order.service_type == "topup" and ap_status in ("insufficient_balance", "failed")
-        sent_id = await safe_send_message(
+        sent_id = await send_rich_or_html(
             bot,
             user.telegram_id,
-            text,
-            reply_markup=_build_credit_push_keyboard(effective_service),
+            banner_name=None,
+            blocks=rich_blocks,
+            fallback_html=text,
+            fallback_markup=_build_credit_push_keyboard(effective_service),
             message_effect_id=None if is_ap_error else EFFECT_CONFETTI,
         )
         return sent_id is not None
@@ -326,6 +383,7 @@ async def _send_late_push(
     telegram_id: int,
     real_available: int,
     bonus_available: int,
+    debt_rub: int = 0,
 ) -> NotifyResult:
     """Compact proactive push for a credited order (no DB access).
 
@@ -334,28 +392,28 @@ async def _send_late_push(
     Returns True only when Telegram accepted the message.
     """
     try:
-        text = _format_credit_push_text(
+        text, rich_blocks, is_ap_error = _build_credit_push_payload(
             service_type,
             device_limit=fields["device_limit"],
             is_tariff_change=bool(fields["is_tariff_change"]),
             operation_kind=fields.get("operation"),
             traffic_bytes=int(fields.get("traffic_bytes") or 0),
             duration_days=fields["duration_days"],
+            expires_at=fields.get("expires_at"),
             amount_rub=fields["amount_rub"],
             real_available=real_available,
             bonus_available=bonus_available,
+            debt_rub=debt_rub,
             auto_purchase_status=fields.get("auto_purchase_status"),
             auto_purchase_error=fields.get("auto_purchase_error"),
         )
-        is_ap_error = service_type == "topup" and fields.get("auto_purchase_status") in (
-            "insufficient_balance",
-            "failed",
-        )
-        sent_id = await safe_send_message(
+        sent_id = await send_rich_or_html(
             bot,
             telegram_id,
-            text,
-            reply_markup=_build_credit_push_keyboard(service_type),
+            banner_name=None,
+            blocks=rich_blocks,
+            fallback_html=text,
+            fallback_markup=_build_credit_push_keyboard(service_type),
             message_effect_id=None if is_ap_error else EFFECT_CONFETTI,
             raise_forbidden=True,
         )
@@ -405,11 +463,20 @@ async def _send_referrer_push(bot: Bot, referrer: dict) -> NotifyResult:
                 bonus=bonus
             )
 
-        sent_id = await safe_send_message(
+        rich_blocks = build_referral_bonus_rich_blocks(
+            bonus_rub=bonus,
+            rate_pct=rate_pct,
+            bonus_balance=bonus_balance,
+            tier_name=new_tier_name if tier_upgraded else None,
+            new_rate_pct=new_rate_pct if tier_upgraded else None,
+        )
+        sent_id = await send_rich_or_html(
             bot,
             referrer["telegram_id"],
-            text,
-            reply_markup=get_referral_bonus_keyboard(),
+            banner_name=None,
+            blocks=rich_blocks,
+            fallback_html=text,
+            fallback_markup=get_referral_bonus_keyboard(),
             message_effect_id=EFFECT_FIRE,
             raise_forbidden=True,
         )
@@ -471,6 +538,7 @@ async def _deliver_one(bot: Bot, order_id) -> bool:
             owner["telegram_id"],
             owner["real_available"],
             owner["bonus_available"],
+            owner.get("debt_rub", 0),
         )
         if owner is not None
         else None
@@ -542,10 +610,12 @@ async def _snapshot(order_id) -> dict | None:
                         if order.service_type == "topup" and ap_status == "completed" and ap_summary:
                             effective_service = str(ap_summary.get("service_type") or "standard")
                             raw_charged = ap_summary.get("charged_rub")
+                            sub_expires_at = await _load_sub_expires_at(session, user.id, effective_service)
                             fields_dict = {
                                 "id": order.id,
                                 "amount_rub": raw_charged if raw_charged is not None else (order.amount_rub or 0),
                                 "duration_days": int(ap_summary.get("duration_days") or 0),
+                                "expires_at": sub_expires_at,
                                 "device_limit": ap_summary.get("device_limit"),
                                 "traffic_bytes": int(ap_summary.get("traffic_bytes") or 0),
                                 "context": owner_meta.get("context"),
@@ -556,10 +626,12 @@ async def _snapshot(order_id) -> dict | None:
                             }
                         else:
                             effective_service = order.service_type
+                            sub_expires_at = await _load_sub_expires_at(session, user.id, effective_service)
                             fields_dict = {
                                 "id": order.id,
                                 "amount_rub": order.amount_rub or 0,
                                 "duration_days": int(order.duration_days or 0),
+                                "expires_at": sub_expires_at,
                                 "device_limit": order.device_limit,
                                 "traffic_bytes": order.traffic_bytes or 0,
                                 "context": owner_meta.get("context"),
@@ -579,6 +651,7 @@ async def _snapshot(order_id) -> dict | None:
                             "telegram_id": user.telegram_id,
                             "real_available": int(balance.real_available),
                             "bonus_available": int(balance.bonus_available),
+                            "debt_rub": int(balance.debt),
                         }
 
         referrer = None
