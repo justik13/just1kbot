@@ -45,8 +45,7 @@ from config.constants import (
 from database.connection import session_scope
 from database.models import Order, User, VlessSubscription
 from services.ny_event_service import maybe_send_ny_event_launch_notifications
-from utils.datetime_helpers import is_permanent_subscription, now_utc
-from utils.formatters import format_tg_time
+from utils.datetime_helpers import format_datetime_msk, is_permanent_subscription, now_utc
 from utils.rate_limiter import transactional_send_limiter
 from utils.telegram import is_terminal_telegram_error, safe_send_message
 
@@ -639,7 +638,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                                 push_text = NOTIFY_WI_AUTORENEWED.format(
                                     amount=res.get("charged_balance", int(due_rub)),
                                     devices=eff_limit,
-                                    date=format_tg_time(sub.expires_at) if sub.expires_at else "",
+                                    date=format_datetime_msk(sub.expires_at, "%d.%m.%Y %H:%M МСК") if sub.expires_at else "",
                                 )
             except Exception as exc:
                 if retry_key is not None:
@@ -802,7 +801,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                                 push_text = NOTIFY_STANDARD_AUTORENEWED.format(
                                     amount=res.get("charged_balance", due_rub),
                                     devices=std_limit,
-                                    date=format_tg_time(vless_sub.expires_at) if vless_sub.expires_at else "",
+                                    date=format_datetime_msk(vless_sub.expires_at, "%d.%m.%Y %H:%M МСК") if vless_sub.expires_at else "",
                                 )
             except Exception as exc:
                 if std_retry_key is not None:
@@ -1152,7 +1151,6 @@ async def _send_white_internet_notifications(
 
     from config.enums import WhiteInternetStatus
     from database.models import User, WhiteInternetSubscription
-    from utils.formatters import format_tg_time
     from bot.texts.runtime.notifications import (
         NOTIFY_WI_1D,
         NOTIFY_WI_2H,
@@ -1275,7 +1273,7 @@ async def _send_white_internet_notifications(
                 elif time_left <= timedelta(days=3) and not sub.notified_3d:
                     notify_type = "3d"
                     msg = NOTIFY_WI_3D.format(
-                        date=format_tg_time(sub.expires_at)
+                        date=format_datetime_msk(sub.expires_at, "%d.%m.%Y %H:%M МСК")
                     )
 
                 if not notify_type or not msg:
