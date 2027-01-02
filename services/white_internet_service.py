@@ -134,18 +134,31 @@ _effective_device_limit = white_internet_repo._effective_device_limit
 
 
 async def _deprovision_old_node_safe(
-    api_url: str, api_key: str, client_uuid: str, version: int
+    api_url: str,
+    api_key: str,
+    client_uuid: str,
+    version: int,
+    *,
+    expected_node_epoch: str | None = None,
 ) -> None:
     try:
         async with XrayNodeClient() as client:
-            await client.sync_client(
+            sync_res = await client.sync_client(
                 api_url,
                 api_key,
                 client_uuid=client_uuid,
                 is_active=False,
                 version=version,
+                expected_node_epoch=expected_node_epoch,
                 service="white_internet",
             )
+            if sync_res.result in (SyncResult.FENCED, SyncResult.FAILED):
+                logger.warning(
+                    "Deprovision %s on old hub node %s deferred to inventory reconcile: %s",
+                    sync_res.result.value,
+                    _sanitize_url(api_url),
+                    sync_res.error,
+                )
     except Exception as exc:
         logger.warning("Failed to deprovision old hub node %s: %s", _sanitize_url(api_url), exc)
 
@@ -160,6 +173,7 @@ def _dispatch_deprovision(
 ) -> None:
     if not server or not server.api_url or not server.api_key:
         return
+    expected_epoch = getattr(server, "xray_instance_epoch", None)
 
     async def _runner() -> None:
         await _deprovision_old_node_safe(
@@ -167,6 +181,7 @@ def _dispatch_deprovision(
             server.api_key,
             client_uuid=client_uuid,
             version=version,
+            expected_node_epoch=expected_epoch,
         )
 
     if session is not None and hasattr(session, "info") and isinstance(session.info, dict):
@@ -1759,12 +1774,6 @@ class WhiteInternetService:
         if (wi_sub.extra_traffic_bytes or 0) > max_extra:
             wi_sub.extra_traffic_bytes = max_extra
 
-        displaced_uuids: list[str] = []
-        if new_device_limit < before_limit:
-            displaced_uuids = await white_internet_repo.collect_displaced_wi_device_uuids(
-                session, user_id, new_device_limit
-            )
-
         total_quota = (wi_sub.base_traffic_bytes or 0) + (wi_sub.extra_traffic_bytes or 0)
         transitioned_to_exhausted = False
         if (
@@ -1788,7 +1797,6 @@ class WhiteInternetService:
             "changed": True,
             "before_limit": before_limit,
             "transitioned_to_exhausted": transitioned_to_exhausted,
-            "displaced_uuids": displaced_uuids,
         }
 
     @staticmethod

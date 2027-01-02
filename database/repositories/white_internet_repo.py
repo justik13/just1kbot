@@ -499,22 +499,6 @@ async def topup_quota_atomic(
     return pack_bytes
 
 
-async def collect_displaced_wi_device_uuids(
-    session: AsyncSession,
-    user_id: int,
-    new_device_limit: int,
-) -> list[str]:
-    """Return BI-eligible device UUIDs displaced beyond new_device_limit."""
-    from database.repositories import user_devices_repo
-
-    keep_limit = max(0, int(new_device_limit))
-    uid_int = int(user_id)
-    _, displaced_by_user = await user_devices_repo.partition_bi_device_uuids_by_users(
-        session, {uid_int: keep_limit}
-    )
-    return displaced_by_user.get(uid_int, [])
-
-
 async def record_wi_traffic_atomic(
     session: AsyncSession,
     subscription_id: int,

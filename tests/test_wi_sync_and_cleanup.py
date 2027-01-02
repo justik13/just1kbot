@@ -374,6 +374,7 @@ async def test_cleanup_wi_inventory_drift_revokes_orphaned_uuid():
         patch.object(cleanup, "_last_wi_inventory_sweep_by_server", {}),
         patch.object(cleanup, "_wi_inventory_fail_backoff", {}),
         patch.object(WhiteInternetService, "get_hub_nodes", AsyncMock(return_value=[hub])),
+        patch("database.repositories.servers_repo.get_wi_revocation_ru_hubs", AsyncMock(return_value=[hub])),
         patch.object(cleanup, "_collect_expected_active_wi_uuids", AsyncMock(return_value=set())),
         patch.object(cleanup, "_disable_orphaned_std_uuids_on_server", deprov_mock),
         patch("services.xray_node_client.XrayNodeClient", return_value=client_ctx),

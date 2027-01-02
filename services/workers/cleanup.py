@@ -368,6 +368,7 @@ async def _reconcile_service_inventory_drift(
     managed_inbounds_ok_fn,
     repair_missing_fn=None,
     service_member_fn=None,
+    repair_server_ids: set[int] | None = None,
 ) -> int:
     """Shared inventory drift reconciliation for a service ('vless' or 'white_internet')."""
     from services.xray_node_client import XrayNodeClient
@@ -463,7 +464,7 @@ async def _reconcile_service_inventory_drift(
                     node_healthy_uuids.add(cid)
 
             sweep_ok = True
-            if repair_missing_fn is not None:
+            if repair_missing_fn is not None and (repair_server_ids is None or server_id in repair_server_ids):
                 missing_uuids = expected_active_uuids - node_healthy_uuids
                 if missing_uuids:
                     try:
@@ -547,7 +548,7 @@ async def _reconcile_vless_inventory_drift() -> int:
 
     try:
         async with session_scope() as session:
-            servers = await VlessSubscriptionService.get_configured_vless_servers(session)
+            servers = await VlessSubscriptionService.get_revocation_target_servers(session)
             raw_targets = VlessSubscriptionService._extract_node_targets(servers)
     except Exception as exc:
         logger.warning("Standard inventory drift check aborted (failed to load servers): %s", exc)
@@ -786,10 +787,14 @@ async def _reconcile_wi_inventory_drift() -> int:
 
     try:
         async with session_scope() as session:
-            servers = await WhiteInternetService.get_hub_nodes(session)
+            from database.repositories import servers_repo
+
+            online_servers = await WhiteInternetService.get_hub_nodes(session)
+            repair_server_ids = {int(s.id) for s in online_servers if getattr(s, "id", None) is not None}
+            rev_servers = await servers_repo.get_wi_revocation_ru_hubs(session)
             targets = [
                 (s.id, s.api_url, s.api_key, (s.extra_data or {}).get("xhttp_locations", []))
-                for s in servers
+                for s in rev_servers
                 if s.api_url and s.api_key
             ]
     except Exception as exc:
@@ -843,6 +848,7 @@ async def _reconcile_wi_inventory_drift() -> int:
         managed_inbounds_ok_fn=_wi_managed_ok,
         repair_missing_fn=_repair_missing_wi,
         service_member_fn=_wi_has_any_inbound,
+        repair_server_ids=repair_server_ids,
     )
 
 

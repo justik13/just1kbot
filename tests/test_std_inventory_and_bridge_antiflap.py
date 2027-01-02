@@ -176,7 +176,7 @@ async def test_std_inventory_reconcile_deprovisions_orphans_with_safe_version():
     with (
         patch.object(cleanup, "session_scope", _dummy_session_scope),
         patch(
-            "services.vless_subscription_service.VlessSubscriptionService.get_configured_vless_servers",
+            "services.vless_subscription_service.VlessSubscriptionService.get_revocation_target_servers",
             new=AsyncMock(return_value=[ru_hub]),
         ),
         patch.object(
@@ -230,7 +230,7 @@ async def test_std_inventory_reconcile_never_touches_white_internet():
     with (
         patch.object(cleanup, "session_scope", _dummy_session_scope),
         patch(
-            "services.vless_subscription_service.VlessSubscriptionService.get_configured_vless_servers",
+            "services.vless_subscription_service.VlessSubscriptionService.get_revocation_target_servers",
             new=AsyncMock(return_value=[ru_hub]),
         ),
         patch.object(cleanup, "_collect_expected_active_std_uuids", new=AsyncMock(return_value=set())),
@@ -263,7 +263,7 @@ async def test_std_inventory_reconcile_never_touches_white_internet():
     with (
         patch.object(cleanup, "session_scope", _dummy_session_scope),
         patch(
-            "services.vless_subscription_service.VlessSubscriptionService.get_configured_vless_servers",
+            "services.vless_subscription_service.VlessSubscriptionService.get_revocation_target_servers",
             new=AsyncMock(return_value=[ru_hub]),
         ),
         patch.object(cleanup, "_collect_expected_active_std_uuids", new=AsyncMock(return_value=set())),
@@ -286,7 +286,7 @@ async def test_std_inventory_reconcile_fail_closed_on_db_and_api_errors():
     with (
         patch.object(cleanup, "session_scope", _dummy_session_scope),
         patch(
-            "services.vless_subscription_service.VlessSubscriptionService.get_configured_vless_servers",
+            "services.vless_subscription_service.VlessSubscriptionService.get_revocation_target_servers",
             new=AsyncMock(return_value=[ru_hub]),
         ),
         patch.object(cleanup, "_collect_expected_active_std_uuids", new=AsyncMock(side_effect=RuntimeError("db down"))),
@@ -300,7 +300,7 @@ async def test_std_inventory_reconcile_fail_closed_on_db_and_api_errors():
     with (
         patch.object(cleanup, "session_scope", _dummy_session_scope),
         patch(
-            "services.vless_subscription_service.VlessSubscriptionService.get_configured_vless_servers",
+            "services.vless_subscription_service.VlessSubscriptionService.get_revocation_target_servers",
             new=AsyncMock(return_value=[ru_hub]),
         ),
         patch.object(cleanup, "_collect_expected_active_std_uuids", new=AsyncMock(return_value=set())),
@@ -329,7 +329,7 @@ async def test_std_inventory_reconcile_fail_closed_on_db_and_api_errors():
     with (
         patch.object(cleanup, "session_scope", _dummy_session_scope),
         patch(
-            "services.vless_subscription_service.VlessSubscriptionService.get_configured_vless_servers",
+            "services.vless_subscription_service.VlessSubscriptionService.get_revocation_target_servers",
             new=AsyncMock(return_value=[ru_hub]),
         ),
         patch.object(
@@ -348,7 +348,7 @@ async def test_std_inventory_reconcile_fail_closed_on_db_and_api_errors():
     with (
         patch.object(cleanup, "session_scope", _dummy_session_scope),
         patch(
-            "services.vless_subscription_service.VlessSubscriptionService.get_configured_vless_servers",
+            "services.vless_subscription_service.VlessSubscriptionService.get_revocation_target_servers",
             new=AsyncMock(return_value=[ru_hub]),
         ),
         patch.object(
@@ -398,7 +398,7 @@ async def test_std_inventory_reconcile_fallback_and_already_newer_retry():
     with (
         patch.object(cleanup, "session_scope", _dummy_session_scope),
         patch(
-            "services.vless_subscription_service.VlessSubscriptionService.get_configured_vless_servers",
+            "services.vless_subscription_service.VlessSubscriptionService.get_revocation_target_servers",
             new=AsyncMock(return_value=[ru_hub]),
         ),
         patch.object(cleanup, "_collect_expected_active_std_uuids", new=AsyncMock(return_value=set())),
