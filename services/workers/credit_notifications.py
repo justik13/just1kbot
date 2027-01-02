@@ -29,7 +29,7 @@ from typing import Any, Literal
 
 import aiohttp
 from aiogram import Bot
-from aiogram.exceptions import TelegramNetworkError, TelegramServerError
+from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 from cachetools import TTLCache
 from sqlalchemy import func, or_, select
 
@@ -73,6 +73,7 @@ NotifyResult = bool | Literal["forbidden", "network"]
 
 _TRANSIENT_NETWORK_ERRORS = (
     TelegramNetworkError,
+    TelegramRetryAfter,
     TelegramServerError,
     aiohttp.ClientError,
     asyncio.TimeoutError,
