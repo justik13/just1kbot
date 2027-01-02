@@ -40,8 +40,23 @@ function _formatTilePriceHtml(basePrice, discountPct) {
     return `<s style="opacity:0.55; font-weight:400; font-size:0.85em;">${basePrice}</s> ${total} ₽`;
 }
 
-export function calcStdPrice(source, devices, days) {
-    const plans = source && source.pricing && source.pricing.standard_plans;
+export function calcStdPrice(source, devices, days, atIso = null) {
+    const pricing = source && source.pricing;
+    let plans = pricing && pricing.standard_plans;
+    const next = pricing && pricing.standard_next_pricing;
+    if (
+        atIso
+        && next
+        && next.effective_at
+        && next.plans
+        && typeof next.plans === "object"
+    ) {
+        const atMs = new Date(atIso).getTime();
+        const effMs = new Date(next.effective_at).getTime();
+        if (Number.isFinite(atMs) && Number.isFinite(effMs) && atMs >= effMs) {
+            plans = next.plans;
+        }
+    }
     const entry = plans && plans[String(days)];
     if (entry && typeof entry === "object" && entry.base_rub != null && entry.step_rub != null) {
         return Number(entry.base_rub) + Math.max(0, devices - 2) * Number(entry.step_rub);
@@ -1116,7 +1131,7 @@ export function openStandardDevicesModal(d, onReload, helpers) {
         } else if (isDowngrade && isPermanent) {
             infoHtml = `<div class="notice-box notice-warn">Для бессрочной подписки снижение лимита доступно через поддержку.</div>`;
         } else if (isDowngrade) {
-            const nextPrice30 = calcStdPrice(d, targetLimit, 30);
+            const nextPrice30 = calcStdPrice(d, targetLimit, 30, std.expires_at);
             infoHtml = `
                 <div class="quote-box">
                     <div class="quote-line"><span>Текущий лимит</span><strong>${currentLimit} устр.${expStr ? ` до ${escapeHtml(expStr)}` : ""}</strong></div>
@@ -1318,7 +1333,7 @@ export function openWiPurchaseModal(d, mode, onReload, helpers) {
 
     const wiStatus = String(wi.status || "").toUpperCase();
     const isExpiredRebuy = !isRenew && wiStatus === "EXPIRED";
-    const effDiscount = _resolveEffectiveDiscount(d, { allowWelcome: !isRenew });
+    const effDiscount = _resolveEffectiveDiscount(d, { allowWelcome: !isActivePeriod });
 
     const wrap = document.createElement("div");
     wrap.className = "field";

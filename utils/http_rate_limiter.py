@@ -300,8 +300,10 @@ def get_trusted_client_ip(
     untrusted client IP; if X-Real-IP itself belongs to TRUSTED_PROXIES (for
     example, an upstream ru_hub node proxying /sub/* requests with
     X-Forwarded-For: <client_ip>, <ru_hub_ip>), X-Forwarded-For is inspected to
-    extract the rightmost untrusted client IP. Add ru_hub IPs/CIDRs to
-    TRUSTED_PROXIES to unwrap multi-hop CDN -> ru_hub -> Bot requests.
+    extract the rightmost untrusted client IP. Active ru_hub IPs are tracked
+    dynamically and must only be trusted when allow_dynamic_proxies=True (e.g.,
+    on /sub/* feeds) — never add ru_hub IPs to static TRUSTED_PROXIES, which
+    protects YooKassa webhooks from IP spoofing.
     """
     peer_ip = request.remote or "127.0.0.1"
     trusted_proxies = None

@@ -327,11 +327,6 @@ async def cmd_start(message: Message) -> None:
             return
         _START_CMD_COOLDOWN[message.chat.id] = now_m
 
-    await _safe_delete_message(message.bot, message.chat.id, message.message_id)
-    prev_msg_id = _LAST_START_MESSAGES.pop(message.chat.id, None)
-    if prev_msg_id:
-        await _safe_delete_message(message.bot, message.chat.id, prev_msg_id)
-
     has_discount = False
     mtproto_url = None
     profile_ctx: dict | None = None
@@ -365,6 +360,11 @@ async def cmd_start(message: Message) -> None:
     if db_user is None or profile_ctx is None:
         await safe_send_message(message.bot, message.chat.id, texts.START_TECHNICAL_ERROR)
         return
+
+    await _safe_delete_message(message.bot, message.chat.id, message.message_id)
+    prev_msg_id = _LAST_START_MESSAGES.pop(message.chat.id, None)
+    if prev_msg_id:
+        await _safe_delete_message(message.bot, message.chat.id, prev_msg_id)
 
     sender_notified_by_gift = bool(
         gift_result is not None
@@ -742,7 +742,7 @@ async def cb_servers_status(callback: CallbackQuery) -> None:
         if outcome == "failed":
             await callback.answer(_MSG_EDIT_FAILED_ALERT, show_alert=False)
         elif is_refresh and outcome == "not_modified":
-            await callback.answer("Данные актуальны (кэш 15 с).")
+            await callback.answer("Данные актуальны")
         elif is_refresh:
             await callback.answer("Статус обновлён")
         else:

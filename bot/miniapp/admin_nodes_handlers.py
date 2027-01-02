@@ -310,9 +310,7 @@ async def api_admin_incy_put_handler(request: web.Request) -> web.Response:
                     for srv in all_srvs
                     if (
                         get_server_role(srv) == "exit_node"
-                        and bool(srv.is_active)
                         and getattr(srv, "lifecycle_status", None) in (None, ServerLifecycleStatus.ACTIVE)
-                        and bool((srv.extra_data or {}).get("in_white_internet", False))
                     )
                 }
             try:

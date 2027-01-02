@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import re
 import traceback
 from typing import Any
@@ -46,6 +47,21 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
             r"(/sub/(?:(?:wl|access|vless)/)?)[A-Za-z0-9_-]{16,}"
         ),
         r"\1[TOKEN_REDACTED]",
+    ),
+    *(
+        (
+            (
+                re.compile(
+                    rf"({re.escape(custom_prefix)}/)[A-Za-z0-9_-]{{16,}}"
+                ),
+                r"\1[TOKEN_REDACTED]",
+            ),
+        )
+        if (
+            (custom_prefix := "/" + os.getenv("WHITE_INTERNET_SUB_PATH_PREFIX", "").strip().strip("/"))
+            and custom_prefix not in ("/", "/sub", "/sub/wl")
+        )
+        else ()
     ),
     (
         re.compile(

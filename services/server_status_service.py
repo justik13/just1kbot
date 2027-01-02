@@ -633,6 +633,15 @@ def _build_window_series(
     }
 
 
+def _pick_latest_incident(incs: list[ServerIncident]) -> ServerIncident | None:
+    if not incs:
+        return None
+    for inc in incs:
+        if inc.resolved_at is None:
+            return inc
+    return incs[0]
+
+
 def _incident_summary_obj(inc: ServerIncident | None, now_dt: datetime) -> dict[str, Any] | None:
     if inc is None:
         return None
@@ -811,7 +820,7 @@ def build_servers_status_from_rows(
 
     for item in items:
         item_incs = incidents_by_key.get(item["key"], [])
-        latest = item_incs[0] if item_incs else None
+        latest = _pick_latest_incident(item_incs)
         item["last_incident"] = _incident_summary_obj(latest, ref_now)
         item["windows"] = {
             "24h": _build_window_series(
@@ -833,9 +842,39 @@ def build_servers_status_from_rows(
         }
 
     # Build sanitized recent events feed (max 8 entries, strictly visible nodes)
+    # Collapse secondary bridge incidents caused by an overlapping eu_hub core
+    # outage or repeated per-ru_hub rows for the same eu_hub outage.
+    core_hub_windows: dict[int, list[tuple[datetime, datetime]]] = {}
+    for inc in visible_incidents:
+        if inc.scope == "core" and inc.server_role == "eu_hub" and inc.server_id is not None:
+            core_hub_windows.setdefault(int(inc.server_id), []).append(
+                (inc.started_at, inc.resolved_at or ref_now)
+            )
+
+    def _overlaps_core_hub(eu_id: int, inc_start: datetime, inc_end: datetime) -> bool:
+        pad = timedelta(minutes=5)
+        for c_start, c_end in core_hub_windows.get(eu_id, ()):
+            if inc_start <= (c_end + pad) and (inc_end + pad) >= c_start:
+                return True
+        return False
+
+    seen_bridge_buckets: set[tuple[int, bool, int]] = set()
     recent_incidents: list[dict[str, Any]] = []
     infra_display_name = custom_names.get("infra") or "Инфраструктура подключения"
-    for inc in visible_incidents[:8]:
+    for inc in visible_incidents:
+        if len(recent_incidents) >= 8:
+            break
+        ev_active = inc.resolved_at is None
+        end_dt = inc.resolved_at or ref_now
+        if inc.scope == "bridge" and inc.related_server_id is not None:
+            rel_eu_id = int(inc.related_server_id)
+            if _overlaps_core_hub(rel_eu_id, inc.started_at, end_dt):
+                continue
+            bucket = int(inc.started_at.timestamp() // 300)
+            bridge_key = (rel_eu_id, ev_active, bucket)
+            if bridge_key in seen_bridge_buckets:
+                continue
+            seen_bridge_buckets.add(bridge_key)
         if inc.server_role in ("ru_hub", "eu_hub") or inc.scope in ("ingress", "cdn", "bridge"):
             ev_cc = ""
             ev_flag = "🌐"
@@ -844,10 +883,8 @@ def build_servers_status_from_rows(
             ev_cc, ev_flag, ev_name = server_id_to_meta[int(inc.server_id)]
         else:
             continue
-        ev_active = inc.resolved_at is None
         ev_state = inc.severity if ev_active else "ok"
         ev_note = ("Сбой" if inc.severity == "down" else "Перебои") if ev_active else "Восстановлено"
-        end_dt = inc.resolved_at or ref_now
         dur_sec = max(0, int((end_dt - inc.started_at).total_seconds()))
         time_text = (
             f"Идёт {_format_duration_ru(dur_sec)}"
@@ -913,7 +950,7 @@ def build_servers_status_from_rows(
             if raw_id.isascii() and raw_id.isdigit():
                 item["key"] = _opaque_exit_key(int(raw_id))
 
-    last_global = _incident_summary_obj(visible_incidents[0], ref_now) if visible_incidents else None
+    last_global = _incident_summary_obj(_pick_latest_incident(visible_incidents), ref_now)
     return {
         "overall_state": overall_state,
         "summary": summary,

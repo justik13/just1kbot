@@ -21,13 +21,13 @@ from config.constants import (
     STANDARD_MAX_DEVICES,
     STANDARD_MAX_EXPIRY_DAYS,
     STANDARD_MIN_DEVICES,
-    STANDARD_PLANS,
     VPN_ACCESS_GRACE_HOURS,
 )
 from config.enums import OrderStatus
 from config.tariffs import (
     calculate_standard_price,
     calculate_standard_upgrade_price,
+    get_active_standard_plans,
 )
 from database.connection import savepoint
 from database.models import Order, User
@@ -241,7 +241,6 @@ class OrderService:
         gb: int | None = None,
         operation: str | None = None,
         allow_early_downgrade: bool = False,
-        allow_welcome: bool = True,
         promo_ref_time: datetime | None = None,
         promo_snapshot: dict | None = None,
     ) -> dict:
@@ -1110,8 +1109,9 @@ class OrderService:
             raise ValueError(
                 f"device_limit must be {STANDARD_MIN_DEVICES}..{STANDARD_MAX_DEVICES}"
             )
-        if target_duration_days not in STANDARD_PLANS:
-            raise ValueError(f"duration_days must be one of {sorted(STANDARD_PLANS)}")
+        active_plans = get_active_standard_plans(promo_ref_time)
+        if target_duration_days not in active_plans:
+            raise ValueError(f"duration_days must be one of {sorted(active_plans)}")
 
         from database.repositories import vless_subscription_repo
 
@@ -1495,6 +1495,7 @@ class OrderService:
         bot_username: str | None = None,
         allow_early_downgrade: bool = False,
         idempotency_key: str | None = None,
+        promo_ref_time: datetime | None = None,
     ) -> dict:
         """Unified checkout: 100% wallet in savepoint OR YooKassa topup (>=39 RUB) with auto_purchase."""
         user = await OrderService._load_settlement_user(session, user_id)
@@ -1570,6 +1571,7 @@ class OrderService:
             gb=gb,
             operation=operation,
             allow_early_downgrade=allow_early_downgrade,
+            promo_ref_time=promo_ref_time,
         )
         total_cost: Decimal = prepared["total_cost"]
         final_devices = prepared["final_devices"]
