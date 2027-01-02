@@ -63,7 +63,7 @@ const _state = {
     guidesReturnScrollY: 0,
     statusReturnTab: null,
     statusReturnScrollY: 0,
-    statusRange: "30d",
+    statusRange: "24h",
     statusSelectedBar: {},
     profileReturnScrollY: 0,
     historyFilter: "all",

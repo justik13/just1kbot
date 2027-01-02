@@ -376,14 +376,12 @@ ensure_subscription_domains_caddy() {
     [[ -f "$env_file" ]] || return 0
     mkdir -p "$conf_dir"
 
-    local main_dom sub_dom backup_dom cdn_dom app_port wi_prefix
+    local main_dom sub_dom backup_dom cdn_dom wi_prefix
     main_dom=$(grep -E '^DOMAIN=' "$env_file" | tail -n1 | cut -d= -f2- | tr -d '"' | tr -d "'" | tr -d '[:space:]' || true)
     sub_dom=$(grep -E '^SUBSCRIPTION_DOMAIN=' "$env_file" | tail -n1 | cut -d= -f2- | tr -d '"' | tr -d "'" | tr -d '[:space:]' || true)
     backup_dom=$(grep -E '^SUBSCRIPTION_BACKUP_DOMAIN=' "$env_file" | tail -n1 | cut -d= -f2- | tr -d '"' | tr -d "'" | tr -d '[:space:]' || true)
     cdn_dom=$(grep -E '^WHITE_INTERNET_CDN_DOMAIN=' "$env_file" | tail -n1 | cut -d= -f2- | tr -d '"' | tr -d "'" | tr -d '[:space:]' || true)
-    app_port=$(grep -E '^YOOKASSA_WEBHOOK_PORT=' "$env_file" | tail -n1 | cut -d= -f2- | tr -d '"' | tr -d "'" | tr -d '[:space:]' || true)
     wi_prefix=$(grep -E '^WHITE_INTERNET_SUB_PATH_PREFIX=' "$env_file" | tail -n1 | cut -d= -f2- | tr -d '"' | tr -d "'" | tr -d '[:space:]' || true)
-    app_port="${app_port:-8443}"
     wi_prefix="${wi_prefix:-/sub/wl}"
 
     local extra_hosts=()

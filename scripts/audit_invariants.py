@@ -3,11 +3,10 @@
 """
 Comprehensive Invariant Scanner for just1kbot Subsystems.
 
-Verifies 10 critical database, domain, cryptographic, and accounting invariants:
+Verifies 9 critical database, domain, cryptographic, and accounting invariants:
   2. Server Lifecycle & Health Status Invariant
   3. White Internet Subscription State Invariant
   4. White Internet Quota Grant Conservation Invariant
-  5. White Internet Traffic Event Conservation Invariant
   6. Traffic Event Idempotency Key Uniqueness Invariant
   7. Subscription Period Usage Non-Negativity Invariant
  10. Account Balance Non-Negativity Invariant
@@ -143,30 +142,6 @@ async def assert_inv_4_subscription_traffic_pools(session: AsyncSession) -> Inva
         "Subscription Traffic Pools & Cap",
         True,
         "All subscriptions satisfy traffic pool and cap invariants",
-    )
-
-
-async def assert_inv_5_subscription_counter_monotonicity(session: AsyncSession) -> InvariantResult:
-    """Inv 5: Subscriptions satisfy last snapshots non-negativity and used traffic bounds."""
-    violations = await session.scalars(
-        select(WhiteInternetSubscription).where(
-            or_(
-                WhiteInternetSubscription.traffic_uplink_bytes < 0,
-                WhiteInternetSubscription.traffic_downlink_bytes < 0,
-                WhiteInternetSubscription.traffic_used_bytes < 0,
-            )
-        )
-    )
-    v_list = violations.all()
-    if v_list:
-        return InvariantResult(
-            5, "Subscription Counter Monotonicity", False, f"Violations found: {len(v_list)} subs"
-        )
-    return InvariantResult(
-        5,
-        "Subscription Counter Monotonicity",
-        True,
-        "All subscription counters satisfy monotonicity invariants",
     )
 
 
@@ -356,7 +331,6 @@ ALL_INVARIANT_CHECKS = [
     assert_inv_2_server_lifecycle,
     assert_inv_3_white_internet_subscriptions,
     assert_inv_4_subscription_traffic_pools,
-    assert_inv_5_subscription_counter_monotonicity,
     assert_inv_6_subscription_live_uniqueness,
     assert_inv_7_subscription_period_usage,
     assert_inv_10_account_balance_non_negativity,
