@@ -44,13 +44,13 @@ from services.server_status_config import (
     format_relative_short_ru,
     format_updated_msk,
     get_active_status_banner as get_active_status_banner,
+    is_status_key_visible,
     load_status_ui_config,
     normalize_status_ui_config,
     prune_stale_status_ui_keys,
     remove_exit_key_from_status_ui_config,
     resolve_active_banner,
     resolve_country_code,
-    resolve_country_name_ru,
 )
 from utils.datetime_helpers import MSK_TZ, now_utc, parse_iso_datetime as _parse_iso_dt
 from utils.formatters import country_code_to_flag
@@ -124,6 +124,33 @@ async def prune_server_from_status_ui_config(
     updated, changed = remove_exit_key_from_status_ui_config(cfg, server_id)
     if not changed:
         return False
+    await set_system_setting(
+        session,
+        STATUS_UI_CONFIG_SETTING_KEY,
+        json.dumps(updated, ensure_ascii=False),
+        updated_by=updated_by,
+    )
+    invalidate_status_cache()
+    return True
+
+
+async def hide_new_exit_in_legacy_status_config(
+    session: AsyncSession,
+    server_id: int,
+    *,
+    updated_by: int | None = None,
+) -> bool:
+    """Keep newly added exit nodes hidden when status config still uses legacy hidden_keys."""
+    raw = await get_system_setting(session, STATUS_UI_CONFIG_SETTING_KEY, "")
+    cfg = normalize_status_ui_config(raw, strict=False) if raw else default_status_ui_config()
+    if cfg.get("visible_keys") is not None:
+        return False
+    target = f"exit:{int(server_id)}"
+    hidden = list(cfg.get("hidden_keys") or [])
+    if target in hidden:
+        return False
+    hidden.append(target)
+    updated = {**cfg, "hidden_keys": sorted(hidden)}
     await set_system_setting(
         session,
         STATUS_UI_CONFIG_SETTING_KEY,
@@ -416,10 +443,10 @@ def _peek_monitor_state(srv: Any, mon_map: dict[int, Any]) -> Any | None:
 def _collect_status_rows(
     servers: list[Any],
     *,
-    hidden_keys: set[str],
+    config: dict[str, Any],
     monitor_states: dict[int, Any] | None = None,
 ) -> tuple[list[Any], dict[str, Any] | None, list[dict[str, Any]], dict[int, str]]:
-    """Collect active infra and exit status rows with consistent auto-numbering."""
+    """Collect active infra and exit status rows using opt-in visibility."""
     mon_map = monitor_states or {}
     active_servers = [s for s in servers if _is_server_lifecycle_active(s)]
     enabled_eu_ids = {
@@ -447,36 +474,19 @@ def _collect_status_rows(
             srv_id = int(srv.id)
             item_key = f"exit:{srv_id}"
             cc = resolve_country_code(srv)
-            base_name = resolve_country_name_ru(cc) or cc or "Локация"
+            is_hidden = not is_status_key_visible(config, item_key)
             exit_entries.append({
                 "srv": srv,
                 "srv_id": srv_id,
                 "item_key": item_key,
                 "cc": cc,
-                "base_name": base_name,
+                "auto_name": cc or "Локация",
                 "flag": country_code_to_flag(cc) or "🌍",
                 "state": state_key,
-                "hidden": item_key in hidden_keys,
+                "hidden": is_hidden,
             })
-
-    exit_entries.sort(key=lambda item: (item["base_name"], item["srv_id"]))
-    # Number duplicates strictly across visible rows so admin placeholders match user view.
-    visible_totals: dict[str, int] = {}
-    for entry in exit_entries:
-        if not entry["hidden"]:
-            bn = entry["base_name"]
-            visible_totals[bn] = visible_totals.get(bn, 0) + 1
-    visible_seen: dict[str, int] = {}
-    for entry in exit_entries:
-        bn = entry["base_name"]
-        if entry["hidden"]:
-            entry["auto_name"] = bn
-        else:
-            visible_seen[bn] = visible_seen.get(bn, 0) + 1
-            entry["auto_name"] = (
-                f"{bn} #{visible_seen[bn]}" if visible_totals[bn] > 1 else bn
-            )
-            server_id_to_item_key[entry["srv_id"]] = entry["item_key"]
+            if not is_hidden:
+                server_id_to_item_key[srv_id] = item_key
 
     infra_item = _build_infra_item(ru_states, eu_states)
     return active_servers, infra_item, exit_entries, server_id_to_item_key
@@ -497,27 +507,27 @@ def build_servers_status_from_rows(
     all_incidents = incidents or []
     mon_map = monitor_states or {}
     cfg = normalize_status_ui_config(ui_config, strict=False) if ui_config is not None else default_status_ui_config()
-    hidden_keys = set(cfg["hidden_keys"])
     maintenance_keys = set(cfg["maintenance_keys"])
     custom_names: dict[str, str] = cfg["custom_names"]
+    order_rank = {k: idx for idx, k in enumerate(cfg.get("row_order") or [])}
     active_banner = resolve_active_banner(cfg, ref_now)
 
     active_servers, infra_item, exit_entries, server_id_to_item_key = _collect_status_rows(
         servers,
-        hidden_keys=hidden_keys,
+        config=cfg,
         monitor_states=mon_map,
     )
 
     server_id_to_meta: dict[int, tuple[str, str, str]] = {}
-    items: list[dict[str, Any]] = []
+    ordered_items: list[tuple[tuple[int, int, int], dict[str, Any]]] = []
 
-    if "infra" not in hidden_keys and infra_item is not None:
+    if is_status_key_visible(cfg, "infra") and infra_item is not None:
         if "infra" in custom_names:
             infra_item["name"] = custom_names["infra"]
         if "infra" in maintenance_keys:
             infra_item["state"] = "maintenance"
             infra_item["label"], infra_item["emoji"] = STATE_META["maintenance"]
-        items.append(infra_item)
+        ordered_items.append(((order_rank.get("infra", 10_000), 0, 0), infra_item))
 
     for entry in exit_entries:
         if entry["hidden"]:
@@ -530,16 +540,22 @@ def build_servers_status_from_rows(
         eff_state = "maintenance" if item_key in maintenance_keys else entry["state"]
         server_id_to_meta[srv_id] = (cc, flag, display_name)
         label, emoji = STATE_META[eff_state]
-        items.append({
-            "key": item_key,
-            "kind": "exit",
-            "country_code": cc,
-            "flag": flag,
-            "name": display_name,
-            "state": eff_state,
-            "label": label,
-            "emoji": emoji,
-        })
+        ordered_items.append((
+            (order_rank.get(item_key, 10_000), 1, srv_id),
+            {
+                "key": item_key,
+                "kind": "exit",
+                "country_code": cc,
+                "flag": flag,
+                "name": display_name,
+                "state": eff_state,
+                "label": label,
+                "emoji": emoji,
+            },
+        ))
+
+    ordered_items.sort(key=lambda pair: pair[0])
+    items: list[dict[str, Any]] = [item for _, item in ordered_items]
 
     # Map incidents only to visible items so hidden nodes never leak into user status.
     visible_keys = {it["key"] for it in items}
@@ -840,21 +856,24 @@ async def get_user_servers_status(session: AsyncSession) -> dict[str, Any]:
 
 
 async def get_admin_servers_status_config(session: AsyncSession) -> dict[str, Any]:
-    """Return status UI config plus all editable status rows with real admin names."""
+    """Return status UI config plus all editable status rows ordered for admin UI."""
     servers = await get_all_servers(session)
     cfg = await load_status_ui_config(session)
-    hidden_keys = set(cfg["hidden_keys"])
     maintenance_keys = set(cfg["maintenance_keys"])
     custom_names: dict[str, str] = cfg["custom_names"]
+    order_rank = {k: idx for idx, k in enumerate(cfg.get("row_order") or [])}
 
     _, infra_item, exit_entries, _ = _collect_status_rows(
         servers,
-        hidden_keys=hidden_keys,
+        config=cfg,
     )
 
-    rows: list[dict[str, Any]] = []
+    visible_rows: list[tuple[tuple[int, int, int], dict[str, Any]]] = []
+    hidden_rows: list[tuple[tuple[int, int], dict[str, Any]]] = []
+
     if infra_item is not None:
-        rows.append({
+        infra_visible = is_status_key_visible(cfg, "infra")
+        infra_row = {
             "key": "infra",
             "kind": "infra",
             "server_id": None,
@@ -862,27 +881,45 @@ async def get_admin_servers_status_config(session: AsyncSession) -> dict[str, An
             "country_code": "",
             "auto_name": "Инфраструктура подключения",
             "custom_name": custom_names.get("infra", ""),
-            "hidden": "infra" in hidden_keys,
+            "visible": infra_visible,
+            "hidden": not infra_visible,
+            "is_new": False,
             "mode": "maintenance" if "infra" in maintenance_keys else "auto",
             "live_state": infra_item["state"],
-        })
+        }
+        if infra_visible:
+            visible_rows.append(((order_rank.get("infra", 10_000), 0, 0), infra_row))
+        else:
+            hidden_rows.append(((0, 0), infra_row))
 
     for entry in exit_entries:
         srv_id = entry["srv_id"]
         item_key = entry["item_key"]
         srv = entry["srv"]
-        rows.append({
+        is_hidden = bool(entry["hidden"])
+        c_name = custom_names.get(item_key, "")
+        exit_row = {
             "key": item_key,
             "kind": "exit",
             "server_id": srv_id,
             "admin_name": str(getattr(srv, "name", "") or f"Server #{srv_id}"),
             "country_code": entry["cc"],
             "auto_name": entry["auto_name"],
-            "custom_name": custom_names.get(item_key, ""),
-            "hidden": entry["hidden"],
+            "custom_name": c_name,
+            "visible": not is_hidden,
+            "hidden": is_hidden,
+            "is_new": is_hidden and not c_name,
             "mode": "maintenance" if item_key in maintenance_keys else "auto",
             "live_state": entry["state"],
-        })
+        }
+        if not is_hidden:
+            visible_rows.append(((order_rank.get(item_key, 10_000), 1, srv_id), exit_row))
+        else:
+            hidden_rows.append(((1, -srv_id), exit_row))
+
+    visible_rows.sort(key=lambda pair: pair[0])
+    hidden_rows.sort(key=lambda pair: pair[0])
+    rows = [r for _, r in visible_rows] + [r for _, r in hidden_rows]
 
     return {
         "config": cfg,

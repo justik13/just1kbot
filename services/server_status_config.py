@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-from functools import lru_cache
 import json
-from pathlib import Path
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,32 +28,6 @@ STATE_META: dict[str, tuple[str, str]] = {
 }
 
 
-_COUNTRIES_RU_PATH = Path(__file__).resolve().parent.parent / "config" / "countries_ru.json"
-
-
-@lru_cache(maxsize=1)
-def _load_countries_ru() -> dict[str, str]:
-    with _COUNTRIES_RU_PATH.open("r", encoding="utf-8") as fh:
-        data = json.load(fh)
-    if not isinstance(data, dict):
-        return {}
-    return {
-        str(k).strip().upper(): str(v).strip()
-        for k, v in data.items()
-        if str(k).strip() and str(v).strip()
-    }
-
-
-def resolve_country_name_ru(country_code: str | None) -> str:
-    """Resolve an ISO 3166-1 alpha-2 code (with UK->GB alias) to its Russian name."""
-    cc = str(country_code or "").strip().upper()
-    if cc == "UK":
-        cc = "GB"
-    if len(cc) != 2 or not cc.isascii() or not cc.isalpha():
-        return ""
-    return _load_countries_ru().get(cc, "")
-
-
 def _clean_status_key(raw: object) -> str:
     key = str(raw or "").strip()
     if key == "infra":
@@ -67,7 +39,9 @@ def _clean_status_key(raw: object) -> str:
 
 def default_status_ui_config() -> dict[str, Any]:
     return {
+        "visible_keys": None,
         "hidden_keys": [],
+        "row_order": [],
         "maintenance_keys": [],
         "custom_names": {},
         "tg_show_all": False,
@@ -78,6 +52,14 @@ def default_status_ui_config() -> dict[str, Any]:
             "ends_at": None,
         },
     }
+
+
+def is_status_key_visible(config: dict[str, Any], key: str) -> bool:
+    """Return True if key should be shown on user status page (opt-in when visible_keys is set)."""
+    vis = config.get("visible_keys")
+    if vis is not None:
+        return key in vis
+    return key not in (config.get("hidden_keys") or [])
 
 
 def _parse_banner_ends_at(raw: object, *, strict: bool = False) -> datetime | None:
@@ -110,6 +92,17 @@ def normalize_status_ui_config(raw: object, *, strict: bool = False) -> dict[str
     if not isinstance(raw, dict):
         return base
 
+    raw_visible = raw.get("visible_keys")
+    visible_keys: list[str] | None = None
+    if isinstance(raw_visible, list):
+        visible_keys = []
+        seen_visible: set[str] = set()
+        for item in raw_visible:
+            k = _clean_status_key(item)
+            if k and k not in seen_visible:
+                seen_visible.add(k)
+                visible_keys.append(k)
+
     hidden_keys: list[str] = []
     seen_hidden: set[str] = set()
     for item in raw.get("hidden_keys") or []:
@@ -117,6 +110,14 @@ def normalize_status_ui_config(raw: object, *, strict: bool = False) -> dict[str
         if k and k not in seen_hidden:
             seen_hidden.add(k)
             hidden_keys.append(k)
+
+    row_order: list[str] = []
+    seen_order: set[str] = set()
+    for item in raw.get("row_order") or []:
+        k = _clean_status_key(item)
+        if k and k not in seen_order:
+            seen_order.add(k)
+            row_order.append(k)
 
     maintenance_keys: list[str] = []
     seen_maint: set[str] = set()
@@ -154,8 +155,15 @@ def normalize_status_ui_config(raw: object, *, strict: bool = False) -> dict[str
     if strict and b_enabled and ends_dt is not None and ends_dt <= now_utc():
         raise ValueError("Дата окончания баннера уже прошла. Укажите будущую дату или очистите поле.")
 
+    if strict and visible_keys is not None:
+        for vk in visible_keys:
+            if vk.startswith("exit:") and not custom_names.get(vk):
+                raise ValueError("Укажите название для каждой включённой локации")
+
     return {
+        "visible_keys": visible_keys,
         "hidden_keys": sorted(hidden_keys),
+        "row_order": row_order,
         "maintenance_keys": sorted(maintenance_keys),
         "custom_names": custom_names,
         "tg_show_all": bool(raw.get("tg_show_all", False)),
@@ -172,16 +180,23 @@ def _filter_status_ui_keys(
     config: dict[str, Any],
     keep_fn: Callable[[str], bool],
 ) -> tuple[dict[str, Any], bool]:
-    """Filter hidden_keys, maintenance_keys, and custom_names by predicate."""
+    """Filter visible_keys, hidden_keys, row_order, maintenance_keys, and custom_names by predicate."""
+    old_visible = config.get("visible_keys")
+    new_visible = [k for k in old_visible if keep_fn(k)] if isinstance(old_visible, list) else None
     old_hidden = list(config.get("hidden_keys") or [])
     new_hidden = [k for k in old_hidden if keep_fn(k)]
+    old_order = list(config.get("row_order") or [])
+    new_order = [k for k in old_order if keep_fn(k)]
     old_maint = list(config.get("maintenance_keys") or [])
     new_maint = [k for k in old_maint if keep_fn(k)]
     old_names = dict(config.get("custom_names") or {})
     new_names = {k: v for k, v in old_names.items() if keep_fn(k)}
 
+    visible_changed = isinstance(old_visible, list) and len(new_visible or []) != len(old_visible)
     changed = (
-        len(new_hidden) != len(old_hidden)
+        visible_changed
+        or len(new_hidden) != len(old_hidden)
+        or len(new_order) != len(old_order)
         or len(new_maint) != len(old_maint)
         or len(new_names) != len(old_names)
     )
@@ -190,7 +205,9 @@ def _filter_status_ui_keys(
     return (
         {
             **config,
+            "visible_keys": new_visible,
             "hidden_keys": new_hidden,
+            "row_order": new_order,
             "maintenance_keys": new_maint,
             "custom_names": new_names,
         },

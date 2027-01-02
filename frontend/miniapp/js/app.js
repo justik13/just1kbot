@@ -15,6 +15,7 @@ const _ADMIN_MODULE_LOADERS = {
     users: () => import("./views/admin_users.js?v=2.8.0"),
     nodeDetail: () => import("./views/node_detail.js?v=2.8.0"),
     nodes: () => import("./views/nodes.js?v=2.8.0"),
+    status: () => import("./views/admin_status.js?v=2.8.0"),
     subscriptionSettings: () => import("./views/subscription_settings.js?v=2.8.0"),
     userDetail: () => import("./views/user_detail.js?v=2.8.0"),
 };
@@ -45,6 +46,7 @@ const _ADMIN_TABS = [
     { id: "finances", label: "Финансы" },
     { id: "broadcasts", label: "Рассылки" },
     { id: "subscription", label: "Подписка" },
+    { id: "status", label: "Статус нод" },
 ];
 const _VALID_ADMIN_TABS = new Set(_ADMIN_TABS.map((t) => t.id));
 
@@ -636,6 +638,10 @@ async function _renderAdminView(options = {}) {
                 return;
             }
             await renderSubscriptionSettingsView(body, appState, _reloadNodesAndRender);
+        } else if (appState.adminTab === "status") {
+            const { renderAdminStatusView } = await _loadAdminModule("status");
+            if (seq !== _tabSwitchSeq || appState.mode !== "admin") return;
+            await renderAdminStatusView(body, appState);
         } else if (appState.adminTab === "users") {
             const usersModPromise = _loadAdminModule("users");
             let usersErr = null;

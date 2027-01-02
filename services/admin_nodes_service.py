@@ -896,6 +896,9 @@ async def discover_and_add_node(
                 server.extra_data = dict(extra)
                 from sqlalchemy.orm.attributes import flag_modified
                 flag_modified(server, "extra_data")
+            from services.server_status_service import hide_new_exit_in_legacy_status_config
+
+            await hide_new_exit_in_legacy_status_config(s, int(server.id), updated_by=admin_id)
         if isinstance(health_data, dict) and health_data.get("status") == "ok":
             server.last_successful_check = now_utc()
             if health_data.get("node_epoch"):
