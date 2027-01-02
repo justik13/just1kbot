@@ -4578,6 +4578,169 @@ body.is-reordering * {
     color: var(--text-muted);
 }
 
+.status-admin-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.status-admin-divider {
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.status-admin-row-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.status-admin-row-id {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+}
+
+.status-admin-row-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.status-admin-name {
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.status-admin-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+}
+
+.status-admin-order {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.status-admin-move-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 8px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-input);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+}
+
+.status-admin-move-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.status-admin-move-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+}
+
+.status-admin-move-btn:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+}
+
+.status-admin-row-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 140px;
+    gap: 8px;
+    align-items: start;
+}
+
+.status-cfg-row.is-invalid,
+.input.is-invalid {
+    border-color: var(--accent-red);
+}
+
+.status-admin-field-err {
+    font-size: var(--text-xs);
+}
+
+.status-admin-hidden-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    flex-wrap: wrap;
+}
+
+.status-admin-hidden-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.status-admin-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.status-admin-save-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 4px 0 8px;
+}
+
+.status-admin-empty {
+    font-size: var(--text-xs);
+    text-align: center;
+    padding: 12px 0;
+}
+
+@media (max-width: 520px) {
+    .status-admin-row-fields {
+        grid-template-columns: 1fr;
+    }
+
+    .status-admin-row-fields .status-cfg-mode {
+        width: 100%;
+    }
+}
+
+@media (pointer: coarse) {
+    .status-admin-move-btn {
+        width: 40px;
+        height: 40px;
+    }
+}
+
 .status-chip-icon {
     width: 12px;
     height: 12px;

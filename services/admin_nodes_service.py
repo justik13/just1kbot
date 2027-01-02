@@ -42,6 +42,7 @@ from database.repositories.servers_repo import (
 )
 from database.connection import queue_post_commit_task, session_scope
 from services.audit_service import AuditService
+from utils.formatters import country_code_to_flag as country_code_to_flag
 from services.workers.node_monitor import (
     _build_v2_extra_patch,
     _has_effective_eu_bridge_cfg_change,
@@ -101,18 +102,6 @@ def _derive_default_name(api_url: str, status_data: dict | None, role: str | Non
     host = urlparse(api_url).hostname or "node"
     prefix = role.upper() if role else "NODE"
     return f"{prefix}-{host}"[:120]
-
-
-def country_code_to_flag(code: str | None) -> str:
-    """Convert 2-letter ISO country code into emoji flag."""
-    if not code:
-        return ""
-    clean = str(code).strip().upper()
-    if clean == "UK":
-        clean = "GB"
-    if len(clean) == 2 and clean.isalpha():
-        return "".join(chr(127397 + ord(c)) for c in clean)
-    return ""
 
 
 async def _fetch_ip_geo_info(ip: str) -> dict[str, str]:
@@ -907,6 +896,9 @@ async def discover_and_add_node(
                 server.extra_data = dict(extra)
                 from sqlalchemy.orm.attributes import flag_modified
                 flag_modified(server, "extra_data")
+            from services.server_status_service import hide_new_exit_in_legacy_status_config
+
+            await hide_new_exit_in_legacy_status_config(s, int(server.id), updated_by=admin_id)
         if isinstance(health_data, dict) and health_data.get("status") == "ok":
             server.last_successful_check = now_utc()
             if health_data.get("node_epoch"):
@@ -1737,6 +1729,9 @@ async def delete_node(
 
     if deleted_role == "exit_node":
         await prune_exit_id_from_bi_presets(session, server_id, updated_by=admin_id)
+        from services.server_status_service import prune_server_from_status_ui_config
+
+        await prune_server_from_status_ui_config(session, server_id, updated_by=admin_id)
 
     from services.topology_sync_service import invalidate_pushed_topology_hash
     from services.workers.node_monitor import clear_server_monitor_state

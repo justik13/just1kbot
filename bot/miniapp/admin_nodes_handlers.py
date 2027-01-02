@@ -243,6 +243,18 @@ async def _read_incy_settings_dict(session: AsyncSession) -> dict[str, Any]:
         "web_page_url": str(web_page_url or ""),
         "mtproto_proxy_url": str(mtproto_proxy_url or ""),
         "bi_presets": bi_presets,
+        "bi_profile_meta": {
+            "prod": {
+                "post_kb": int(constants.CANONICAL_XHTTP_PROFILE["scMaxEachPostBytes"]) // 1024,
+                "interval_ms": int(constants.CANONICAL_XHTTP_PROFILE["scMinPostsIntervalMs"]),
+                "max_connections": int(constants.CANONICAL_XHTTP_PROFILE["xmux"]["maxConnections"]),
+            },
+            "fast": {
+                "post_kb": int(constants.CANONICAL_XHTTP_FAST_PROFILE["scMaxEachPostBytes"]) // 1024,
+                "interval_ms": int(constants.CANONICAL_XHTTP_FAST_PROFILE["scMinPostsIntervalMs"]),
+                "max_connections": int(constants.CANONICAL_XHTTP_FAST_PROFILE["xmux"]["maxConnections"]),
+            },
+        },
         "stubs": list(stubs_map.values()),
         "hidden_cdns": hidden_cdns,
     }

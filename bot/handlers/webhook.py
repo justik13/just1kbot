@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from bot.middlewares.correlation import get_current_request_id, set_request_id
 from config.constants import YOOKASSA_IP_RANGES
-from config.settings import get_settings
+from config.settings import get_settings, is_ci_test_mode
 from database.connection import session_scope
 from database.models import WebhookInbox
 from integrations.payment_gateways.yookassa import (
@@ -25,10 +25,6 @@ from services.workers.credit_notifications import dispatch_yookassa_notification
 from utils.http_rate_limiter import get_trusted_client_ip
 
 logger = logging.getLogger(__name__)
-
-
-def _is_ci_test_mode() -> bool:
-    return os.getenv("CI_TEST_MODE", "false").lower() in {"1", "true", "yes", "on"}
 
 
 def _is_yookassa_ip(ip: str) -> bool:
@@ -140,7 +136,7 @@ async def yookassa_webhook_handler(request: web.Request) -> web.Response:
     if (
         event == "payment.succeeded"
         and payment_external_id
-        and not _is_ci_test_mode()
+        and not is_ci_test_mode()
     ):
         from integrations.payment_gateways.factory import get_payment_gateway
 

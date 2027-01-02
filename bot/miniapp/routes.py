@@ -119,6 +119,7 @@ _ADMIN_ONLY_JS_ASSETS = frozenset({
     "js/views/admin_broadcasts.js",
     "js/views/admin_finances.js",
     "js/views/admin_overview.js",
+    "js/views/admin_status.js",
     "js/views/admin_subscription_bi_presets.js",
     "js/views/admin_subscription_modals.js",
     "js/views/admin_subscription_order.js",

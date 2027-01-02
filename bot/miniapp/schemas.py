@@ -518,7 +518,9 @@ class StatusBannerPayload(BaseModel):
 
 
 class ServersStatusConfigPayload(BaseModel):
+    visible_keys: list[str] | None = Field(default=None, max_length=200)
     hidden_keys: list[str] = Field(default_factory=list, max_length=200)
+    row_order: list[str] = Field(default_factory=list, max_length=200)
     maintenance_keys: list[str] = Field(default_factory=list, max_length=200)
     custom_names: dict[str, str] = Field(default_factory=dict)
     tg_show_all: bool = False

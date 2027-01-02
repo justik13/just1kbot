@@ -339,3 +339,13 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+def is_ci_test_mode() -> bool:
+    """Return True only for the explicit offline CI smoke-test mode."""
+    return os.getenv("CI_TEST_MODE", "false").lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }

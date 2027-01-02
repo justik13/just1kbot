@@ -25,7 +25,7 @@ from bot.middlewares import (
     correlation_scope,
 )
 from config.constants import WHITE_INTERNET_SUB_PATH_PREFIX
-from config.settings import get_settings
+from config.settings import get_settings, is_ci_test_mode
 from database.connection import close_db, init_db
 from services.admin_tools_service import stop_admin_bulk_tasks
 from services.broadcast_service import resume_pending_broadcasts, stop_broadcast_tasks
@@ -85,16 +85,6 @@ logger = logging.getLogger(__name__)
 _error_alert_cache: TTLCache[str, bool] = TTLCache(
     maxsize=2000, ttl=300.0
 )
-
-
-def _is_ci_test_mode() -> bool:
-    """Return True only for the explicit offline CI smoke-test mode."""
-    return os.getenv("CI_TEST_MODE", "false").lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
 
 
 async def global_error_handler(
@@ -366,7 +356,7 @@ async def main():
 
     try:
         settings = get_settings()
-        ci_test_mode = _is_ci_test_mode()
+        ci_test_mode = is_ci_test_mode()
         shutdown_event.clear()
 
         config_dir = os.getenv("JUST1KBOT_CONFIG_DIR", "/etc/just1kbot")

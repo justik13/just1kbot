@@ -521,7 +521,8 @@ class WhiteInternetService:
             _INLINE_SYNC_INFLIGHT.add(sub_id_snap)
             try:
                 cur_force, cur_reason = force, reason
-                for _ in range(3):
+                max_passes = 10
+                for _ in range(max_passes):
                     await _run_once(cur_force, cur_reason)
                     pending = _INLINE_SYNC_RERUN.pop(sub_id_snap, None)
                     if pending is None:
@@ -529,7 +530,13 @@ class WhiteInternetService:
                     cur_force, cur_reason = pending
             finally:
                 _INLINE_SYNC_INFLIGHT.discard(sub_id_snap)
-                _INLINE_SYNC_RERUN.pop(sub_id_snap, None)
+                dropped = _INLINE_SYNC_RERUN.pop(sub_id_snap, None)
+                if dropped is not None:
+                    logger.warning(
+                        "WI inline sync for sub %s discarded pending rerun (%s) after exit; cleanup worker will reconcile",
+                        sub_id_snap,
+                        dropped[1],
+                    )
 
         queue_post_commit_task(session, _post_commit_sync)
 

@@ -96,7 +96,10 @@ _INTERNAL_PYTHON_TARGETS = frozenset({
 # Exact module-level compliance pattern definitions whose string literals are
 # intentionally forbidden-word matchers, not user-facing text.
 _COMPLIANCE_MATCHER_CONSTANTS: dict[str, frozenset[str]] = {
-    "services/promo_discount.py": frozenset({"_PROMO_LABEL_FORBIDDEN_PATTERNS"}),
+    "utils/text_limits.py": frozenset({
+        "YOOKASSA_FORBIDDEN_PATTERNS",
+        "PROMO_EXTRA_FORBIDDEN_PATTERNS",
+    }),
 }
 
 _USER_STRING_CALL_NAMES = frozenset({

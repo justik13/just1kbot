@@ -45,103 +45,42 @@ export function _detectCdnDomain(nodes, cdnKey) {
     return "";
 }
 
-const _BI_PRESET_DEFAULT_CARDS = [
-    {
-        slot: "primary",
-        key: "bi:preset:primary",
-        cdn: "cdn_yandex",
-        label: "Основная",
-        enabled: true,
-        title: "Основная",
-        badge: "Автовыбор",
-        address: "",
-        profile: "prod",
-        exit_ids: [],
-        default_enabled: true,
-        default_title: "Основная",
-        default_badge: "Автовыбор",
-        default_address: "",
-        default_profile: "prod",
-        default_exit_ids: [],
-    },
-    {
-        slot: "backup",
-        key: "bi:preset:backup",
-        cdn: "cdn_yandex",
-        label: "Резерв",
-        enabled: true,
-        title: "Резерв",
-        badge: "Запасной канал",
-        address: "188.72.112.2",
-        profile: "prod",
-        exit_ids: [],
-        default_enabled: true,
-        default_title: "Резерв",
-        default_badge: "Запасной канал",
-        default_address: "188.72.112.2",
-        default_profile: "prod",
-        default_exit_ids: [],
-    },
-    {
-        slot: "backup2",
-        key: "bi:preset:backup2",
-        cdn: "cdn_yandex",
-        label: "Резерв 2",
-        enabled: true,
-        title: "Резерв 2",
-        badge: "Ускоренный",
-        address: "",
-        profile: "fast",
-        exit_ids: [],
-        default_enabled: true,
-        default_title: "Резерв 2",
-        default_badge: "Ускоренный",
-        default_address: "",
-        default_profile: "fast",
-        default_exit_ids: [],
-    },
-    {
-        slot: "turboflare",
-        key: "bi:preset:turboflare",
-        cdn: "cdn_turboflare",
-        label: "Резерв TF",
-        enabled: true,
-        title: "Резерв TF",
-        badge: "Резервный канал",
-        address: "",
-        profile: "prod",
-        exit_ids: [],
-        default_enabled: true,
-        default_title: "Резерв TF",
-        default_badge: "Резервный канал",
-        default_address: "",
-        default_profile: "prod",
-        default_exit_ids: [],
-    },
+const _BI_PRESET_SLOT_FALLBACK = [
+    { slot: "primary", key: "bi:preset:primary", cdn: "cdn_yandex", label: "Основная" },
+    { slot: "backup", key: "bi:preset:backup", cdn: "cdn_yandex", label: "Резерв" },
+    { slot: "backup2", key: "bi:preset:backup2", cdn: "cdn_yandex", label: "Резерв 2" },
+    { slot: "turboflare", key: "bi:preset:turboflare", cdn: "cdn_turboflare", label: "Резерв TF" },
 ];
 
 export function _normalizeBiPresets(raw) {
+    const rawCards = raw && Array.isArray(raw.cards) ? raw.cards : [];
     const bySlot = new Map();
-    if (raw && Array.isArray(raw.cards)) {
-        raw.cards.forEach((c) => {
-            if (c && typeof c === "object" && c.slot) bySlot.set(String(c.slot), c);
-        });
-    }
-    const cards = _BI_PRESET_DEFAULT_CARDS.map((def) => {
+    rawCards.forEach((c) => {
+        if (c && typeof c === "object" && c.slot) bySlot.set(String(c.slot), c);
+    });
+    const normExitIds = (arr) => (
+        Array.isArray(arr)
+            ? Array.from(new Set(arr.filter((x) => Number.isInteger(x) && x > 0))).sort((a, b) => a - b)
+            : []
+    );
+    const baseList = rawCards.length
+        ? rawCards
+            .filter((c) => c && typeof c === "object" && c.slot)
+            .map((c) => ({
+                slot: String(c.slot),
+                key: String(c.key || `bi:preset:${c.slot}`),
+                cdn: c.cdn === "cdn_turboflare" ? "cdn_turboflare" : "cdn_yandex",
+                label: String(c.label || c.default_title || c.title || c.slot),
+            }))
+        : _BI_PRESET_SLOT_FALLBACK;
+    const cards = baseList.map((def) => {
         const src = bySlot.get(def.slot) || {};
         const isTf = def.cdn === "cdn_turboflare";
-        const defaultEnabled = src.default_enabled !== undefined ? Boolean(src.default_enabled) : def.default_enabled;
-        const defaultTitle = String(src.default_title || "").trim() || def.default_title;
-        const defaultBadge = src.default_badge !== undefined && src.default_badge !== null ? String(src.default_badge).trim() : def.default_badge;
-        const defaultAddress = src.default_address !== undefined && src.default_address !== null ? String(src.default_address).trim() : def.default_address;
-        const defaultProfile = isTf
-            ? "prod"
-            : (src.default_profile === "fast" ? "fast" : (src.default_profile === "prod" ? "prod" : def.default_profile));
-        const normExitIds = (arr) => (
-            Array.isArray(arr)
-                ? Array.from(new Set(arr.filter((x) => Number.isInteger(x) && x > 0))).sort((a, b) => a - b)
-                : []
-        );
+        const defaultEnabled = src.default_enabled !== undefined ? Boolean(src.default_enabled) : true;
+        const defaultTitle = String(src.default_title || def.label || "").trim();
+        const defaultBadge = src.default_badge !== undefined && src.default_badge !== null ? String(src.default_badge).trim() : "";
+        const defaultAddress = src.default_address !== undefined && src.default_address !== null ? String(src.default_address).trim() : "";
+        const defaultProfile = isTf ? "prod" : (src.default_profile === "fast" ? "fast" : "prod");
         return {
             ...def,
             default_enabled: defaultEnabled,
@@ -199,6 +138,19 @@ export function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [
     };
     const sanitizePresetText = (val, maxLen) =>
         String(val || "").replace(/[?&\r\n]/g, " ").trim().slice(0, maxLen);
+
+    const profileMeta = settingsState.bi_profile_meta && typeof settingsState.bi_profile_meta === "object"
+        ? settingsState.bi_profile_meta
+        : {};
+    const _profLabel = (key, fallbackTitle, fbKb, fbMs, fbConn) => {
+        const m = profileMeta[key] && typeof profileMeta[key] === "object" ? profileMeta[key] : {};
+        const kb = Number.isFinite(Number(m.post_kb)) && Number(m.post_kb) > 0 ? Number(m.post_kb) : fbKb;
+        const ms = Number.isFinite(Number(m.interval_ms)) && Number(m.interval_ms) >= 0 ? Number(m.interval_ms) : fbMs;
+        const conn = Number.isFinite(Number(m.max_connections)) && Number(m.max_connections) > 0 ? Number(m.max_connections) : fbConn;
+        return `${fallbackTitle} (${kb} КБ · ${ms} мс · ${conn} конн.)`;
+    };
+    const prodProfileLabel = _profLabel("prod", "Прод", 16, 10, 2);
+    const fastProfileLabel = _profLabel("fast", "Ускоренный", 32, 20, 8);
 
     const renderCardEditorHtml = (card) => {
         const s = card.slot;
@@ -286,8 +238,8 @@ export function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [
                         <div class="field">
                             <label for="bp_${s}_profile">Профиль</label>
                             <select id="bp_${s}_profile" name="${s}_profile" class="input">
-                                <option value="prod" ${card.profile === "prod" ? "selected" : ""}>Прод (16 КБ · 10 мс · 2 конн.)</option>
-                                <option value="fast" ${card.profile === "fast" ? "selected" : ""}>Ускоренный (32 КБ · 20 мс · 8 конн.)</option>
+                                <option value="prod" ${card.profile === "prod" ? "selected" : ""}>${escapeHtml(prodProfileLabel)}</option>
+                                <option value="fast" ${card.profile === "fast" ? "selected" : ""}>${escapeHtml(fastProfileLabel)}</option>
                             </select>
                         </div>
                     `}
@@ -470,7 +422,7 @@ export function _openBiPresetsModal(settingsState, { focusSlot = null, nodes = [
             showToast("Выберите хотя бы 1 активную карточку", "error");
             return null;
         }
-        return { enabled: true, cards: cardsPatch };
+        return { cards: cardsPatch };
     };
 
     box.addEventListener("submit", async (e) => {

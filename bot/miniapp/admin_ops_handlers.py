@@ -276,6 +276,7 @@ async def api_admin_servers_status_config_put_handler(request: web.Request) -> w
     if json_err is not None or payload is None:
         return json_err  # type: ignore[return-value]
 
+    from database.repositories.servers_repo import get_all_servers, get_server_role
     from services.server_status_service import (
         get_admin_servers_status_config,
         save_status_ui_config,
@@ -283,10 +284,15 @@ async def api_admin_servers_status_config_put_handler(request: web.Request) -> w
 
     try:
         async with session_scope() as session:
+            servers = await get_all_servers(session)
+            valid_exit_ids = {
+                int(s.id) for s in servers if get_server_role(s) == "exit_node"
+            }
             saved = await save_status_ui_config(
                 session,
                 payload.model_dump(),
                 updated_by=ctx.telegram_id,
+                valid_exit_ids=valid_exit_ids,
             )
             await AuditService.log_action(
                 session,
@@ -296,7 +302,9 @@ async def api_admin_servers_status_config_put_handler(request: web.Request) -> w
                 target_id=None,
                 details={
                     "key": "server_status_ui_config",
+                    "visible_count": len(saved["visible_keys"]) if saved.get("visible_keys") is not None else None,
                     "hidden_count": len(saved["hidden_keys"]),
+                    "order_count": len(saved.get("row_order") or []),
                     "maintenance_count": len(saved["maintenance_keys"]),
                     "renamed_count": len(saved["custom_names"]),
                     "tg_show_all": bool(saved["tg_show_all"]),
