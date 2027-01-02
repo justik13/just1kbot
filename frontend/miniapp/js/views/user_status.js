@@ -73,7 +73,7 @@ function _formatUpdatedLabel(iso, nowMs = Date.now()) {
 
 export function renderUserStatusView(body, state, onBack) {
     if (_activeStatusCleanup) _activeStatusCleanup();
-    if (!state.statusRange) state.statusRange = "30d";
+    if (!state.statusRange) state.statusRange = "24h";
     if (!state.statusSelectedBar) state.statusSelectedBar = {};
 
     let statusData = null;

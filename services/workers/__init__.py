@@ -34,7 +34,6 @@ WorkerFactory = Callable[[Bot], Awaitable[None]]
 class WorkerDefinition:
     name: str
     factory: WorkerFactory
-    critical: bool
     max_consecutive_failures: int = 10
     stability_window: float = 300.0
 
@@ -46,7 +45,7 @@ class WorkerHealth:
     last_finished_at: float | None
     consecutive_failures: int
     last_error_type: str | None
-    critical: bool
+    critical: bool = False
     cooldown_until: float | None = None
     next_restart_at: float | None = None
 
@@ -61,7 +60,6 @@ _supervisor_healthy = False
 _started_at: float | None = None
 
 _SUPERVISOR_CHECK_INTERVAL = 15.0
-_STARTUP_GRACE_PERIOD = 30.0
 _ALERT_DELIVERY_TIMEOUT = 30.0
 _ALERT_SHUTDOWN_GRACE = 1.0
 
@@ -75,12 +73,12 @@ def _node_monitor(bot): return node_monitor_loop(bot, shutdown_event)
 
 
 WORKERS: tuple[WorkerDefinition, ...] = (
-    WorkerDefinition("traffic", _traffic, False),
-    WorkerDefinition("cleanup", _cleanup, False),
-    WorkerDefinition("notifications", _notifications, False),
-    WorkerDefinition("credit_notifications", _credit_notifications, False),
-    WorkerDefinition("heartbeat", _heartbeat, False),
-    WorkerDefinition("node_monitor", _node_monitor, False),
+    WorkerDefinition("traffic", _traffic),
+    WorkerDefinition("cleanup", _cleanup),
+    WorkerDefinition("notifications", _notifications),
+    WorkerDefinition("credit_notifications", _credit_notifications),
+    WorkerDefinition("heartbeat", _heartbeat),
+    WorkerDefinition("node_monitor", _node_monitor),
 )
 
 
@@ -114,17 +112,6 @@ def get_worker_health_snapshot() -> dict[str, object]:
 def heartbeat_allowed(*, now: float | None = None) -> bool:
     if _fatal_shutdown or not _supervisor_healthy or shutdown_event.is_set():
         return False
-    current = time.monotonic() if now is None else now
-    in_grace = _started_at is not None and current - _started_at < _STARTUP_GRACE_PERIOD
-    for definition in WORKERS:
-        if not definition.critical:
-            continue
-        health = _worker_health.get(definition.name)
-        task = _worker_tasks.get(definition.name)
-        if health is None or health.state in {"failed", "stopped"}:
-            return False
-        if not in_grace and (health.state != "running" or task is None or task.done()):
-            return False
     return True
 
 
@@ -264,10 +251,6 @@ async def _supervise_workers(bot: Bot, *, check_interval: float | None = None,
             _schedule_alert(bot, f"crash:{name}", ALERT_TITLE_WORKER_FAILED, name, count, error_type)
 
             if count > definition.max_consecutive_failures:
-                if definition.critical:
-                    health.state = "failed"
-                    _fatal(bot, name, count, error_type)
-                    break
                 logger.critical("Non-critical worker %s exhausted restart budget, entering cooldown", name)
                 health.state = "cooldown"
                 health.cooldown_until = now + 900.0
@@ -302,7 +285,7 @@ async def start_background_workers(bot: Bot) -> list[asyncio.Task]:
     _supervisor_healthy = True
     _started_at = time.monotonic()
     for definition in WORKERS:
-        _worker_health[definition.name] = WorkerHealth("starting", None, None, 0, None, definition.critical)
+        _worker_health[definition.name] = WorkerHealth("starting", None, None, 0, None)
         _spawn(definition, bot, _started_at)
     _supervisor_task = asyncio.create_task(_supervise_workers(bot), name="worker_supervisor")
     _supervisor_task.add_done_callback(lambda task: _supervisor_done(task, bot))
