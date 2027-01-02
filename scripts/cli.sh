@@ -1557,21 +1557,44 @@ cmd_restore() {
     info "3.1/5. Создание предварительного страховочного дампа текущей БД..."
     local restore_ts
     restore_ts=$(date +%Y%m%d_%H%M%S)
+    local pre_restore_tmp_gz="${tmp_dir}/pre_restore_${restore_ts}.sql.gz"
     local pre_restore_backup_file="${PROJECT_DIR}/backups/pre_restore_${restore_ts}.sql.gz"
+    local pre_restore_encrypted=0
+    local age_recipient=""
+    age_recipient="$(get_env_var "BACKUP_AGE_RECIPIENT" "")"
     mkdir -p "${PROJECT_DIR}/backups"
     # Safety dump is a hard precondition of the destructive phase. Fail-closed:
     # pg_dump/gzip failure (pipefail is global) or an invalid archive aborts
     # restore BEFORE any DROP DATABASE. No plaintext dump with loose perms.
     umask 077
-    if ! docker compose exec -T db pg_dump -U "$pg_user" -d "$pg_db" 2>/dev/null | gzip -c > "$pre_restore_backup_file"; then
+    if ! docker compose exec -T db pg_dump -U "$pg_user" -d "$pg_db" 2>/dev/null | gzip -c > "$pre_restore_tmp_gz"; then
         error "Не удалось создать страховочный дамп текущей БД. Восстановление отменено — база НЕ изменена."
         cleanup_restore
         return 1
     fi
-    if ! gzip -t "$pre_restore_backup_file" 2>/dev/null || [[ ! -s "$pre_restore_backup_file" ]]; then
+    if ! gzip -t "$pre_restore_tmp_gz" 2>/dev/null || [[ ! -s "$pre_restore_tmp_gz" ]]; then
         error "Страховочный дамп пуст или повреждён. Восстановление отменено — база НЕ изменена."
         cleanup_restore
         return 1
+    fi
+    if [[ -n "$age_recipient" ]] && command -v age >/dev/null 2>&1; then
+        pre_restore_backup_file="${PROJECT_DIR}/backups/pre_restore_${restore_ts}.sql.gz.age"
+        if ! age -r "$age_recipient" -o "$pre_restore_backup_file" "$pre_restore_tmp_gz" 2>/dev/null || [[ ! -s "$pre_restore_backup_file" ]]; then
+            rm -f "$pre_restore_backup_file" 2>/dev/null || true
+            error "Не удалось зашифровать страховочный дамп ключом age. Восстановление отменено — база НЕ изменена."
+            cleanup_restore
+            return 1
+        fi
+        chmod 600 "$pre_restore_backup_file" 2>/dev/null || true
+        pre_restore_encrypted=1
+    else
+        warn "BACKUP_AGE_RECIPIENT не задан или age недоступен — страховочный дамп сохранён без шифрования (права 600)."
+        if ! cp -f "$pre_restore_tmp_gz" "$pre_restore_backup_file"; then
+            error "Не удалось сохранить страховочный дамп текущей БД. Восстановление отменено — база НЕ изменена."
+            cleanup_restore
+            return 1
+        fi
+        chmod 600 "$pre_restore_backup_file" 2>/dev/null || true
     fi
 
     info "4/5. Полная переинициализация базы данных и накат дампа..."
@@ -1590,13 +1613,13 @@ cmd_restore() {
 
     if ! docker compose exec -T db psql -U "$pg_user" -d "$pg_db" -v ON_ERROR_STOP=1 < "$tmp_sql"; then
         error "Ошибка при накате SQL дампа в PostgreSQL!"
-        if [[ -s "$pre_restore_backup_file" ]]; then
+        if [[ -s "$pre_restore_tmp_gz" ]]; then
             warn "Попытка отката к состоянию базы данных до начала операции восстановления..."
             # Rollback is also strict: if reinitialize+replay of the safety
             # dump cannot be completed, say so loudly instead of pretending.
             if docker compose exec -T db dropdb -U "$pg_user" --if-exists "$pg_db" >/dev/null 2>&1 \
                 && docker compose exec -T db createdb -U "$pg_user" "$pg_db" \
-                && gunzip -c "$pre_restore_backup_file" | docker compose exec -T db psql -U "$pg_user" -d "$pg_db" -v ON_ERROR_STOP=1 >/dev/null 2>&1; then
+                && gunzip -c "$pre_restore_tmp_gz" | docker compose exec -T db psql -U "$pg_user" -d "$pg_db" -v ON_ERROR_STOP=1 >/dev/null 2>&1; then
                 warn "Исходное состояние базы данных возвращено."
             else
                 warn "Автоматический откат не удался. Страховочный дамп сохранён: $pre_restore_backup_file — восстановите его вручную."
@@ -1611,10 +1634,14 @@ cmd_restore() {
 
     # Страховочный дамп сохранён в ./backups/ и переживает restore; храним
     # ограниченное окно последних дампов, чтобы каталог не рос бесконечно.
-    find "${PROJECT_DIR}/backups" -name "pre_restore_*.sql.gz" -mtime +14 -delete 2>/dev/null || true
+    find "${PROJECT_DIR}/backups" -name "pre_restore_*.sql.gz*" -mtime +14 -delete 2>/dev/null || true
     if [[ -s "$pre_restore_backup_file" ]]; then
         chmod 600 "$pre_restore_backup_file" 2>/dev/null || true
-        log "Страховочный дамп состояния до восстановления сохранён: ${BOLD}${pre_restore_backup_file}${NC}"
+        if [[ "$pre_restore_encrypted" -eq 1 ]]; then
+            log "Зашифрованный страховочный дамп состояния до восстановления сохранён: ${BOLD}${pre_restore_backup_file}${NC}"
+        else
+            log "Страховочный дамп состояния до восстановления сохранён: ${BOLD}${pre_restore_backup_file}${NC}"
+        fi
     fi
 
     info "5/5. Запуск контейнера бота..."

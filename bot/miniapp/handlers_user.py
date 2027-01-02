@@ -350,14 +350,6 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
         std_pending_limit = getattr(vless_sub, "pending_device_limit", None) if vless_sub else None
         std_pending_from = getattr(vless_sub, "pending_from", None) if vless_sub else None
         eff_std_renew_limit = max(2, min(10, int(std_pending_limit or std_limit or 2)))
-        std_base_renew = Decimal(calculate_standard_price(eff_std_renew_limit, 30, now=now))
-        std_due, _, _, _, _ = calculate_effective_discount(
-            std_base_renew,
-            promo_pct=promo_pct,
-            promo_label=promo_label,
-            welcome_pct=int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100) if welcome_discount_eligible else 0,
-        )
-        std_autorenew_price = int(std_due)
 
         pending_limit = wi_sub.pending_device_limit if wi_sub else None
         pending_from = wi_sub.pending_from if wi_sub else None
@@ -368,18 +360,63 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                 int(pending_limit or (wi_sub.device_limit if wi_sub else 1) or 1),
             ),
         )
+        wi_ref_dt = (
+            wi_sub.expires_at
+            if (wi_sub and wi_sub.expires_at and wi_sub.expires_at > now)
+            else now
+        )
+        wi_promo_cfg = (
+            promo_cfg
+            if wi_ref_dt == now
+            else await load_promo_discount_config(session, now=wi_ref_dt)
+        )
+        wi_promo_pct = int(wi_promo_cfg["percent"]) if wi_promo_cfg.get("active") else 0
+        wi_promo_label = str(wi_promo_cfg.get("label") or "")
         wi_is_active_period = is_wi_active_period(wi_sub, now)
-        wi_due, _, _, _, _ = calculate_effective_discount(
+        wi_uses_welcome = bool(welcome_discount_eligible and not wi_is_active_period)
+        wi_due, _, wi_disc_src, _, _ = calculate_effective_discount(
             calculate_wi_tier_price(eff_wi_renew_limit),
-            promo_pct=promo_pct,
-            promo_label=promo_label,
+            promo_pct=wi_promo_pct,
+            promo_label=wi_promo_label,
             welcome_pct=(
                 int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100)
-                if welcome_discount_eligible and not wi_is_active_period
+                if wi_uses_welcome
                 else 0
             ),
         )
         wi_autorenew_price = int(wi_due)
+
+        std_ref_dt = (
+            vless_sub.expires_at
+            if (vless_sub and vless_sub.expires_at and vless_sub.expires_at > now)
+            else now
+        )
+        std_promo_cfg = (
+            promo_cfg
+            if std_ref_dt == now
+            else await load_promo_discount_config(session, now=std_ref_dt)
+        )
+        std_promo_pct = int(std_promo_cfg["percent"]) if std_promo_cfg.get("active") else 0
+        std_promo_label = str(std_promo_cfg.get("label") or "")
+        wi_autorenew_consumes_welcome = bool(
+            wi_disc_src == "welcome"
+            and wi_sub is not None
+            and getattr(wi_sub, "auto_renew_enabled", False)
+            and getattr(vless_sub, "auto_renew_enabled", False)
+        )
+        std_welcome_pct = (
+            int(REFERRAL_WELCOME_DISCOUNT_PERCENT * 100)
+            if welcome_discount_eligible and not wi_autorenew_consumes_welcome
+            else 0
+        )
+        std_base_renew = Decimal(calculate_standard_price(eff_std_renew_limit, 30, now=std_ref_dt))
+        std_due, _, _, _, _ = calculate_effective_discount(
+            std_base_renew,
+            promo_pct=std_promo_pct,
+            promo_label=std_promo_label,
+            welcome_pct=std_welcome_pct,
+        )
+        std_autorenew_price = int(std_due)
         wi_available_bytes = (
             max(
                 0,
@@ -542,6 +579,10 @@ async def api_user_dashboard_handler(request: web.Request) -> web.Response:
                         "effective_label": "с 8 января",
                         "min_7d_rub": int(STANDARD_PLANS_NEXT[7][0]),
                         "min_30d_rub": int(STANDARD_PLANS_NEXT[30][0]),
+                        "plans": {
+                            str(days): {"base_rub": int(base), "step_rub": int(step)}
+                            for days, (base, step) in sorted(STANDARD_PLANS_NEXT.items())
+                        },
                     }
                     if now < STANDARD_PLANS_EFFECTIVE_AT
                     else None
@@ -1129,7 +1170,6 @@ async def api_user_device_priority_handler(request: web.Request) -> web.Response
             {"ok": False, "error": "Подождите пару секунд перед следующим изменением."},
             status=429,
         )
-    _DEVICE_PRIORITY_COOLDOWN[prio_key] = now_mono
 
     payload, parse_err = await _parse_json_model(request, DevicePriorityPayload)
     if parse_err is not None or payload is None:
@@ -1146,6 +1186,7 @@ async def api_user_device_priority_handler(request: web.Request) -> web.Response
         )
         if not updated:
             return web.json_response({"ok": False, "error": "Устройство не найдено"}, status=404)
+        _DEVICE_PRIORITY_COOLDOWN[prio_key] = now_mono
 
         wi_sub = await white_internet_repo.get_subscription_by_user_id(session, user.id)
         if wi_sub is not None and wi_sub.status == WhiteInternetStatus.ACTIVE:
@@ -1200,7 +1241,6 @@ async def api_user_device_std_priority_handler(request: web.Request) -> web.Resp
             {"ok": False, "error": "Подождите пару секунд перед следующим изменением."},
             status=429,
         )
-    _DEVICE_PRIORITY_COOLDOWN[prio_key] = now_mono
 
     payload, parse_err = await _parse_json_model(request, DevicePriorityPayload)
     if parse_err is not None or payload is None:
@@ -1217,6 +1257,7 @@ async def api_user_device_std_priority_handler(request: web.Request) -> web.Resp
         )
         if not updated:
             return web.json_response({"ok": False, "error": "Устройство не найдено"}, status=404)
+        _DEVICE_PRIORITY_COOLDOWN[prio_key] = now_mono
 
         vless_sub = await vless_subscription_repo.get_subscription_by_user_id(session, user.id)
         if vless_sub is not None and SubscriptionService.check_vpn_access(user, vless_sub=vless_sub):
@@ -1335,4 +1376,4 @@ async def api_user_servers_status_handler(request: web.Request) -> web.Response:
     async with session_scope() as session:
         payload = await get_user_servers_status(session)
 
-    return web.json_response({"ok": True, **payload})
+    return web.json_response({"ok": True, "server_now": now_utc().isoformat(), **payload})

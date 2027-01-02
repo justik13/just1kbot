@@ -4,6 +4,7 @@ import {
     copyText,
     escapeHtml,
     formatShortHwid,
+    newIdempotencyKey,
     openModal,
     showConfirmModal,
     showToast,
@@ -36,6 +37,7 @@ export function bindUserDetailActions({
     const forgiveDebtBtn = root.querySelector("#detForgiveDebtBtn");
     if (forgiveDebtBtn) {
         forgiveDebtBtn.addEventListener("click", () => {
+            const idemKey = newIdempotencyKey();
             showConfirmModal({
                 title: "Погасить задолженность?",
                 message: `Списать долг ${debt} ₽ пользователю ${uname}?`,
@@ -44,7 +46,10 @@ export function bindUserDetailActions({
                 isDestructive: true,
                 restoreFocusSelector: "#userDetailBackBtn",
                 onConfirm: async () => {
-                    const res = await api.adjustUser(details.id, { action: "forgive_debt" });
+                    const res = await api.adjustUser(details.id, {
+                        action: "forgive_debt",
+                        idempotency_key: idemKey,
+                    });
                     showToast(res.message || "Задолженность списана");
                     await refreshAll();
                     schedulePostModalFocus("#userDetailBackBtn");
@@ -75,6 +80,7 @@ export function bindUserDetailActions({
         const notifyUser = Boolean(bonusForm.querySelector("input[name='notify_user']")?.checked);
         const sendNoteToUser = Boolean(bonusForm.querySelector("input[name='send_note_to_user']")?.checked);
         const isNegative = amount < 0;
+        const idemKey = newIdempotencyKey();
         showConfirmModal({
             title: isNegative ? "Списать средства с баланса?" : "Начислить бонус на баланс?",
             message: `${isNegative ? "Списание" : "Начисление"}: ${amount > 0 ? `+${amount}` : amount} ₽ для ${uname}.${notifyUser ? " Пользователь получит уведомление в Telegram." : ""}`,
@@ -89,6 +95,7 @@ export function bindUserDetailActions({
                     note,
                     notify_user: notifyUser,
                     send_note_to_user: sendNoteToUser,
+                    idempotency_key: idemKey,
                 });
                 showToast(res.message || "Баланс обновлён");
                 bonusForm.reset();

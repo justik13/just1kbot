@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+from functools import lru_cache
 import logging
+import os
 import re
 import traceback
 from typing import Any
@@ -87,6 +89,17 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+@lru_cache(maxsize=8)
+def _get_custom_sub_prefix_pattern(raw_prefix: str) -> tuple[re.Pattern[str], str] | None:
+    cleaned = "/" + raw_prefix.strip().strip("/")
+    if cleaned in ("/", "/sub", "/sub/wl"):
+        return None
+    return (
+        re.compile(rf"({re.escape(cleaned)}/)[A-Za-z0-9_-]{{16,}}"),
+        r"\1[TOKEN_REDACTED]",
+    )
+
+
 def sanitize_text(value: Any) -> str:
     """Return printable text with known credential forms removed."""
     if value is None:
@@ -94,6 +107,11 @@ def sanitize_text(value: Any) -> str:
     sanitized = str(value)
     for pattern, replacement in _PATTERNS:
         sanitized = pattern.sub(replacement, sanitized)
+    custom_pat = _get_custom_sub_prefix_pattern(
+        os.getenv("WHITE_INTERNET_SUB_PATH_PREFIX", "")
+    )
+    if custom_pat is not None:
+        sanitized = custom_pat[0].sub(custom_pat[1], sanitized)
     return sanitized
 
 

@@ -629,6 +629,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                             use_balance=True,
                             allow_early_downgrade=True,
                             idempotency_key=wi_idem_key,
+                            promo_ref_time=current_time,
                         )
                         if res.get("status") == "paid":
                             _autorenew_retry_state.pop(retry_key, None)
@@ -742,6 +743,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                         30,
                         operation="renew",
                         allow_early_downgrade=has_pending_downgrade,
+                        promo_ref_time=current_time,
                     )
                     if quote.get("blocked_reason"):
                         logger.info(
@@ -790,6 +792,7 @@ async def _process_auto_renewals(bot: Bot, current_time: datetime) -> None:
                             use_balance=True,
                             allow_early_downgrade=has_due_downgrade,
                             idempotency_key=idem_key,
+                            promo_ref_time=current_time,
                         )
                         if res.get("status") == "paid":
                             _autorenew_retry_state.pop(std_retry_key, None)

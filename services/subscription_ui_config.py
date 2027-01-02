@@ -612,13 +612,12 @@ async def save_bi_presets_config(
 
         if c_enabled:
             enabled_count += 1
-            if next_enabled:
-                label_key = (c_title.lower(), _normalize_bi_preset_badge_for_dedup(c_badge))
-                if label_key in seen_enabled_labels:
-                    raise ValueError(
-                        f"Дублируется название и бейдж у включённых карточек: «{c_title}»"
-                    )
-                seen_enabled_labels.add(label_key)
+            label_key = (c_title.lower(), _normalize_bi_preset_badge_for_dedup(c_badge))
+            if label_key in seen_enabled_labels:
+                raise ValueError(
+                    f"Дублируется название и бейдж у включённых карточек: «{c_title}»"
+                )
+            seen_enabled_labels.add(label_key)
 
         merged_cards[slot] = {
             "enabled": c_enabled,
@@ -629,8 +628,8 @@ async def save_bi_presets_config(
             "exit_ids": c_exit_ids,
         }
 
-    if next_enabled and enabled_count == 0:
-        raise ValueError("При включённом авто-режиме должна быть активна хотя бы 1 карточка")
+    if enabled_count == 0:
+        raise ValueError("Должна быть активна хотя бы 1 карточка")
 
     stored, encoded = _serialize_bi_presets_payload(
         enabled=next_enabled,

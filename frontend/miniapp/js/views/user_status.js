@@ -80,6 +80,7 @@ export function renderUserStatusView(body, state, onBack) {
     let loadError = "";
     let loading = false;
     let lastFetchAt = 0;
+    let clockOffsetMs = 0;
     let pendingFocusBar = null;
     let disposed = false;
     let tickTimerId = null;
@@ -111,7 +112,7 @@ export function renderUserStatusView(body, state, onBack) {
         if (!isAlive() || !statusData) return;
         const labelEl = body.querySelector("#statusUpdatedLabel");
         if (!labelEl) return;
-        const text = _formatUpdatedLabel(statusData.updated_at);
+        const text = _formatUpdatedLabel(statusData.updated_at, Date.now() + clockOffsetMs);
         if (labelEl.textContent !== text) labelEl.textContent = text;
     };
 
@@ -165,7 +166,7 @@ export function renderUserStatusView(body, state, onBack) {
             return Array.isArray(bars) && bars.some((b) => b.st === "empty");
         });
         const leftLbl = winKey === "24h" ? "24 ч назад" : "30 дн. назад";
-        const updatedText = _formatUpdatedLabel(data.updated_at);
+        const updatedText = _formatUpdatedLabel(data.updated_at, Date.now() + clockOffsetMs);
 
         const rowsHtml = items.length
             ? items.map((it) => {
@@ -263,7 +264,6 @@ export function renderUserStatusView(body, state, onBack) {
                 <span class="legend-item"><span class="legend-swatch is-ok"></span><span>Норма</span></span>
                 <span class="legend-item"><span class="legend-swatch is-partial"></span><span>Перебои</span></span>
                 <span class="legend-item"><span class="legend-swatch is-down"></span><span>Сбой</span></span>
-                <span class="legend-item"><span class="legend-swatch is-maintenance"></span><span>Техработы</span></span>
                 ${hasEmptyBars ? `<span class="legend-item"><span class="legend-swatch is-empty"></span><span>Нет данных</span></span>` : ""}
             </div>
 
@@ -325,6 +325,8 @@ export function renderUserStatusView(body, state, onBack) {
         try {
             const nextData = await api.getServersStatus();
             if (!isAlive()) return;
+            const serverNowDate = nextData && nextData.server_now ? parseDate(nextData.server_now) : null;
+            clockOffsetMs = serverNowDate ? (serverNowDate.getTime() - Date.now()) : 0;
             statusData = nextData;
             hasNewData = true;
         } catch (err) {
@@ -348,7 +350,7 @@ export function renderUserStatusView(body, state, onBack) {
     };
 
     tickTimerId = setInterval(() => {
-        if (!isAlive()) return;
+        if (!isAlive() || document.hidden) return;
         updateFooterLabel();
         maybeAutoRefresh();
     }, 1000);
