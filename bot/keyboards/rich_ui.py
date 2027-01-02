@@ -30,7 +30,6 @@ from aiogram.types import (
     InputRichBlockBlockQuotation,
     InputRichBlockButtons,
     InputRichBlockDetails,
-    InputRichBlockDivider,
     InputRichBlockFooter,
     InputRichBlockList,
     InputRichBlockListItem,
@@ -69,6 +68,7 @@ logger = logging.getLogger(__name__)
 _BANNER_DIR = Path(__file__).resolve().parents[1] / "assets" / "banners"
 _BANNER_FILES: dict[str, str] = {
     "start": "start.jpg",
+    "referral": "referral.jpg",
     "status": "status.jpg",
     "cabinet": "cabinet.jpg",
 }
@@ -211,13 +211,10 @@ def build_start_rich_blocks(
     *,
     greeting_name: str | None,
     discount_pct: int | None,
-    balance_value: str,
-    balance_detail: str,
-    std_kpi: Any,
-    std_detail: Any = None,
-    wi_kpi: Any,
-    wi_detail: Any = None,
-    ref_summary: str,
+    balance_row: Any,
+    std_row: Any,
+    wi_row: Any,
+    ref_row: str,
     action_hint_plain: str,
     miniapp_url: str,
     connect_btn_text: str,
@@ -263,37 +260,18 @@ def build_start_rich_blocks(
     blocks.append(
         InputRichBlockTable(
             is_bordered=True,
-            is_striped=False,
+            is_striped=True,
             is_compact=True,
             cells=[
-                [
-                    _cell("Баланс", header=True, align="center"),
-                    _cell("Стандарт", header=True, align="center"),
-                    _cell("Белый интернет", header=True, align="center"),
-                ],
-                [
-                    _cell(balance_value, align="center"),
-                    _cell(std_kpi, align="center"),
-                    _cell(wi_kpi, align="center"),
-                ],
+                [_cell(RichTextBold(text="Баланс")), _cell(balance_row)],
+                [_cell(RichTextBold(text="Стандарт")), _cell(std_row)],
+                [_cell(RichTextBold(text="Белый интернет")), _cell(wi_row)],
+                [_cell(RichTextBold(text="Рефералы")), _cell(ref_row)],
             ],
         )
     )
-    blocks.append(InputRichBlockDivider())
-
-    detail_parts: list[Any] = [balance_detail]
-    if std_detail or wi_detail:
-        detail_parts.append("\n")
-        if std_detail:
-            detail_parts.extend(std_detail if isinstance(std_detail, list) else [std_detail])
-        if std_detail and wi_detail:
-            detail_parts.append("\n")
-        if wi_detail:
-            detail_parts.extend(wi_detail if isinstance(wi_detail, list) else [wi_detail])
-    detail_parts.extend(["\n", ref_summary])
     if action_hint_plain:
-        detail_parts.extend(["\n", action_hint_plain])
-    blocks.append(InputRichBlockParagraph(text=detail_parts))
+        blocks.append(InputRichBlockParagraph(text=action_hint_plain))
 
     clean_sub = str(sub_url).strip() if sub_url else ""
     connect_steps = (
@@ -435,7 +413,7 @@ def build_servers_status_rich_blocks(
             legend_lines.append(
                 f"{infra_item['name']} — общий маршрут, через который работают все локации."
             )
-        legend_lines.append("🟢 Работает · 🟡 Перебои / Проверяется · 🔴 Сбой · ⚪ Техработы")
+        legend_lines.append("🟢\u00a0Работает · 🟡\u00a0Перебои / Проверяется · 🔴\u00a0Сбой · ⚪\u00a0Техработы")
         legend_lines.append("История за 30 дней доступна в кабинете.")
         blocks.append(
             InputRichBlockDetails(

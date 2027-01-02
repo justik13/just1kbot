@@ -150,13 +150,11 @@ async def _build_start_profile_context(session, db_user) -> dict:
     )
     if is_hold and std_has_period:
         std_line = "Стандарт: <b>приостановлен</b>"
-        std_kpi: object = "Пауза"
-        std_detail: object = None
+        std_row: object = "Приостановлен"
     elif std_active and vless_sub and vless_sub.expires_at:
         if is_permanent_subscription(vless_sub.expires_at):
             std_line = f"Стандарт: <b>без срока</b> ({vless_sub.device_limit or 2} устр.)"
-            std_kpi = "Без срока"
-            std_detail = f"Стандарт: {vless_sub.device_limit or 2} устр."
+            std_row = f"Без срока · {vless_sub.device_limit or 2}\u00a0устр."
         elif vless_sub.expires_at <= now:
             std_in_grace = True
             std_exp = format_tg_time(vless_sub.expires_at)
@@ -164,24 +162,22 @@ async def _build_start_profile_context(session, db_user) -> dict:
                 f"Стандарт: <b>льготный период</b> "
                 f"(истёк {std_exp} — продлите)"
             )
-            std_kpi = "Льготный"
-            std_detail = [
-                "Стандарт: истёк ",
+            std_row = [
+                "Льготный (истёк ",
                 rich_datetime(vless_sub.expires_at, fmt="dt", fallback_format="%d.%m.%Y %H:%M МСК"),
-                " — продлите",
+                ")",
             ]
         else:
             std_exp = format_tg_time(vless_sub.expires_at, format_spec="d", fallback_format="%d.%m.%Y")
             std_line = f"Стандарт: до <b>{std_exp}</b> ({vless_sub.device_limit or 2} устр.)"
-            std_kpi = [
+            std_row = [
                 "до ",
                 rich_datetime(vless_sub.expires_at, fmt="d", fallback_format="%d.%m.%Y"),
+                f" · {vless_sub.device_limit or 2}\u00a0устр.",
             ]
-            std_detail = f"Стандарт: {vless_sub.device_limit or 2} устр."
     else:
         std_line = "Стандарт: <b>не подключён</b>"
-        std_kpi = "—"
-        std_detail = None
+        std_row = "Не подключён"
 
     wi_raw_period = bool(
         wi_sub
@@ -202,14 +198,12 @@ async def _build_start_profile_context(session, db_user) -> dict:
     )
     if is_hold and wi_raw_period:
         wi_line = "Белый интернет: <b>приостановлен</b>"
-        wi_kpi = "Пауза"
-        wi_detail: object = None
+        wi_row: object = "Приостановлен"
     elif wi_exhausted and wi_sub and wi_sub.expires_at:
         wi_exp = format_tg_time(wi_sub.expires_at, format_spec="d", fallback_format="%d.%m.%Y")
         wi_line = f"Белый интернет: <b>трафик исчерпан</b> (до {wi_exp})"
-        wi_kpi = "0 ГБ"
-        wi_detail = [
-            "Белый интернет: до ",
+        wi_row = [
+            "0 ГБ (исчерпан) · до ",
             rich_datetime(wi_sub.expires_at, fmt="d", fallback_format="%d.%m.%Y"),
         ]
     elif wi_has_period and wi_sub and wi_sub.expires_at:
@@ -221,15 +215,13 @@ async def _build_start_profile_context(session, db_user) -> dict:
         rem_gb = max(0.0, (total_bytes - used_bytes) / (1024 ** 3))
         wi_exp = format_tg_time(wi_sub.expires_at, format_spec="d", fallback_format="%d.%m.%Y")
         wi_line = f"Белый интернет: до <b>{wi_exp}</b> (ост. <b>{rem_gb:.1f} ГБ</b>)"
-        wi_kpi = f"{rem_gb:.1f} ГБ"
-        wi_detail = [
-            "Белый интернет: до ",
+        wi_row = [
+            f"{rem_gb:.1f}\u00a0ГБ · до ",
             rich_datetime(wi_sub.expires_at, fmt="d", fallback_format="%d.%m.%Y"),
         ]
     else:
         wi_line = "Белый интернет: <b>не подключён</b>"
-        wi_kpi = "—"
-        wi_detail = None
+        wi_row = "Не подключён"
 
     total_rub = int(bal.available)
     real_rub = int(bal.real_available)
@@ -237,10 +229,15 @@ async def _build_start_profile_context(session, db_user) -> dict:
     debt_rub = int(bal.debt)
     if debt_rub > 0:
         balance_line = f"• Баланс: <b>{total_rub} ₽</b> (долг: <b>{debt_rub} ₽</b>)"
-        balance_detail = f"Долг: {debt_rub} ₽"
+        balance_row = f"{total_rub}\u00a0₽ (долг {debt_rub}\u00a0₽)"
     else:
         balance_line = f"• Баланс: <b>{total_rub} ₽</b> (осн. {real_rub} ₽ · бонусы {bonus_rub} ₽)"
-        balance_detail = f"Основной: {real_rub} ₽ · Бонусы: {bonus_rub} ₽"
+        if real_rub > 0 and bonus_rub > 0:
+            balance_row = f"{total_rub}\u00a0₽ ({real_rub}\u00a0₽ осн. · {bonus_rub}\u00a0₽ бон.)"
+        elif bonus_rub > 0:
+            balance_row = f"{total_rub}\u00a0₽ (бонусы)"
+        else:
+            balance_row = f"{total_rub}\u00a0₽"
     profile_block = (
         "<b>Ваш профиль:</b>\n"
         f"{balance_line}\n"
@@ -268,13 +265,13 @@ async def _build_start_profile_context(session, db_user) -> dict:
             f"Друг получает скидку <b>{welcome_pct}%</b> на первый заказ, "
             f"а вы получаете бонусы с каждой его оплаты.{ref_next_line}"
         )
-        ref_summary = f"Рефералы: {tier.name} · {ref_rate_pct}%{ref_rich_next}"
+        ref_row = f"{tier.name} · {ref_rate_pct}%{ref_rich_next}"
     else:
         referral_block = (
             f"<b>Пригласите друзей:</b> друг получит скидку <b>{welcome_pct}%</b> на первый заказ, "
             f"а вы — <b>{ref_rate_pct}%</b> бонусами на баланс."
         )
-        ref_summary = f"Рефералы: другу −{welcome_pct}%, вам {ref_rate_pct}% бонусами"
+        ref_row = f"Другу −{welcome_pct}%, вам {ref_rate_pct}% бонусами"
 
     is_std_grace_only = bool(std_in_grace and not wi_active)
     if is_hold:
@@ -335,13 +332,10 @@ async def _build_start_profile_context(session, db_user) -> dict:
         "start_app_tab": start_app_tab,
         "welcome_discount_pct": welcome_pct,
         "rich": {
-            "balance_value": f"{total_rub} ₽",
-            "balance_detail": balance_detail,
-            "std_kpi": std_kpi,
-            "std_detail": std_detail,
-            "wi_kpi": wi_kpi,
-            "wi_detail": wi_detail,
-            "ref_summary": ref_summary,
+            "balance_row": balance_row,
+            "std_row": std_row,
+            "wi_row": wi_row,
+            "ref_row": ref_row,
             "action_hint_plain": (
                 ""
                 if (has_active_sub and not is_hold and not is_std_grace_only and debt_rub <= 0 and not wi_exhausted)
@@ -538,7 +532,7 @@ async def cmd_start(message: Message) -> None:
     new_msg_id = await send_rich_or_html(
         message.bot,
         message.chat.id,
-        banner_name="start",
+        banner_name="referral" if has_discount else "start",
         blocks=rich_blocks,
         fallback_html=msg_text,
         fallback_markup=kb,
@@ -680,13 +674,10 @@ async def _build_start_bundle(
     rich_blocks = build_start_rich_blocks(
         greeting_name=raw_name,
         discount_pct=profile_ctx["welcome_discount_pct"] if has_discount else None,
-        balance_value=rich_data["balance_value"],
-        balance_detail=rich_data["balance_detail"],
-        std_kpi=rich_data["std_kpi"],
-        std_detail=rich_data["std_detail"],
-        wi_kpi=rich_data["wi_kpi"],
-        wi_detail=rich_data["wi_detail"],
-        ref_summary=rich_data["ref_summary"],
+        balance_row=rich_data["balance_row"],
+        std_row=rich_data["std_row"],
+        wi_row=rich_data["wi_row"],
+        ref_row=rich_data["ref_row"],
         action_hint_plain=rich_data["action_hint_plain"],
         miniapp_url=app_url,
         connect_btn_text=connect_btn_text,
@@ -739,7 +730,7 @@ async def cb_servers_status_back(callback: CallbackQuery) -> None:
                     has_discount=has_discount,
                     mtproto_url=mtproto_url,
                 )
-                banner_name = "start"
+                banner_name = "referral" if has_discount else "start"
                 is_unregistered = False
     except Exception as exc:
         logger.warning("Failed to restore /start view from status: %s", exc)
@@ -800,7 +791,6 @@ async def cb_servers_status(callback: CallbackQuery) -> None:
     with contextlib.suppress(Exception):
         if outcome == "failed":
             await callback.answer(_MSG_EDIT_FAILED_ALERT, show_alert=False)
-        elif is_refresh and outcome == "not_modified":
         elif is_refresh and outcome == "not_modified":
             await callback.answer("Данные актуальны")
         elif is_refresh:

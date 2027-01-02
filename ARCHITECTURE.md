@@ -26,7 +26,7 @@
 - `bot/` — слой интерфейсов:
   - `bot/main.py` — сборка `Bot`/`Dispatcher`, `aiohttp.web.Application`, middleware, `HealthcheckAccessLogger`, graceful shutdown и отмена фоновых задач;
   - `bot/handlers/` — Telegram-вход (`start.py`, `notifications.py`), вебхуки и `/health` (`webhook.py`), фиды подписок и лендинг (`vless_web.py`, `white_internet_web.py`);
-  - `bot/assets/banners/` — обложки для `RichMessage` в Telegram (`start.jpg`, `status.jpg`, `cabinet.jpg`);
+  - `bot/assets/banners/` — обложки для `RichMessage` в Telegram (`start.jpg`, `referral.jpg`, `status.jpg`, `cabinet.jpg`);
   - `bot/keyboards/` — клавиатуры и билдеры `RichMessage` (`start.py`, `rich_ui.py`, `notifications.py`);
   - `bot/middlewares/correlation.py` — `request_id` и безопасное мета-логирование Telegram-апдейтов без тела сообщений;
   - `bot/miniapp/` — роутер и статика (`routes.py`), авторизация/лимиты (`auth.py`), Pydantic-схемы (`schemas.py`), хендлеры пользователя и идентификации `/api/app/me` (`handlers_user.py`) и админки (`admin_common.py`, `admin_nodes_handlers.py`, `admin_ops_handlers.py`, `admin_users_handlers.py`, `admin_user_adjust_handlers.py`);
