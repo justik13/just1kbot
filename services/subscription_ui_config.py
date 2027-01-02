@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot import texts
 from config import constants
 from database.repositories.system_settings_repo import get_system_setting, set_system_setting
+from utils.text_limits import validate_user_facing_text
 
 SUBSCRIPTION_ORDER_SETTING_KEYS: dict[str, str] = {
     "combo": "subscription_server_order",
@@ -575,6 +576,10 @@ async def save_bi_presets_config(
             if "badge" in p and p["badge"] is not None
             else cur["badge"]
         )
+        if (("title" in p and p["title"] is not None) or c_enabled) and c_title:
+            validate_user_facing_text(c_title, f"Название карточки «{spec['label']}»")
+        if (("badge" in p and p["badge"] is not None) or c_enabled) and c_badge:
+            validate_user_facing_text(c_badge, f"Бейдж карточки «{spec['label']}»")
         if "address" in p and p["address"] is not None:
             c_addr = str(p["address"]).strip()
             if c_addr and not is_valid_bi_preset_address(c_addr):
